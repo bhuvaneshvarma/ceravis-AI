@@ -108,13 +108,13 @@ CERAVIS email + one-time-code sign-in). First HTTPS request mints the cert.
 
 ## 4. Set up a house (edge / Jetson)
 
-`edge_id` is **fully auto-provisioned** by the Fleet Management Server. Install
-the tunnel once with a placeholder; at install the fleet agent enrolls the
-device, the FMS issues its `edge_id`, `setup/sync_edge_id.sh` stores it root-only
-(`/etc/ceravis/credstore/edge_id`, handed to the app as a credential), and the
-app keys **every** frpc proxy to it and restarts frpc at its next start — no
-manual copy. (Fleet agent OFF since 2026-11-19, `FLEET_AGENT_ENABLED=false`: no
-enrollment runs; a device keeps the edge_id it already has.) (`install_frpc.sh` installs the `ceravis-apply-edge-id` helper + a
+Install the tunnel once with a placeholder. The device's `edge_id` is stored
+root-only (`/etc/ceravis/credstore/edge_id`, handed to the app as a credential by
+`setup/sync_edge_id.sh`), and the app keys **every** frpc proxy to it and restarts
+frpc at its next start — no manual copy. (Our fleet agent, which used to fetch
+the edge_id from the Fleet Management Server at install, was removed on
+2026-11-23; a device keeps the edge_id it has, and the devops team's agent will
+deliver new ones.) (`install_frpc.sh` installs the `ceravis-apply-edge-id` helper + a
 locked-down sudoers rule that lets the app do that one privileged step.)
 
 One `edge_id`, written by machine into all three routes — so none can drift:

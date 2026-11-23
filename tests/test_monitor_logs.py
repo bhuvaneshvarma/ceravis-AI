@@ -66,29 +66,37 @@ from fastapi import HTTPException                           # noqa: E402
 
 import api.log_routes as lr                                 # noqa: E402
 
-events = Logbook(log_dir(DATA) / "events.jsonl", max_bytes=10 ** 6, backups=1)
+incoming = Logbook(log_dir(DATA) / "incoming.jsonl", max_bytes=10 ** 6, backups=1)
 for i in range(5):
-    events.write({"event": "warning_raised", "part": "hardware", "warning": f"w{i}"})
-with open(events.path, "a", encoding="utf-8") as fh:
+    incoming.write({"event": "warning_raised", "part": "hardware", "warning": f"w{i}"})
+with open(incoming.path, "a", encoding="utf-8") as fh:
     fh.write('{"event": "cut mid-wri')              # a crash mid-write
-r = lr.read_log("events", limit=10)
+r = lr.read_log("incoming", limit=10)
 check("newest first; the cut line is skipped",
       [e["warning"] for e in r["entries"]] == ["w4", "w3", "w2", "w1", "w0"], r["entries"][:2])
-same = lr.read_log("events", limit=10, since=r["version"])
+same = lr.read_log("incoming", limit=10, since=r["version"])
 check("`since` = the last version: answered `unchanged`, nothing read",
-      same == {"name": "events", "version": r["version"], "unchanged": True}, same)
-events = Logbook(events.path, max_bytes=10 ** 6, backups=1)       # the app started again
-events.write({"event": "warning_cleared", "part": "hardware", "warning": "w4"})
+      same == {"name": "incoming", "version": r["version"], "unchanged": True}, same)
+incoming = Logbook(incoming.path, max_bytes=10 ** 6, backups=1)       # the app started again
+incoming.write({"event": "warning_cleared", "part": "hardware", "warning": "w4"})
 check("...and once written again (after a restart), the new entry is there — not glued to the cut line",
-      lr.read_log("events", limit=1, since=r["version"])["entries"][0]["event"] == "warning_cleared")
+      lr.read_log("incoming", limit=1, since=r["version"])["entries"][0]["event"] == "warning_cleared")
 check("limit is capped (300) and at least 1",
-      len(lr.read_log("events", limit=10 ** 6)["entries"]) == 6
-      and len(lr.read_log("events", limit=0)["entries"]) == 1)
+      len(lr.read_log("incoming", limit=10 ** 6)["entries"]) == 6
+      and len(lr.read_log("incoming", limit=0)["entries"]) == 1)
 (DATA / "mediamtx.log").write_text("INF one\nERR two\n", encoding="utf-8")
 check("the video server's log as text lines, newest first",
       lr.read_log("mediamtx")["entries"] == [{"line": "ERR two"}, {"line": "INF one"}])
+(DATA / "mediamtx.log").unlink()
 check("a log not written yet: empty, no version",
-      lr.read_log("fleet") == {"name": "fleet", "version": None, "entries": []})
+      lr.read_log("mediamtx") == {"name": "mediamtx", "version": None, "entries": []})
+refused_old = []
+for name in ("health", "events", "fleet"):          # the removed fleet agent's logs
+    try:
+        lr.read_log(name)
+    except HTTPException as exc:
+        refused_old.append(exc.status_code)
+check("the removed fleet agent's logs are no longer served", refused_old == [404] * 3, refused_old)
 refused = []
 for name in ("../../etc/passwd", "ceravis_api_wire", "talkback_log", "cloud_calls"):
     try:
@@ -101,27 +109,25 @@ print("\n3. who may read it")
 from api import auth                                        # noqa: E402
 
 opened = [n for n in lr._FILES if auth._matches(auth._TESTING_RE, "GET", f"/api/v1/logs/{n}")]
-check("the bench consoles may read exactly the five logs",
+check("the bench consoles may read exactly these logs",
       opened == list(lr._FILES) and not auth._matches(auth._TESTING_RE, "GET", "/api/v1/logs/secrets")
-      and not auth._matches(auth._TESTING_RE, "POST", "/api/v1/logs/events"), opened)
+      and not auth._matches(auth._TESTING_RE, "POST", "/api/v1/logs/incoming"), opened)
 check("...and never without UI_TESTING_OPEN: not public, not a cloud route",
-      not auth._matches(auth._PUBLIC_RE, "GET", "/api/v1/logs/events")
-      and not auth._matches(auth._CLOUD_RE, "GET", "/api/v1/logs/events"))
+      not auth._matches(auth._PUBLIC_RE, "GET", "/api/v1/logs/incoming")
+      and not auth._matches(auth._CLOUD_RE, "GET", "/api/v1/logs/incoming"))
 
 print("\n4. the monitor page")
 page = (ROOT / "edge/static/ui-testing/monitor.html").read_text(encoding="utf-8")
-cats = ["fleet", "out", "in", "incoming", "talk", "events", "video"]
+cats = ["out", "in", "incoming", "talk", "video"]
 check("a card, a dot, counters and a list for every category",
       all(f'data-cat="{c}"' in page and f'id="{c}-dot"' in page and f'id="{c}-stats"' in page
           and f'id="{c}-log"' in page for c in cats))
 check("each fed by its source",
-      all(s in page for s in ('deviceLog("fleet"', 'deviceLog("events"', 'deviceLog("incoming"',
-                              'deviceLog("mediamtx"', 'deviceLog("health"', "/api/v1/cloud/activity",
+      all(s in page for s in ('deviceLog("incoming"', 'deviceLog("mediamtx"', "/api/v1/cloud/activity",
                               "/api/v1/talkback/log")))
 check("every request and response opens from its entry", page.count("ioPanel(e.req, e.res") == 1)
-check("device health is the dashboard's first card, not beside the video",
-      page.index('data-cat="health"') < page.index('data-cat="fleet"')
-      and page.index('id="lg-grid"') < page.index('id="hc"') and 'health: "Device health"' in page)
+check("no card for the removed fleet agent's logs",
+      not any(f'data-cat="{c}"' in page for c in ("health", "fleet", "events")))
 side = page[page.index('class="mon-side"'):page.index('<section class="lg">')]
 check("beside the main camera: only the other cameras' tiles",
       'id="m-thumbs"' in side and "hc-body" not in side, side[:120])

@@ -5,12 +5,13 @@
 #   /etc/ceravis/credstore/edge_id
 #
 # which systemd hands ceravis.service as the credential `edge_id` (setup/lib.sh,
-# CREDENTIALS). The FMS issues the edge_id when the fleet agent enrolls the
-# device; the agent keeps it in its own identity (/var/lib/ceravis-fleet-agent/
-# identity.json, beside its key). Only the edge_id is copied — never the key.
+# CREDENTIALS). Where the device's edge_id came from the FMS, it sits in the
+# identity our old fleet agent left (/var/lib/ceravis-fleet-agent/identity.json
+# — the agent itself was removed 2026-11-23); only the edge_id is copied, never
+# a key. A stored edge_id is never cleared or replaced by nothing.
 #
 # Runs as root:
-#   • from setup/install_fleet_agent.sh, right after the device enrolled, and
+#   • from setup/lib.sh setup_edge_id (setup.sh, upgrade.sh, install.sh) and
 #     from setup/update.sh before it switches release (both with --migrate);
 #   • from ceravis-edge-id.path, whenever the agent's identity changes;
 #   • at every boot, before ceravis starts (ceravis-edge-id.service).

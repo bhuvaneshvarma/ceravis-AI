@@ -3,17 +3,15 @@
 # CERAVIS developer update — pull the code, restart only what changed
 # =============================================================
 # For a DEVELOPMENT CLONE (the bench, ~/ceravis, on bench_ceravis1.1 — the only
-# branch it updates) when you only want to try new code. It never touches the fleet side: no enrollment, no edge_id hand-over,
-# no keys, no systemd units, no sudoers, no apt/pip, no AI engine builds, and
-# it never restarts the fleet agent (the agent restarts ITSELF when its own
-# code changes, keeping its identity — the edge_id cannot change).
+# branch it updates) when you only want to try new code. It never touches the edge_id
+# hand-over, keys, systemd units, sudoers, apt/pip or AI engine builds — the
+# edge_id cannot change.
 #
 #   bash setup/dev_update.sh            pull, then restart what the change needs
 #   bash setup/dev_update.sh --dry-run  say what it would do, change nothing
 #
 # What a change needs, by the files it touches:
 #   edge/static/**          nothing — pages are served from disk: reload the page
-#   edge/fleet/**           nothing here — the agent restarts itself on new code
 #   other edge/ code        restart ceravis (the app; ~30 s of no live view)
 #   units, setup/, deps,    NOT applied here — named, and left for the full
 #   models, env files       `bash setup/upgrade.sh`
@@ -51,13 +49,12 @@ echo "== $BRANCH: $(git rev-parse --short "$FROM") -> $(git rev-parse --short "$
 git log --oneline "$FROM..$TO" | sed 's/^/   /'
 
 # Sort the changed files by what they need.
-RESTART_APP=0; AGENT=0; PAGES=0; FULL=()
+RESTART_APP=0; PAGES=0; FULL=()
 while IFS= read -r f; do
     case "$f" in
         edge/static/*)                                        PAGES=1 ;;
         edge/infra/*|setup/*|cloud/*|edge/requirements*.txt|edge/models/*|*.service|*.timer|*.path)
                                                               FULL+=("$f") ;;
-        edge/fleet/*)                                         AGENT=1 ;;
         edge/*.py|edge/*/*)                                   RESTART_APP=1 ;;
     esac
 done <<< "$CHANGED"
@@ -95,6 +92,5 @@ if [ "$RESTART_APP" = 1 ]; then
 else
     echo "The app keeps running: no change in its Python code."
 fi
-[ "$AGENT" = 1 ] && echo "The fleet agent restarts itself on its new code (its identity and edge_id are kept)."
 [ "$PAGES" = 1 ] && echo "Pages changed: reload them in the browser (Ctrl+Shift+R)."
-echo "Done. Nothing on the fleet side was touched."
+echo "Done. The edge_id, keys and units were not touched."

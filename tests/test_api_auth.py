@@ -113,7 +113,7 @@ check("loopback without the key -> 401 (reaching 127.0.0.1 proves nothing)",
 check("loopback with a wrong key -> 401",
       call("/api/v1/cameras", client="127.0.0.1",
            headers=[(KEY[0][0], b"x" * 43)])[0] == 401)
-check("loopback without the key may still READ the health surface (the fleet agent)",
+check("loopback without the key may still READ the health surface (a local agent)",
       call("/api/v1/system/status", client="127.0.0.1")[0] == 200)
 check("…and the pipeline metrics (measuring on the device)",
       call("/api/v1/metrics", client="127.0.0.1")[0] == 200

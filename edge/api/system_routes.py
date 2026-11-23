@@ -601,11 +601,9 @@ def system_health(request: Request):
     warnings, so the two reports can never disagree; the parts only this report
     has (network, hotspot, AI, Wi-Fi signal) add their own.
 
-    The fleet agent records it in full every minute (logs/health.jsonl) and
-    sends a short summary as the heartbeat (edge/fleet, docs/fleet-heartbeat-
-    api.md, edge/LOGS.md); it adds what only it can measure — the hardware
-    and the systemd services — so a device whose app is down still reports.
-    Loopback read, like /system/status."""
+    For a device agent to report (our own fleet agent, which sent it as its
+    heartbeat, was removed 2026-11-23; docs/fleet-heartbeat-api.md has the
+    shape). Loopback read, like /system/status."""
     g = _gather(request)
     rules = _warnings(g)
 

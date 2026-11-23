@@ -13,7 +13,7 @@
 #   [5/9] software  Python packages in the release's own virtualenv
 #   [6/9] AI models TensorRT engines built for this GPU (the ONNX come with
 #                   the release — no internet or torch needed for them)
-#   [7/9] secrets   app-server key, fleet key, tunnel, reboot password — root-
+#   [7/9] secrets   app-server key, tunnel, reboot password — root-
 #                   only files; SSH needs a developer's key AND the password
 #   [8/9] identity  device name, camera hotspot, keys (first boot)
 #   [9/9] services  start everything, then the full health check
@@ -27,9 +27,7 @@
 #
 # Secrets come from ONE file you keep off the release (never in the repo):
 #   CERAVIS_API_KEY=…  FRP_SERVER_ADDR=…  FRP_TOKEN=…        (required)
-#   FMS_ENROLL_KEY=…   REBOOT_PASSWORD=…                     (recommended)
-#   FMS_URL=…  FMS_ALLOW_HTTP_LAN=1     (a TEST FMS instead of jetson.env's — a
-#                                        test bench only; see install_fleet_agent.sh)
+#   REBOOT_PASSWORD=…  HOTSPOT_PASSWORD=…                    (recommended)
 # given with --secrets FILE, else ceravis-secrets.env next to the release
 # folder or in it. KEY=value lines: spaces around '=' and quotes are fine, the
 # last line needs no newline. The install STOPS before changing anything when
@@ -90,8 +88,7 @@ echo "==== $(date -Is)  CERAVIS $VERSION from $SRC$([ "$SECRETS_ONLY" = 1 ] && e
 # Read as data, never executed: KEY=value lines, spaces around '=' allowed,
 # quotes stripped, CRLF and a last line without a newline tolerated. Only these
 # keys are taken. The summary names what was found — never a value.
-SECRET_KEYS=(CERAVIS_API_KEY FRP_SERVER_ADDR FRP_TOKEN FMS_ENROLL_KEY REBOOT_PASSWORD HOTSPOT_PASSWORD
-             FMS_URL FMS_ALLOW_HTTP_LAN)
+SECRET_KEYS=(CERAVIS_API_KEY FRP_SERVER_ADDR FRP_TOKEN REBOOT_PASSWORD HOTSPOT_PASSWORD)
 read_secrets() {
     local line k v
     while IFS= read -r line || [ -n "$line" ]; do
@@ -137,8 +134,6 @@ fi
 # A Wi-Fi (WPA2) password is 8 to 63 characters: said now, before anything changes.
 [ -z "${HOTSPOT_PASSWORD:-}" ] || { [ ${#HOTSPOT_PASSWORD} -ge 8 ] && [ ${#HOTSPOT_PASSWORD} -le 63 ]; } \
     || fail "HOTSPOT_PASSWORD must be 8 to 63 characters (it has ${#HOTSPOT_PASSWORD})"
-[ -n "${FMS_ENROLL_KEY:-}" ] || [ -s /etc/ceravis-fleet-agent/enroll.env ] \
-    || warn "no FMS_ENROLL_KEY — the device cannot enroll with the fleet: no edge_id, so no remote access (a home installed before keeps the edge_id it has)"
 
 # What step 7 does, on a full install and with --secrets-only alike: each key
 # into its own root-only file; the services that use one restarted with it.
@@ -218,9 +213,6 @@ if [ "$SECRETS_ONLY" = 1 ]; then
     # A rebuilt tunnel config is keyed to this device's edge_id again by the
     # app itself at start (its boot-time self-heal).
     if [ -n "${FRP_SERVER_ADDR:-}" ]; then systemctl try-restart ceravis || true; fi
-    if [ -n "${FMS_ENROLL_KEY:-}${FMS_URL:-}${FMS_ALLOW_HTTP_LAN:-}" ]; then
-        bash "$CERAVIS_ROOT/setup/install_fleet_agent.sh" </dev/null >/dev/null
-    fi
     if [ -n "${HOTSPOT_PASSWORD:-}" ]; then
         (cd "$EDGE_DIR" && "$CERAVIS_PYTHON" -m common.hotspot ensure >/dev/null) \
             && echo "  camera hotspot: the new password is in force (rejoin the hotspot with it)" \
@@ -295,8 +287,8 @@ if ! id -u "$SVC" >/dev/null 2>&1; then
     useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin --user-group "$SVC"
     echo "  created $SVC (no login, no password)"
 fi
-# GPU / video decode devices are group "video" on Jetson; journal for the
-# fleet console's "logs" order.
+# GPU / video decode devices are group "video" on Jetson; the journal for
+# reading the device's own logs.
 for g in video render systemd-journal; do
     getent group "$g" >/dev/null && usermod -a -G "$g" "$SVC"
 done
@@ -398,7 +390,8 @@ CERAVIS_DEFER_HOTSPOT=1 bash "$APP/current/setup/firstboot.sh"
 stage "9/9" "services, then the camera hotspot"
 bash "$CERAVIS_ROOT/setup/install_service.sh" >/dev/null
 bash "$CERAVIS_ROOT/setup/install_reboot_timer.sh"
-bash "$CERAVIS_ROOT/setup/install_fleet_agent.sh" </dev/null
+remove_fleet_agent           # a leftover from an older CERAVIS
+setup_edge_id </dev/null
 systemctl restart ceravis
 
 # Last, the radio becomes the cameras' hotspot — nothing left needs the network.

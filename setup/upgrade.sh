@@ -11,7 +11,7 @@
 # After its pull it starts again on the NEW copy of itself, so steps the pull
 # brings run on this upgrade. A device whose copy predates that runs its OLD
 # steps on the upgrade that brings it: run `bash setup/upgrade.sh` once more
-# there (check_jetson.sh at the end flags a fleet agent that still needs it).
+# there.
 set -euo pipefail
 
 SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,7 +46,7 @@ bash "$SETUP_DIR/install_native.sh"
 echo "== [4/6] AI models (any ONNX or engine still missing) =="
 bash "$SETUP_DIR/export_engines.sh"
 
-echo "== [5/6] restart service + fleet agent =="
+echo "== [5/6] restart service =="
 # The app-server API key lives in the root-only /etc/ceravis/credstore, not in
 # the public repo: asked for once (a stored key is kept, an older secrets.env
 # key is moved there), then the unit is re-installed so it hands the key over —
@@ -54,10 +54,10 @@ echo "== [5/6] restart service + fleet agent =="
 bash "$SETUP_DIR/install_api_key.sh"
 bash "$SETUP_DIR/install_service.sh"
 sudo systemctl restart ceravis
-# Re-installs the agent's unit (it now loads the root-only enroll.env) and asks
-# once for the fleet enrollment key — the key left jetson.env, and without it
-# the device cannot re-enroll after a Reset key. Keeps a key already stored.
-bash "$SETUP_DIR/install_fleet_agent.sh"
+# The fleet agent is no longer part of CERAVIS: a leftover one is removed; the
+# edge_id hand-over stays (setup/lib.sh).
+remove_fleet_agent
+setup_edge_id
 bash "$SETUP_DIR/record_versions.sh" >/dev/null || echo "  (the versions file was not written)"
 sleep 6
 
