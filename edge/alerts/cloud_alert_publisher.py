@@ -6,7 +6,7 @@ Forwards actionable alerts to the CERAVIS app server.
 Subscribes to the same EventBus the MQTT publisher uses. For every enriched
 event whose severity is in CLOUD_ALERT_SEVERITIES (default critical + warning),
 it queues saveAlert with:
-    patientUserId = the verified account's ceravisUserId (account.json)
+    the patient = the one the app server has this device assigned to
     alertType     = the event type, upper-cased (e.g. "FALL")
     messageText   = the event's one wording (alerts.alert_format.describe)
 
@@ -146,8 +146,7 @@ class CloudAlertPublisher:
                     error="not sent — track not identified as the recipient "
                           "(no ReID lock at event time)")
                 continue
-            pid = self._account.get().get("ceravisUserId")
-            if not pid:
+            if not (self._account.get().get("email") or "").strip():
                 if not self._warned_no_account:
                     logger.warning("cloud send skipped — no verified account yet "
                                    "(run setup account verification)")
@@ -164,7 +163,7 @@ class CloudAlertPublisher:
             priority = _priority_of(etype, is_alert)
             if is_alert:
                 alert_job = self._sender.queue_alert(
-                    pid, _ALERT_TYPE.get(etype, etype.upper()), message,
+                    _ALERT_TYPE.get(etype, etype.upper()), message,
                     priority=priority)
                 if etype == "no_motion" and event.recipient_id:
                     self._slot_alert_job[event.recipient_id] = alert_job
@@ -175,15 +174,15 @@ class CloudAlertPublisher:
             # populate snapshot_paths with the first/middle/last 3-frame nest).
             # The media inherits the event's urgency, so a fall's still leaves
             # with the fall rather than behind the ambient backlog.
-            self._queue_snapshots(pid, event, alert_job, priority)
+            self._queue_snapshots(event, alert_job, priority)
             # A FALL also gets the moving footage: merge the recorded segments
             # around the instant and send that clip through the SAME saveSnapshot,
             # linked by the same alertId + annotation. Deferred (the post-roll
             # must finish writing) and best-effort — it never blocks this event.
             if is_alert and etype == "fall":
-                self._schedule_fall_clip(pid, event, message, alert_job)
+                self._schedule_fall_clip(event, message, alert_job)
 
-    def _queue_snapshots(self, pid, event, alert_job=None,
+    def _queue_snapshots(self, event, alert_job=None,
                          priority: int = PRIORITY_AMBIENT) -> None:
         """Queue each still tied to this alert as the multipart `image` file,
         linked to the alert's outbox job so the server-issued alertId is stamped
@@ -205,12 +204,12 @@ class CloudAlertPublisher:
             if f is None:
                 continue
             label = describe(event, f"frame {i + 1} of {n}" if n > 1 else None)
-            self._sender.queue_snapshot(pid, label, camera_number, image_path=f,
+            self._sender.queue_snapshot(label, camera_number, image_path=f,
                                         depends_on=alert_job, category=category,
                                         priority=priority)
 
     # ---- fall incident clip ------------------------------------------
-    def _schedule_fall_clip(self, pid, event, text: str, alert_job) -> None:
+    def _schedule_fall_clip(self, event, text: str, alert_job) -> None:
         """Kick off the deferred fall-clip build for this event (once per camera
         per incident). Returns immediately — the merge + upload run on a daemon
         thread so the event loop is never blocked."""
@@ -235,11 +234,11 @@ class CloudAlertPublisher:
             at = clock.now()
         threading.Thread(
             target=self._build_and_queue_fall_clip,
-            args=(pid, record_path_name(cam), at, text,
+            args=(record_path_name(cam), at, text,
                   room_to_enum(event.room_name), alert_job),
             daemon=True, name="fall-clip").start()
 
-    def _build_and_queue_fall_clip(self, pid, rec_path, at, text, camera_number,
+    def _build_and_queue_fall_clip(self, rec_path, at, text, camera_number,
                                    alert_job) -> None:
         """Wait for the post-roll footage to flush, merge the clip, and queue it
         as a saveSnapshot linked to the same alert as the still.
@@ -262,7 +261,7 @@ class CloudAlertPublisher:
                 error="fall clip not sent — no footage (recording off or nobody "
                       "in frame at the incident)")
             return
-        self._sender.queue_snapshot(pid, text, camera_number, video=clip,
+        self._sender.queue_snapshot(text, camera_number, video=clip,
                                     depends_on=alert_job, category="FALL",
                                     priority=PRIORITY_FALL)
         logger.info("fall clip queued: %d bytes, alert job=%s", len(clip),

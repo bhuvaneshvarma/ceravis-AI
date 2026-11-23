@@ -8,13 +8,15 @@ the edge's own code:
   1. before its first sign-in a device sends nothing (it has no key);
   2. all eight calls — saveCamera, cameras/delete, deletePatientZoningFile,
      uploadEmbeddingFile, getPatientPostures, saveAlert, saveSnapshot,
-     recordings/event — name the device first (deviceId), carry no API key,
-     are signed with the device key and accepted; their answers come back as
-     before (alertId, the posture list, 404 = nothing there);
+     recordings/event — name the device (deviceId) and NOTHING else of who it
+     serves: no user id, no edge_id. The app server finds the patient from the
+     device's assignment. They carry no API key, are signed with the device key
+     and accepted; their answers come back as before (alertId, the posture list,
+     404 = nothing there);
   3. saveSnapshot is signed over its manifest: fields and files, any mix;
   4. saveAlert / saveSnapshot keep one Idempotency-Key across retries, each
      retry signed anew;
-  5. a reply that is altered, or a refusal (403: another patient), is never
+  5. a reply that is altered, or a refusal (403: device not assigned), is never
      taken as delivered; an UNSIGNED data reply is used only until
      CERAVIS_API_REQUIRE_SIGNED_REPLIES is on (the live app server does not
      sign data replies yet, 2026-11-20), and never for the sign-in calls;
@@ -92,6 +94,7 @@ class AppServer:
         self.alerts: dict[str, int] = {}       # Idempotency-Key -> alertId
         self.tamper = self.unsigned = False
         self.zoning_stored = False
+        self.assigned = True                   # the device's patient is PATIENT
 
     def handle(self, method, path, headers, raw):
         ts = headers.get(ceravis_api.HDR_TIMESTAMP) or ""
@@ -130,8 +133,14 @@ class AppServer:
         if sig in self.used:
             return 401, None, {"code": 0, "data": None, "message": "Request already used"}
         self.used.add(sig)
-        patient = body.get("patientUserId") or body.get("userId") or body.get("patientId")
-        if path != "recordings/event" and str(patient) != str(PATIENT):
+        # The patient is the device's assignment; a body id, if one is sent at
+        # all, must be that patient (as the Java side does it).
+        if not self.assigned:
+            return 403, None, {"code": 0, "data": None,
+                               "message": "Device is not assigned. Sign in first"}
+        sent = [body.get(k) for k in ("patientUserId", "userId", "patientId") if body.get(k)]
+        seen["ids"] = sent + ([body["edgeId"]] if body.get("edgeId") else [])
+        if any(str(x) != str(PATIENT) for x in sent):
             return 403, DEVICE_KEY, {"code": 0, "data": None, "message": "Not allowed for this device"}
         data: object = None
         if path == "saveAlert":
@@ -190,7 +199,7 @@ def raises(fn) -> CeravisApiError | None:
 
 # --------------------------------------------------------------------------
 print("\n1. before its first sign-in a device sends nothing")
-exc = raises(lambda: ceravis_api.save_alert(PATIENT, "FALL", "Fall detected"))
+exc = raises(lambda: ceravis_api.save_alert("FALL", "Fall detected"))
 check("no device key: refused on the device (401, so the outbox keeps it and flags it), "
       "nothing sent", exc is not None and exc.status == 401 and "sign in" in str(exc)
       and not APP.seen, str(exc))
@@ -200,19 +209,19 @@ KEY_FILE.write_text(DEVICE_KEY, encoding="utf-8")
 print("\n2. all eight calls: deviceId first, no API key, signed with the device key")
 CAM = {"device": "CAM_01", "model": "C220", "supplier": "SN1", "room": "LIVING_ROOM",
        "ptzSupported": True, "isEnabled": True}
-SEGMENT = {"edgeId": "ce7k2m9xq4w8n3", "camera_id": "LIVING_ROOM", "status": "started",
+SEGMENT = {"camera_id": "LIVING_ROOM", "status": "started",
            "segment": {"start": "2026-11-20T10:00:00+05:30", "end": None, "seconds": None}}
 results = {
-    "saveCamera": ceravis_api.save_cameras(PATIENT, [CAM]),
-    "cameras/delete": ceravis_api.delete_camera(PATIENT, "LIVING_ROOM"),
-    "deletePatientZoningFile": ceravis_api.delete_patient_zoning_file(PATIENT),
-    "uploadEmbeddingFile": ceravis_api.upload_embedding_file("ZONING", PATIENT, "zones.json",
+    "saveCamera": ceravis_api.save_cameras([CAM]),
+    "cameras/delete": ceravis_api.delete_camera("LIVING_ROOM"),
+    "deletePatientZoningFile": ceravis_api.delete_patient_zoning_file(),
+    "uploadEmbeddingFile": ceravis_api.upload_embedding_file("ZONING", "zones.json",
                                                               b'{"LIVING_ROOM": []}'),
-    "getPatientPostures": ceravis_api.get_patient_postures(PATIENT),
-    "saveAlert": ceravis_api.save_alert(PATIENT, "FALL", "Fall detected in LIVING_ROOM",
+    "getPatientPostures": ceravis_api.get_patient_postures(),
+    "saveAlert": ceravis_api.save_alert("FALL", "Fall detected in LIVING_ROOM",
                                         idempotency_key="job-1"),
     "recordings/event": ceravis_api.send_recording_event(SEGMENT),
-    "saveSnapshot": ceravis_api.save_snapshot(PATIENT, "Fall detected in LIVING_ROOM", "CAM_01",
+    "saveSnapshot": ceravis_api.save_snapshot("Fall detected in LIVING_ROOM", "CAM_01",
                                               image=b"\xff\xd8jpeg", alert_id=9000,
                                               category="FALL", idempotency_key="job-2"),
 }
@@ -230,9 +239,15 @@ check("...answers as before: saveAlert's alertId, the posture list, a 404 zoning
       and results["getPatientPostures"][0]["postureType"] == "STANDING"
       and results["deletePatientZoningFile"] is True and results["recordings/event"] is None)
 check("...the bodies are the ones the server expects, values unchanged",
-      APP.seen[0]["body"] == {"deviceId": DEVICE, "patientUserId": PATIENT, "cameras": [CAM]}
-      and APP.seen[1]["body"] == {"deviceId": DEVICE, "userId": PATIENT, "room": "LIVING_ROOM"}
+      APP.seen[0]["body"] == {"deviceId": DEVICE, "cameras": [CAM]}
+      and APP.seen[1]["body"] == {"deviceId": DEVICE, "room": "LIVING_ROOM"}
+      and APP.seen[2]["body"] == {"deviceId": DEVICE}
+      and APP.seen[4]["body"] == {"deviceId": DEVICE}
       and APP.seen[6]["body"] == {"deviceId": DEVICE, **SEGMENT})
+check("...and none carries a user id or an edge_id (body or snapshot form field)",
+      all(not s.get("ids") for s in APP.seen)
+      and not {"patientUserId", "userId", "patientId", "edgeId"}
+      & set().union(*(s.get("body", {}) for s in APP.seen), *(s.get("fields", {}) for s in APP.seen)))
 
 # --------------------------------------------------------------------------
 print("\n3. saveSnapshot is signed over its manifest: fields and files, any mix")
@@ -242,19 +257,19 @@ for label, kw in (
         ("a clip alone, empty text", dict(video=b"\x00\x00mp4c", text="")),
         ("non-ASCII text", dict(image=b"\xff\xd8d", text="Sturz erkannt — Küche"))):
     text = kw.pop("text", "Snapshot")
-    ok = raises(lambda: ceravis_api.save_snapshot(PATIENT, text, "CAM_02", **kw)) is None
+    ok = raises(lambda: ceravis_api.save_snapshot(text, "CAM_02", **kw)) is None
     check(f"{label}: accepted", ok and APP.seen[-1]["path"] == "saveSnapshot", str(APP.seen[-1])[:160])
 check("the edge's manifest is the rule's, line for line",
       ceravis_api._snapshot_manifest({"deviceId": "d", "patientId": "5", "text": "",
                                       "cameraNumber": "C"}, {"video": ("v.mp4", b"v", "video/mp4")})
       == manifest({"deviceId": "d", "patientId": "5", "text": "", "cameraNumber": "C"}, {"video": b"v"}))
-exc = raises(lambda: ceravis_api.save_snapshot(PATIENT, "x", "CAM_01"))
+exc = raises(lambda: ceravis_api.save_snapshot("x", "CAM_01"))
 check("nothing to send: refused on the device", exc is not None and "nothing to send" in str(exc))
 
 # --------------------------------------------------------------------------
 print("\n4. one Idempotency-Key across retries, each retry signed anew")
-first = ceravis_api.save_alert(PATIENT, "NO_MOTION", "No motion", idempotency_key="job-7")
-again = ceravis_api.save_alert(PATIENT, "NO_MOTION", "No motion", idempotency_key="job-7")
+first = ceravis_api.save_alert("NO_MOTION", "No motion", idempotency_key="job-7")
+again = ceravis_api.save_alert("NO_MOTION", "No motion", idempotency_key="job-7")
 a, b = APP.seen[-2], APP.seen[-1]
 check("the same key on both tries, two different signatures, the same alert",
       a["idem"] == b["idem"] == "job-7" and a["sig"] != b["sig"]
@@ -263,16 +278,16 @@ check("the same key on both tries, two different signatures, the same alert",
 # --------------------------------------------------------------------------
 print("\n5. a reply never taken as delivered unless it is the server's")
 APP.tamper = True
-exc = raises(lambda: ceravis_api.save_alert(PATIENT, "FALL", "x", idempotency_key="job-8"))
+exc = raises(lambda: ceravis_api.save_alert("FALL", "x", idempotency_key="job-8"))
 APP.tamper = False
 check("altered on the way: refused as unverified (the outbox keeps it and retries)",
       exc is not None and str(exc) == ceravis_api._UNVERIFIED and exc.status == 200, str(exc))
 APP.unsigned = True
-exc = raises(lambda: ceravis_api.save_cameras(PATIENT, [CAM]))
+exc = raises(lambda: ceravis_api.save_cameras([CAM]))
 check("unsigned, while the app server does not sign data replies yet (the default): used",
       exc is None and settings.ceravis_api_require_signed_replies is False, str(exc))
 settings.ceravis_api_require_signed_replies = True
-exc = raises(lambda: ceravis_api.save_cameras(PATIENT, [CAM]))
+exc = raises(lambda: ceravis_api.save_cameras([CAM]))
 settings.ceravis_api_require_signed_replies = False
 APP.unsigned = False
 check("unsigned, once CERAVIS_API_REQUIRE_SIGNED_REPLIES is on: refused as unverified",
@@ -284,9 +299,12 @@ src = (ROOT / "edge/integration/ceravis_api.py").read_text(encoding="utf-8")
 sign_in = src[src.index("def get_user_details"):src.index("def save_cameras")]
 check("the sign-in calls and unassignDevice never take an unsigned reply",
       "ceravis_api_require_signed_replies" not in sign_in and "_send_data" not in sign_in)
-exc = raises(lambda: ceravis_api.save_alert(4000, "FALL", "x"))
-check("another patient's alert: the server's 403 is an error with its message",
-      exc is not None and exc.status == 403 and "Not allowed for this device" in str(exc), str(exc))
+APP.assigned = False                      # the care recipient was unassigned
+exc = raises(lambda: ceravis_api.save_alert("FALL", "x"))
+APP.assigned = True
+check("a device no longer assigned: the server's 403 is an error with its message (the "
+      "outbox keeps the alert and flags it)",
+      exc is not None and exc.status == 403 and "Device is not assigned" in str(exc), str(exc))
 
 # --------------------------------------------------------------------------
 print("\n6. the clock")
@@ -296,20 +314,20 @@ check("500 timestamps taken at once are all different and rising (the same body 
       len(set(stamps)) == 500 and stamps == sorted(stamps, key=float))
 APP.skew = 60.0                                   # the server's clock is a minute ahead
 before = len(APP.seen)
-ok = raises(lambda: ceravis_api.save_cameras(PATIENT, [CAM])) is None
+ok = raises(lambda: ceravis_api.save_cameras([CAM])) is None
 check("a device clock 60 s behind: refused once, corrected from the Date header, accepted",
       ok and len(APP.seen) == before + 2 and 55 <= ceravis_api._clock_offset <= 65,
       f"offset={ceravis_api._clock_offset:.1f} calls={len(APP.seen) - before}")
 before = len(APP.seen)
-ok = raises(lambda: ceravis_api.delete_camera(PATIENT, "KITCHEN")) is None
+ok = raises(lambda: ceravis_api.delete_camera("KITCHEN")) is None
 check("...the next call goes straight through on the corrected time",
       ok and len(APP.seen) == before + 1)
 APP.skew = 0.0                                    # the device's NTP catches up
-ok = raises(lambda: ceravis_api.delete_camera(PATIENT, "KITCHEN")) is None
+ok = raises(lambda: ceravis_api.delete_camera("KITCHEN")) is None
 check("...and when the clocks agree again, the correction is dropped",
       ok and ceravis_api._clock_offset == 0.0, f"offset={ceravis_api._clock_offset}")
 APP.skew = 1.0
-ceravis_api.delete_camera(PATIENT, "KITCHEN")
+ceravis_api.delete_camera("KITCHEN")
 check("a gap of a second (the Date header's own resolution) is left alone",
       ceravis_api._clock_offset == 0.0, f"offset={ceravis_api._clock_offset}")
 APP.skew = 0.0

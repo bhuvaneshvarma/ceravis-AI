@@ -7,15 +7,13 @@ alive, and which of its cameras are ingesting right now.
 It POSTs a tiny JSON body to settings.status_heartbeat_url every
 status_heartbeat_interval_secs:
 
-    { "ceravisUserId": <id>,          # the account this device serves
-      "edgeId":        "<edge_id>",   # this device's fleet token — the identity
+    { "edgeId":        "<edge_id>",   # this device's fleet token — the identity
       "serverStatus":  "ON",          # see PRESENCE below
       "cameras": [ { "label": "LIVING_ROOM", "status": "ON" }, ... ],
       "timestamp":     "<edge-local ISO-8601>" }
 
-The device is still keyed by edgeId (the app server can map edgeId -> account on
-its own); ceravisUserId is sent alongside as a convenience the backend asked
-for, and can be dropped later without touching the identity of the beat.
+The device is keyed by edgeId (the app server maps it to the account on its
+own); the device sends no app-server user id.
 
 PRESENCE IS A DEAD-MAN'S SWITCH
     serverStatus is always "ON": the edge must be running to send at all, so it
@@ -52,7 +50,7 @@ import threading
 
 from common import clock
 from config.settings import settings
-from config.account_config import effective_edge_id, patient_user_id
+from config.account_config import effective_edge_id
 from config.camera_config import CameraConfig
 from integration import call_log
 from integration.ceravis_api import room_to_enum, send_status
@@ -83,7 +81,6 @@ def build_payload() -> dict | None:
             "status": "ON" if ready else "OFF",
         })
     return {
-        "ceravisUserId": patient_user_id(),
         "edgeId": edge_id,
         "serverStatus": "ON",
         "cameras": cameras,

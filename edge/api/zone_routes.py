@@ -53,7 +53,7 @@ def delete_zone(zone_id: str):
 
 def _zones_by_camera() -> dict:
     """All saved zones grouped by camera_id — {'<camera_id>': [zone, ...], …}:
-    the ONE consolidated shape uploaded as zones_<userId>.json (a dictionary per
+    the ONE consolidated shape uploaded as zones.json (a dictionary per
     camera), so the cloud holds exactly one zones file per patient."""
     grouped: dict[str, list] = {}
     for z in zone_config.get_all():
@@ -64,18 +64,17 @@ def _zones_by_camera() -> dict:
 @router.post("/finalize")
 def finalize_zones():
     """Upload the ONE consolidated zones file (all cameras, grouped per camera)
-    to the app server as zones_<ceravisUserId>.json — fileCategory ZONING. Called
+    to the app server as zones.json — fileCategory ZONING. Called
     exactly once, when the wizard leaves the zoning step (Continue), so per-camera
     saves stay local and only a single zones file is ever written to the cloud."""
-    from config.account_config import patient_user_id
+    from config.account_config import signed_in
     from integration.ceravis_api import (CeravisApiError, is_configured,
                                           delete_patient_zoning_file,
                                           upload_embedding_file)
     grouped = _zones_by_camera()
     summary = {"cameras": len(grouped),
                "zones": sum(len(v) for v in grouped.values())}
-    pid = patient_user_id()
-    if not is_configured() or not pid:
+    if not is_configured() or not signed_in():
         return {"uploaded": False,
                 "reason": "app server not configured / account not verified",
                 **summary}
@@ -85,17 +84,17 @@ def finalize_zones():
     # (a 404 = nothing stored yet is already a success inside the call).
     replaced = None
     try:
-        delete_patient_zoning_file(pid)
+        delete_patient_zoning_file()
         replaced = True
     except CeravisApiError as exc:
         logger.warning("zones finalize: prior cloud file delete failed: %s", exc)
         replaced = False
     data = json.dumps(grouped, indent=2).encode("utf-8")
     try:
-        upload_embedding_file("ZONING", pid, f"zones_{pid}.json", data)
+        upload_embedding_file("ZONING", "zones.json", data)
     except CeravisApiError as exc:
         logger.warning("zones finalize upload failed: %s", exc)
         return {"uploaded": False, "reason": str(exc),
                 "prior_deleted": replaced, **summary}
-    return {"uploaded": True, "file": f"zones_{pid}.json",
+    return {"uploaded": True, "file": "zones.json",
             "prior_deleted": replaced, **summary}

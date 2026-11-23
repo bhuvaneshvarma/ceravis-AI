@@ -11,8 +11,9 @@ from collections import deque
 from fastapi import APIRouter, BackgroundTasks, Request
 from pydantic import BaseModel
 
+from common.device_identity import identity
 from config.account_config import (
-    AccountConfig, canonical_edge_id, effective_edge_id,
+    AccountConfig, effective_edge_id,
 )
 from config.camera_config import CameraConfig
 from maintenance import recipient_reset
@@ -87,23 +88,6 @@ def _keep_tunnel_keyed(background_tasks: BackgroundTasks) -> tuple[bool, dict | 
         background_tasks.add_task(apply_edge_id_async, edge_id)
         return True, remote
     return False, remote
-
-
-def _note_app_server_token(user: dict) -> str:
-    """The app server may still name this device by its own token (deviceToken).
-    It is never stored and never routes: the edge_id is the FMS's alone
-    (config.account_config.effective_edge_id). When the two differ, say so
-    plainly — the app server's links to this device miss until it uses the FMS
-    edge_id. Returns the token ('' when none)."""
-    token = canonical_edge_id((user or {}).get("deviceToken") or (user or {}).get("edgeId"))
-    mine = effective_edge_id()
-    if token and mine and token != mine:
-        logger.warning("the app server names this device %s, the FMS edge_id is %s — "
-                       "the app server must use %s", token, mine, mine)
-        from integration import call_log
-        call_log.record("event", False, label="App server uses another edge_id for this device",
-                        error=f"app server: {token} — FMS: {mine}")
-    return token
 
 
 def _cloud_camera(c) -> dict:
@@ -281,11 +265,10 @@ class VerifyRequest(BaseModel):
 
 
 def _account_from(user: dict, email: str, phone: str | None) -> dict:
-    """The care account kept on this device: who it serves — never an edge_id
-    (the FMS issues that to the device; the app server's token is only noted)."""
-    _note_app_server_token(user)
+    """The care account kept on this device: who it serves. Never an app-server
+    user id or device token (the app server finds the patient from the device's
+    assignment) and never an edge_id (the FMS issued that to the device)."""
     return {
-        "ceravisUserId": user.get("ceravisUserId"),
         "firstName": user.get("firstName"),
         "lastName": user.get("lastName"),
         "email": user.get("email") or email,
@@ -332,9 +315,8 @@ def verify(req: VerifyRequest, request: Request, background_tasks: BackgroundTas
             return {"verified": False,
                     "reason": "That confirmation has expired — sign in again."}
         _hand_over(account, email, background_tasks)
-        logger.warning("device handed over to user #%s (%s); the previous care "
-                       "recipient's data is erased on restart",
-                       account["ceravisUserId"], account["email"])
+        logger.warning("device handed over to %s; the previous care recipient's "
+                       "data is erased on restart", account["email"])
         return _signed_in_fresh(account, background_tasks, restarting=True)
     # 1) The one-time code must check out before we fetch anything — and only
     # a well-formed code is worth asking the server about.
@@ -373,11 +355,10 @@ def verify(req: VerifyRequest, request: Request, background_tasks: BackgroundTas
     # Live Wall (not the onboarding wizard). The edge_id is the FMS's, so what
     # the app server calls this device never changes the route.
     stored = account_config.get()
-    if (stored.get("ceravisUserId")
-            and (stored.get("email") or "").strip().lower() == email.lower()):
-        _note_app_server_token(verified)
+    stored_email = (stored.get("email") or "").strip().casefold()
+    if stored_email and stored_email == email.casefold():
         provisioning, remote = _keep_tunnel_keyed(background_tasks)
-        logger.info("returning login: user #%s (%s)", stored.get("ceravisUserId"), email)
+        logger.info("returning login: %s", email)
         return {"verified": True, "user": stored, "fresh": False,
                 "edgeId": effective_edge_id() or None, "provisioning": provisioning,
                 "remote": remote}
@@ -385,7 +366,7 @@ def verify(req: VerifyRequest, request: Request, background_tasks: BackgroundTas
     # 4) FRESH registration (no local account yet, or a different email) — the
     # account the server confirmed with the code, else the userDetails answer,
     # and onboard via the wizard (`fresh:true`).
-    user = verified if verified.get("ceravisUserId") else details
+    user = verified if verified.get("email") else details
     if not user and details_error is not None:
         return {"verified": False, "reason": _login_error(details_error)}
     if not user:
@@ -394,17 +375,16 @@ def verify(req: VerifyRequest, request: Request, background_tasks: BackgroundTas
 
     account = _account_from(user, email, req.phone)
     # This device serves another care recipient: hand it over only on a yes.
-    if stored.get("ceravisUserId") and stored.get("ceravisUserId") != account["ceravisUserId"]:
-        logger.info("sign-in by user #%s while the device serves user #%s — asking to "
-                    "confirm the hand-over", account["ceravisUserId"], stored.get("ceravisUserId"))
+    if stored_email and stored_email != (account["email"] or "").strip().casefold():
+        logger.info("sign-in by %s while the device serves %s — asking to confirm the "
+                    "hand-over", account["email"], stored.get("email"))
         return {"verified": False, "confirmReset": True,
                 "resetToken": _hold_switch(email, account),
                 "erased": recipient_reset.erased_labels(),
                 "kept": list(recipient_reset.KEPT),
                 "reason": "This device is set up for another care recipient."}
     account_config.save(account)
-    logger.info("account verified (fresh): user #%s (%s)",
-                account["ceravisUserId"], account["email"])
+    logger.info("account verified (fresh): %s", account["email"])
     return _signed_in_fresh(account, background_tasks, restarting=False)
 
 
@@ -477,16 +457,16 @@ def remove_recipient(req: RemoveRecipientRequest, request: Request,
     account_config.clear()
     recipient_reset.request("care recipient removed", who, acct)
     background_tasks.add_task(recipient_reset.restart_soon)
-    logger.warning("care recipient user #%s unassigned and removed from this device by %s",
-                   acct.get("ceravisUserId"), who)
+    logger.warning("care recipient %s unassigned and removed from this device by %s",
+                   email, who)
     return {"removed": True, "restarting": True, "bootedAt": _BOOTED_AT}
 
 
 @router.post("/sync-cameras")
 def sync_cameras(camera_id: str | None = None):
     """
-    Push registered camera(s) to the app server for the verified patient:
-    PUT /v1/ai/saveCamera with patientUserId + one record per camera carrying
+    Push registered camera(s) to the app server for this device's patient (the
+    server knows it from the device): PUT /v1/ai/saveCamera, one record per camera carrying
     its identity and capabilities only (device, model, supplier, room,
     ptzSupported, isEnabled); addresses, credentials and the live link stay on
     the device — see _cloud_camera.
@@ -496,9 +476,7 @@ def sync_cameras(camera_id: str | None = None):
     already has (which it rejects as duplicates). The setup wizard's Continue
     omits it to push the whole first-time batch.
     """
-    acct = account_config.get()
-    pid = acct.get("ceravisUserId")
-    if not pid:
+    if not (account_config.get().get("email") or "").strip():
         return {"synced": False, "reason": "Account not verified — verify first"}
     cams = CameraConfig().get_all()
     if camera_id:
@@ -509,17 +487,16 @@ def sync_cameras(camera_id: str | None = None):
         return {"synced": False, "reason": "No cameras registered yet"}
 
     cameras = [_cloud_camera(c) for c in cams]
-    logger.info("sync-cameras: pushing %d camera(s) for user #%s: %s",
-                len(cameras), pid, [(c["device"], c["room"]) for c in cameras])
+    logger.info("sync-cameras: pushing %d camera(s): %s",
+                len(cameras), [(c["device"], c["room"]) for c in cameras])
 
     try:
-        result = save_cameras(pid, cameras)
+        result = save_cameras(cameras)
     except CeravisApiError as exc:
-        logger.warning("saveCamera failed (user #%s): %s", pid, exc)
+        logger.warning("saveCamera failed: %s", exc)
         return {"synced": False, "reason": str(exc), "count": len(cameras)}
-    logger.info("saveCamera: %d camera(s) sent for user #%s", len(cameras), pid)
-    return {"synced": True, "count": len(cameras),
-            "patientUserId": pid, "cameras": cameras, "server": result}
+    logger.info("saveCamera: %d camera(s) sent", len(cameras))
+    return {"synced": True, "count": len(cameras), "cameras": cameras, "server": result}
 
 
 @router.get("")
@@ -538,7 +515,7 @@ def get_account(request: Request):
     acct = account_config.get()
     from api.auth import signed_in
     if not signed_in(request):
-        return {"verified": bool(acct.get("ceravisUserId")), "user": None,
+        return {"verified": bool(acct.get("email")), "user": None,
                 "configured": is_configured(), "bootedAt": _BOOTED_AT}
     # `remote` is the SAME provisioning summary the verify response carries, read
     # live from frpc.toml — so after the background apply runs, the wizard's
@@ -546,9 +523,10 @@ def get_account(request: Request):
     # than assuming success, and show the manual command if it isn't.
     from integration.edge_provision import provisioning_report
     return {
-        "verified": bool(acct.get("ceravisUserId")),
+        "verified": bool(acct.get("email")),
         "user": acct or None,
-        "edge_id": effective_edge_id(),
+        "device_id": identity().name,           # what the screens show
+        "edge_id": effective_edge_id(),         # routing only (live paths), never shown
         "configured": is_configured(),
         "remote": provisioning_report(),
         "bootedAt": _BOOTED_AT,

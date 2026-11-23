@@ -448,16 +448,15 @@ class EnrollmentWorker:
         thread, so it never blocks or fails enrollment — a transport error is
         logged and dropped. The whole (K×dim) matrix is sent, not a summary."""
         try:
-            from config.account_config import patient_user_id
+            from config.account_config import signed_in
             from integration.ceravis_api import (is_configured,
                                                  upload_embedding_file)
-            if not is_configured():
+            if not is_configured() or not signed_in():
                 return
-            pid = patient_user_id()               # = ceravisUserId (the account)
             f = self._mgr.base_path / recipient_id / "body" / "embeddings.npy"
-            if not pid or not f.exists():
+            if not f.exists():
                 return
-            upload_embedding_file("EMBEDDING", pid, f"{pid}.npy", f.read_bytes())
+            upload_embedding_file("EMBEDDING", "embeddings.npy", f.read_bytes())
         except Exception:
             logger.warning("enroll: embedding upload failed for %s", recipient_id)
 

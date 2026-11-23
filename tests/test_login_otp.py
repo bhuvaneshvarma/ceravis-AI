@@ -201,7 +201,7 @@ check("5xx -> plain retry message, no HTML",
 
 
 # --------------------------------------------------------------------------
-print("\n2b. sign-in never decides the edge_id: the FMS issued it; the server's token is a hint")
+print("\n2b. sign-in never decides the edge_id, and the device keeps no app-server id")
 from types import SimpleNamespace                                 # noqa: E402
 from fastapi import BackgroundTasks                               # noqa: E402
 from integration import call_log                                  # noqa: E402
@@ -265,9 +265,8 @@ r, tasks, calls = _login("VzspNew")
 check("same recipient, the server names the device differently -> STILL the FMS edge_id, no restart",
       r["fresh"] is False and r["edgeId"] == "ce7k2m9xq4w8n3" and tasks == []
       and account_routes.account_config.get() == STORED, f"{r.get('fresh')} {tasks}")
-check("...and the mismatch is said plainly on the sync console, naming both",
-      noted and "another edge_id" in noted[-1][0]
-      and "VzspNew" in noted[-1][1] and "ce7k2m9xq4w8n3" in noted[-1][1], str(noted))
+check("...and the app server's token is not read at all: nothing noted, nothing kept",
+      not noted, str(noted))
 noted.clear()
 account_routes.account_config = _Account(STORED)
 r, tasks, calls = _login(None)
@@ -276,11 +275,14 @@ check("a confirmation without an account keeps the returning login as before",
 account_routes.account_config = _Account({})
 r, tasks, calls = _login("CAr5old")
 saved = account_routes.account_config.get()
-check("a new device: the account is saved — and holds NO edge_id (the FMS issues it)",
-      r["fresh"] is True and saved.get("ceravisUserId") == 5012 and "edgeId" not in saved,
-      str(saved))
-check("...while the app server's other token for the device is said plainly, not kept",
-      noted and "CAr5old" in noted[-1][1], str(noted))
+check("a new device: the account is saved — with NO user id, NO device token, NO edge_id",
+      r["fresh"] is True and saved.get("email") == "user@example.com"
+      and not {"ceravisUserId", "deviceToken", "edgeId"} & set(saved), str(saved))
+check("...and the app server's token is not noted anywhere", not noted, str(noted))
+acct = account_routes.get_account(_LOCAL)
+check("the account the screens read names this device by its device_id; it holds no user id",
+      acct["device_id"] == identity().name and "ceravisUserId" not in (acct["user"] or {}),
+      str(acct)[:160])
 check("...while the reply and every route use the FMS edge_id",
       r["edgeId"] == "ce7k2m9xq4w8n3", str(r.get("edgeId")))
 check("...and the reply carries this process's boot time for the page to wait on",
@@ -310,14 +312,14 @@ account_routes.account_config = _Account({})
 r, tasks, calls = _login("CAr5old")
 check("...nor a first sign-in whose confirmation already carries the account",
       r["verified"] and r["fresh"] is True
-      and account_routes.account_config.get().get("ceravisUserId") == 5012, str(r))
+      and account_routes.account_config.get().get("email") == "user@example.com", str(r))
 account_routes.account_config = _Account({})
 r, tasks, calls = _login(None)
 check("...but with NO account anywhere it still refuses, with the server's reason (as before)",
       not r["verified"] and "try again" in r["reason"], str(r))
 account_routes.get_user_details = _real_details
 from maintenance import recipient_reset                            # noqa: E402
-OTHER = {"ceravisUserId": 4000, "email": "other@example.com", "edgeId": "VzspNew"}
+OTHER = {"email": "other@example.com", "firstName": "Other"}
 account_routes.account_config = _Account(OTHER)
 r, tasks, calls = _login("ce7k2m9xq4w8n3")
 check("a DIFFERENT recipient is NOT let in at once: asked to confirm the hand-over",
@@ -336,16 +338,22 @@ r2, tasks, calls = _login(None, reset_token=token)
 saved = account_routes.account_config.get()
 check("the yes hands the device over: new account, removal marked, restart queued",
       r2["verified"] is True and r2["fresh"] is True and r2["restarting"] is True
-      and saved.get("ceravisUserId") == 5012 and recipient_reset.pending() is not None
+      and saved.get("email") == "user@example.com" and "ceravisUserId" not in saved
+      and recipient_reset.pending() is not None
       and tasks[-1] == "restart_soon" and r2["edgeId"] == "ce7k2m9xq4w8n3", str(tasks))
 check("...without asking the server again (the code was already used)", calls == [], str(calls))
 r3, tasks, calls = _login(None, reset_token=token)
 check("...and that confirmation works once only", r3["verified"] is False)
 (Path(settings.data_dir) / recipient_reset.MARKER).unlink()
-account_routes.account_config = _Account({"ceravisUserId": 5012, "email": "old@example.com"})
+account_routes.account_config = _Account({"email": "Old@Example.com"})
 r, tasks, calls = _login("ce7k2m9xq4w8n3")
-check("the SAME recipient under a new email is no hand-over: no question, no restart",
-      r["verified"] is True and r["restarting"] is False and recipient_reset.pending() is None)
+check("the email is the only person the device knows: another email is asked to confirm "
+      "(the app server refuses another user on an assigned device before that)",
+      r["verified"] is False and r["confirmReset"] is True and recipient_reset.pending() is None)
+account_routes.account_config = _Account({"email": "USER@example.com "})
+r, tasks, calls = _login("ce7k2m9xq4w8n3")
+check("...the same email in other letter case is the same person: a returning sign-in",
+      r["verified"] is True and r["fresh"] is False, str(r)[:120])
 settings.edge_id = ""
 account_routes.account_config = _Account(STORED)
 noted.clear()
@@ -700,13 +708,15 @@ if os.name == "posix":
 check("...and userDetails went out signed with it, and was accepted",
       APP.calls[-2:] == [("verifyOtp", "ok"), ("userDetails", "device key")], str(APP.calls[-3:]))
 check("...the account from the confirmation is kept on the device",
-      account_routes.account_config.get().get("ceravisUserId") == 5012)
+      account_routes.account_config.get().get("email") == "care@example.com"
+      and "ceravisUserId" not in account_routes.account_config.get())
 wire = WIRE.read_text(encoding="utf-8")
 records = [json.loads(line) for line in wire.splitlines()]
-check("the wire log holds no randomId, no code, no key",
+check("the wire log holds no randomId, no code, no key, no app-server user id or token",
       _key() not in wire and API_KEY not in wire
       and code not in json.dumps([(x["request"], x["response"]) for x in records])
-      and any('"randomId": "<withheld>"' in (x["response"] or "") for x in records))
+      and any('"randomId": "<withheld>"' in (x["response"] or "") for x in records)
+      and '"ceravisUserId": 5012' not in wire and ACCOUNT["deviceToken"] not in wire)
 
 r = account_routes.request_otp(Req(email="care@example.com"))
 check("a returning sign-in (the device is assigned to this user): sendOtp signed with the device "
@@ -836,7 +846,7 @@ def _remove(otp):
 
 
 check("the device serves care@example.com, assigned on the server too",
-      account_routes.account_config.get().get("ceravisUserId") == 5012
+      account_routes.account_config.get().get("email") == "care@example.com"
       and APP.patient[DEVICE] == 5012)
 calls_before = len(APP.calls)
 r, tasks = _remove("12")
@@ -852,7 +862,7 @@ key_before = _key()
 r, tasks = _remove(f"{(int(code) + 1) % 100000:05d}")
 check("a wrong code: nothing removed, nothing unassigned, the code still open",
       r == {"removed": False, "reason": "Invalid OTP", "codeUsed": False} and not tasks
-      and account_routes.account_config.get().get("ceravisUserId") == 5012
+      and account_routes.account_config.get().get("email") == "care@example.com"
       and APP.patient[DEVICE] == 5012 and not marks and _key() == key_before, str(r))
 APP.unassign_refuses = True
 r, tasks = _remove(code)
@@ -860,7 +870,7 @@ APP.unassign_refuses = False
 check("the right code but the server will not unassign: NOTHING removed, a new code asked for",
       r["removed"] is False and r["codeUsed"] is True and not tasks and not marks
       and r["reason"].startswith("Not allowed for this device") and "Nothing was removed" in r["reason"]
-      and account_routes.account_config.get().get("ceravisUserId") == 5012
+      and account_routes.account_config.get().get("email") == "care@example.com"
       and APP.patient[DEVICE] == 5012, str(r))
 check("...the code was checked with the device's own key (it is assigned: no randomId), the key "
       "unchanged on both sides", _key() == key_before == APP.keys[DEVICE])
@@ -874,7 +884,7 @@ check("...the account leaves at once, the rest is marked for the restart (logs s
       "under the earlier recipient), the restart queued",
       account_routes.account_config.get() == {} and tasks == ["restart_soon"]
       and marks and marks[-1][0] == "care recipient removed"
-      and marks[-1][1].get("ceravisUserId") == 5012, f"{tasks} {marks}")
+      and marks[-1][1].get("email") == "care@example.com", f"{tasks} {marks}")
 check("...and the device keeps its key: it is the device's, not the care recipient's",
       KEY_FILE.exists() and _key() == APP.keys[DEVICE])
 r = account_routes.remove_recipient_code()
@@ -891,7 +901,7 @@ check("...its randomId makes the next key from that existing key",
 r = _verify(APP.pending[DEVICE]["otp"], email="next@example.com")
 check("...the code checks out: the new care recipient on the device AND assigned on the server, "
       "the key renewed on both sides",
-      r["verified"] is True and r["fresh"] is True and r["user"]["ceravisUserId"] == 6020
+      r["verified"] is True and r["fresh"] is True and r["user"]["email"] == "next@example.com" and "ceravisUserId" not in r["user"]
       and APP.patient[DEVICE] == 6020 and _key() == APP.keys[DEVICE] != kept, str(r)[:160])
 check("...and userDetails, signed with the renewed key, accepted",
       APP.calls[-1] == ("userDetails", "device key"))

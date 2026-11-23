@@ -14,7 +14,7 @@ password, every service. What is about the care recipient goes:
   sign-ins     every browser signed in for them
 
 Their logs are kept, set apart: the app-server call logs and the talk-back log
-move to <data>/logs/earlier_recipients/<ceravisUserId>_<when>/ with a
+move to <data>/logs/earlier_recipients/<when>/ with a
 recipient.json saying whose they were — out of the console the next care
 recipient sees, and never sent anywhere.
 
@@ -155,12 +155,12 @@ def request(reason: str, actor: str, earlier: dict | None = None) -> None:
     """Mark the recipient's data for erasure at the next service start; their
     logs are then set apart under `earlier` — the account leaving the device.
     The caller removes the account itself and restarts the service."""
-    who = {k: (earlier or {}).get(k) for k in ("ceravisUserId", "email", "firstName", "lastName")}
+    who = {k: (earlier or {}).get(k) for k in ("email", "firstName", "lastName")}
     now = time.time()
     when = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime(now))
     write_atomic(_data() / MARKER, json.dumps(
         {"requested_at": now, "reason": reason, "actor": actor, "earlier": who,
-         "folder": f"{who['ceravisUserId'] or 'unknown'}_{when}"}).encode())
+         "folder": when}).encode())
     logger.warning("care recipient removal requested (%s, by %s) — erased when the "
                    "service starts again", reason, actor)
 

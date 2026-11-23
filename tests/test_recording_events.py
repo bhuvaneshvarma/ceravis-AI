@@ -84,7 +84,7 @@ reporter.queue_recording_event(
 time.sleep(0.5)
 check("both transitions were delivered", len(SENT) == 2)
 check("the payload is the app server's DTO, unchanged",
-      sorted(SENT[0]) == ["camera_id", "edgeId", "segment", "status"]
+      sorted(SENT[0]) == ["camera_id", "segment", "status"]
       and sorted(SENT[0]["segment"]) == ["end", "seconds", "start"])
 check("a started event leaves end/seconds null",
       SENT[0]["segment"]["end"] is None and SENT[0]["segment"]["seconds"] is None)
@@ -136,7 +136,7 @@ check("recordingEvent is listed as a retired kind",
 # ===========================================================================
 print("\n3. rows left by the OLD build clear themselves on upgrade")
 
-outbox_sender.save_alert = lambda pid, t, m, **kw: {"alertId": 1}
+outbox_sender.save_alert = lambda t, m, **kw: {"alertId": 1}
 outbox_sender.save_snapshot = lambda *a, **k: True
 outbox_sender.is_configured = lambda: True
 
@@ -146,11 +146,11 @@ sender = OutboxSender(outbox)
 
 # Exactly what a device upgrading from the 684526c build has sitting in its DB.
 stale = [outbox.enqueue("recordingEvent",
-                        {"edgeId": "EDGE-1", "camera_id": f"CAM{i}",
+                        {"camera_id": f"CAM{i}",
                          "status": "started", "segment": {}},
                         label=f"CAM{i} started")
          for i in range(10)]
-fall = sender.queue_alert(7, "FALL", "someone fell", priority=PRIORITY_FALL)
+fall = sender.queue_alert("FALL", "someone fell", priority=PRIORITY_FALL)
 check("10 stale rows and a fall are queued", outbox.stats()["pending"] == 11)
 
 t0 = time.time()

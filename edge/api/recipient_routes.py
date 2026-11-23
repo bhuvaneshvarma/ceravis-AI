@@ -141,17 +141,17 @@ def import_postures(recipient_id: str):
     enrollment worker embeds them alongside any on-device captures — one vector
     per image, added to the gallery.
 
-    Called when the wizard reaches Enrollment (after the zoning step). Identity
-    and the patientUserId come from the verified account, so the path
+    Called when the wizard reaches Enrollment (after the zoning step). The app
+    server knows the patient from the device's assignment; the path
     recipient_id is only used for the on-disk folder. Idempotent: images already
     imported (keyed by postureImageId) are skipped. Best-effort — a patient with
     no cloud postures just falls back to on-device capture."""
     rec = account_recipient()
     if rec is None:
         raise HTTPException(400, "verify the account first — no patient to enroll")
-    pid, rid = rec["patient_user_id"], rec["recipient_id"]
+    rid = rec["recipient_id"]
     try:
-        postures = get_patient_postures(pid)
+        postures = get_patient_postures()
     except CeravisApiError as exc:
         raise HTTPException(502, f"getPatientPostures failed: {exc}")
 
@@ -191,9 +191,9 @@ def import_postures(recipient_id: str):
             rid, state="review",
             message=f"{imported} posture image(s) imported from the app — "
                     f"review then Enroll")
-    logger.info("postures import: user=%s imported=%d skipped=%d failed=%d",
-                pid, imported, skipped, failed)
-    return {"recipient_id": rid, "patient_user_id": pid, "count": len(preview),
+    logger.info("postures import: imported=%d skipped=%d failed=%d",
+                imported, skipped, failed)
+    return {"recipient_id": rid, "count": len(preview),
             "imported": imported, "skipped": skipped, "failed": failed,
             "postures": preview}
 

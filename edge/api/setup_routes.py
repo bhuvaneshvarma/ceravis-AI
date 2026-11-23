@@ -29,7 +29,7 @@ from api.control_auth import FLEET_EDGE_KEY
 from common import hotspot
 from common.device_identity import identity
 from common.net import home_ipv4s, wired_uplink
-from config.account_config import patient_user_id
+from config.account_config import signed_in
 from config.settings import settings
 
 router = APIRouter(prefix="/api/v1/setup", tags=["setup"])
@@ -40,7 +40,7 @@ _internet: tuple[float, bool, float | None] = (0.0, False, None)   # (when, ok, 
 
 def commissioned() -> bool:
     """A care account has signed in on this device at least once."""
-    return patient_user_id() is not None
+    return signed_in()
 
 
 def _reachable() -> bool:

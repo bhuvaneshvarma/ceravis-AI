@@ -33,7 +33,6 @@ import logging
 import queue
 import threading
 
-from config.account_config import effective_edge_id
 from integration.ceravis_api import CeravisApiError, is_configured, send_recording_event
 
 
@@ -82,15 +81,9 @@ class RecordingEventReporter:
         """Hand over one transition. Returns immediately — this is called from
         the recording tick, which must never wait on the network.
 
-        The wire shape lives here so the recorder stays domain-level. `edgeId`
-        is resolved NOW: the event is a fact about the device as it was when the
-        footage was recorded."""
-        edge_id = effective_edge_id()
-        if not edge_id:
-            logger.debug("recordingEvent skipped: no edge_id yet (%s %s)",
-                         camera_id, status)
-            return
-        payload = {"edgeId": edge_id, "camera_id": camera_id, "status": status,
+        The wire shape lives here so the recorder stays domain-level. The
+        device is named by the signed call itself (deviceId), so no edge_id."""
+        payload = {"camera_id": camera_id, "status": status,
                    "segment": {"start": start, "end": end, "seconds": seconds}}
         try:
             self._q.put_nowait(payload)

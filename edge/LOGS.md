@@ -22,7 +22,7 @@ The data folder is `/var/lib/ceravis` on an installed device, or
 | `mediamtx.log` | data folder | video server | the video server's own log | started fresh past 5 MB |
 | `boot_state.json` | data folder | edge app | this boot's id, why the device started, whether the app stopped cleanly | — |
 | `edge_api.key` | data folder | edge app | this device's **app-server key**: signs every app-server call; made at the first confirmed sign-in, renewed at a sign-in after the device was unassigned, mode 0600 — never print it | for the device's life |
-| `earlier_recipients/<id>_<when>/` | `logs/` | edge app | the call, wire and talk-back logs of a care recipient removed from this device (or handed over), with `recipient.json` saying whose — out of the console the next recipient sees, never sent anywhere | kept until deleted by hand |
+| `earlier_recipients/<when>/` | `logs/` | edge app | the call, wire and talk-back logs of a care recipient removed from this device (or handed over), with `recipient.json` saying whose — out of the console the next recipient sees, never sent anywhere | kept until deleted by hand |
 | `identity.json` | `/var/lib/ceravis-fleet-agent` | the old fleet agent (removed) | where an enrolled device's `edge_id` came from; `setup/sync_edge_id.sh` still reads the edge_id in it. Holds a key — never print it | until the image is sealed |
 | system journal | `journalctl` | every service | text logs: the app, frpc, NetworkManager, the kernel | 500 MB |
 

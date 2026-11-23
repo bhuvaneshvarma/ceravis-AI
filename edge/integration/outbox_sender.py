@@ -180,15 +180,14 @@ class OutboxSender:
         self._wake.set()
 
     # ---- what producers call -----------------------------------------
-    def queue_alert(self, patient_id, alert_type: str, message: str, *,
+    def queue_alert(self, alert_type: str, message: str, *,
                     priority: int = PRIORITY_ALERT) -> str:
         """Send one saveAlert. The returned id is what its photos link to."""
         return self._raise(_Upload(
-            "saveAlert", {"patient_id": patient_id, "alert_type": alert_type,
-                          "message": message},
+            "saveAlert", {"alert_type": alert_type, "message": message},
             f"{alert_type} · {message}", priority))
 
-    def queue_snapshot(self, patient_id, text: str, camera_number: str, *,
+    def queue_snapshot(self, text: str, camera_number: str, *,
                        image: bytes | None = None, video: bytes | None = None,
                        image_path=None, category: str | None = None,
                        depends_on: str | None = None,
@@ -199,8 +198,8 @@ class OutboxSender:
         if not media:
             return None
         return self._raise(_Upload(
-            "saveSnapshot", {"patient_id": patient_id, "text": text,
-                             "camera_number": camera_number, "category": category},
+            "saveSnapshot", {"text": text, "camera_number": camera_number,
+                             "category": category},
             text, priority, media=media, part="video" if video else "image",
             depends_on=depends_on))
 
@@ -364,12 +363,14 @@ class OutboxSender:
         """One request. The job id is the Idempotency-Key, identical on every
         attempt of the same upload."""
         if kind == "saveAlert":
-            return alert_id_of(save_alert(payload["patient_id"], payload["alert_type"],
-                                          payload["message"], idempotency_key=key))
+            # A row queued by an older version may still hold a patient_id:
+            # it is not sent — the app server knows the device's patient.
+            return alert_id_of(save_alert(payload["alert_type"], payload["message"],
+                                          idempotency_key=key))
         if kind == "saveSnapshot":
             if not media:
                 raise CeravisApiError("media body missing")
-            save_snapshot(payload["patient_id"], payload.get("text") or "",
+            save_snapshot(payload.get("text") or "",
                           payload.get("camera_number") or "",
                           image=media if part == "image" else None,
                           video=media if part == "video" else None,

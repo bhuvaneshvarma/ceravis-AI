@@ -109,7 +109,7 @@ class FakeServer:
         if text in self.reject:
             raise CeravisApiError(f"HTTP {self.reject[text]}", status=self.reject[text])
 
-    def save_alert(self, pid, alert_type, message, idempotency_key=None):
+    def save_alert(self, alert_type, message, idempotency_key=None):
         self._call(message, idempotency_key)
         with self._lock:
             self._next_id += 1
@@ -117,7 +117,7 @@ class FakeServer:
             self.received.append(("saveAlert", message, None))
             return {"alertId": self._next_id}
 
-    def save_snapshot(self, pid, text, camera_number, *, image=None, video=None,
+    def save_snapshot(self, text, camera_number, *, image=None, video=None,
                       alert_id=None, category=None, idempotency_key=None):
         self._call(text, idempotency_key)
         with self._lock:
@@ -171,10 +171,10 @@ sender.start()
 
 # --------------------------------------------------------------------------
 print("\n1. a healthy link: sent at once, nothing written to disk")
-a = sender.queue_alert(7, "FALL", "fell · Kitchen", priority=PRIORITY_FALL)
-sender.queue_snapshot(7, "fell · Kitchen", "KITCHEN", image_path=STILL,
+a = sender.queue_alert("FALL", "fell · Kitchen", priority=PRIORITY_FALL)
+sender.queue_snapshot("fell · Kitchen", "KITCHEN", image_path=STILL,
                       depends_on=a, category="FALL", priority=PRIORITY_FALL)
-sender.queue_snapshot(7, "fell · Kitchen", "KITCHEN", video=CLIP,
+sender.queue_snapshot("fell · Kitchen", "KITCHEN", video=CLIP,
                       depends_on=a, category="FALL", priority=PRIORITY_FALL)
 check("alert, photo and clip all delivered", until(lambda: len(server.received) == 3))
 check("the alert first, its photo and clip after it",
@@ -190,12 +190,12 @@ print("\n2. a fall is not stuck behind hanging uploads")
 server.clear()
 server.gate.clear()
 server.hold = {"slow photo 1", "slow photo 2", "slow no-motion"}
-sender.queue_snapshot(7, "slow photo 1", "LOUNGE", image=b"j")
-sender.queue_snapshot(7, "slow photo 2", "LOUNGE", image=b"j")
-sender.queue_alert(7, "NO_MOTION", "slow no-motion")
+sender.queue_snapshot("slow photo 1", "LOUNGE", image=b"j")
+sender.queue_snapshot("slow photo 2", "LOUNGE", image=b"j")
+sender.queue_alert("NO_MOTION", "slow no-motion")
 until(lambda: server.tries("slow no-motion") and server.tries("slow photo 2"), 2.0)
 t0 = time.time()
-sender.queue_alert(7, "FALL", "urgent fall", priority=PRIORITY_FALL)
+sender.queue_alert("FALL", "urgent fall", priority=PRIORITY_FALL)
 went = until(lambda: "urgent fall" in server.texts(), 2.0)
 dt = time.time() - t0
 check(f"the fall went out in {dt:.2f}s while two photos and an alert hang",
@@ -210,10 +210,10 @@ print("\n3. a photo waits only for its OWN alert")
 server.clear()
 server.gate.clear()
 server.hold = {"alert A"}
-aa = sender.queue_alert(7, "FALL", "alert A", priority=PRIORITY_FALL)
-pa = sender.queue_snapshot(7, "photo A", "LOUNGE", image=b"j", depends_on=aa,
+aa = sender.queue_alert("FALL", "alert A", priority=PRIORITY_FALL)
+pa = sender.queue_snapshot("photo A", "LOUNGE", image=b"j", depends_on=aa,
                            priority=PRIORITY_FALL)
-sender.queue_snapshot(7, "posture photo", "LOUNGE", image=b"j")
+sender.queue_snapshot("posture photo", "LOUNGE", image=b"j")
 check("a photo of something else is not held by that alert",
       until(lambda: "posture photo" in server.texts(), 2.0)
       and "photo A" not in server.texts())
@@ -232,12 +232,12 @@ server.clear()
 server.online = False
 still2 = EVENTS / "fall2.jpg"
 still2.write_bytes(b"jpeg-2")
-fa = sender.queue_alert(7, "FALL", "outage fall", priority=PRIORITY_FALL)
-fp = sender.queue_snapshot(7, "outage fall", "KITCHEN", image_path=still2,
+fa = sender.queue_alert("FALL", "outage fall", priority=PRIORITY_FALL)
+fp = sender.queue_snapshot("outage fall", "KITCHEN", image_path=still2,
                            depends_on=fa, category="FALL", priority=PRIORITY_FALL)
-fc = sender.queue_snapshot(7, "outage fall", "KITCHEN", video=CLIP,
+fc = sender.queue_snapshot("outage fall", "KITCHEN", video=CLIP,
                            depends_on=fa, category="FALL", priority=PRIORITY_FALL)
-nm = sender.queue_alert(7, "NO_MOTION", "outage lull")
+nm = sender.queue_alert("NO_MOTION", "outage lull")
 check("all four kept", until(lambda: outbox.stats()["pending"] == 4))
 check("nothing reached the server", server.received == [])
 check("the fall alert is first in line", outbox.head()["job_id"] == fa)
@@ -300,12 +300,12 @@ settings.outbox_overload_pause_max_urgent_secs = 0.2
 print("\n7. an overloaded server: pause, keep ambient, still try alarms")
 server.clear()
 server.overload = {"busy photo": (503, None)}
-sender.queue_snapshot(7, "busy photo", "LOUNGE", image=b"j")
+sender.queue_snapshot("busy photo", "LOUNGE", image=b"j")
 check("the 503 photo is kept", until(lambda: outbox.stats()["pending"] == 1))
-nxt = sender.queue_snapshot(7, "next photo", "LOUNGE", image=b"j")
+nxt = sender.queue_snapshot("next photo", "LOUNGE", image=b"j")
 check("a photo raised during the pause is kept WITHOUT being fired at it",
       outbox.job(nxt) is not None and server.tries("next photo") == 0)
-sender.queue_alert(7, "FALL", "fall in the pause", priority=PRIORITY_FALL)
+sender.queue_alert("FALL", "fall in the pause", priority=PRIORITY_FALL)
 check("an alarm is still tried live, and lands",
       until(lambda: "fall in the pause" in server.texts(), 2.0))
 server.overload = {}
@@ -320,9 +320,9 @@ check("the retry reused the live attempt's Idempotency-Key",
 print("\n8. a rejection is never dropped; attention is raised and cleared")
 server.clear()
 server.reject = {"still rejecting": 400, "bad key": 401}
-bad = sender.queue_alert(7, "FALL", "still rejecting", priority=PRIORITY_FALL)
-key = sender.queue_alert(7, "FALL", "bad key", priority=PRIORITY_FALL)
-sender.queue_snapshot(7, "a good photo", "LOUNGE", image=b"j")
+bad = sender.queue_alert("FALL", "still rejecting", priority=PRIORITY_FALL)
+key = sender.queue_alert("FALL", "bad key", priority=PRIORITY_FALL)
+sender.queue_snapshot("a good photo", "LOUNGE", image=b"j")
 check("the good one is delivered around them",
       until(lambda: "a good photo" in server.texts(), 2.0))
 check("the rejected ones are kept and retried",
@@ -341,7 +341,7 @@ print("\n9. a kept still whose file vanished retries, never drops")
 server.online = False
 gone = EVENTS / "gone.jpg"
 gone.write_bytes(b"x")
-g = sender.queue_snapshot(7, "gone photo", "LOUNGE", image_path=gone)
+g = sender.queue_snapshot("gone photo", "LOUNGE", image_path=gone)
 until(lambda: outbox.job(g) is not None, 2.0)
 server.online = True
 gone.unlink()
@@ -360,7 +360,7 @@ server.clear()
 server.gate.clear()
 server.hold = {f"queue photo {i}" for i in range(12)}
 for i in range(12):
-    sender.queue_snapshot(7, f"queue photo {i}", "LOUNGE", image=b"j")
+    sender.queue_snapshot(f"queue photo {i}", "LOUNGE", image=b"j")
 check(f"RAM holds at most {outbox_sender._AMBIENT_MAX_WAITING} waiting; the rest are kept",
       until(lambda: outbox.stats()["pending"] == 12 - 2
             - outbox_sender._AMBIENT_MAX_WAITING, 2.0))
@@ -374,8 +374,8 @@ print("\n11. shutdown keeps what was not sent")
 server.clear()
 server.gate.clear()
 server.hold = {"in flight"}
-fl = sender.queue_alert(7, "FALL", "in flight", priority=PRIORITY_FALL)
-ch = sender.queue_snapshot(7, "its photo", "LOUNGE", image=b"j", depends_on=fl,
+fl = sender.queue_alert("FALL", "in flight", priority=PRIORITY_FALL)
+ch = sender.queue_snapshot("its photo", "LOUNGE", image=b"j", depends_on=fl,
                            priority=PRIORITY_FALL)
 until(lambda: server.tries("in flight") == 1, 2.0)
 sender.stop()
@@ -392,8 +392,8 @@ store.close()
 print("\n12. the store's window: ambient goes first, never a needed alert")
 store, outbox, sender = build(server, _TMP / "window.db")    # not started
 settings.outbox_max_items = 5
-keep = [outbox.enqueue_alert(7, "FALL", f"fall {i}") for i in range(3)]
-toss = [outbox.enqueue_snapshot(7, f"posture {i}", "LOUNGE", image=b"j",
+keep = [outbox.enqueue_alert("FALL", f"fall {i}") for i in range(3)]
+toss = [outbox.enqueue_snapshot(f"posture {i}", "LOUNGE", image=b"j",
                                 priority=PRIORITY_AMBIENT) for i in range(6)]
 states = {j: outbox.job(j)["state"] for j in keep + toss}
 check("held at the cap", outbox.stats()["pending"] == 5)
@@ -404,10 +404,10 @@ settings.outbox_max_items = 2000
 for j in keep + toss:
     outbox.mark_sent(j)
 settings.outbox_max_items = 2
-parent = outbox.enqueue_alert(7, "FALL", "the alert")
-child = outbox.enqueue_snapshot(7, "its photo", "KITCHEN", image=b"j",
+parent = outbox.enqueue_alert("FALL", "the alert")
+child = outbox.enqueue_snapshot("its photo", "KITCHEN", image=b"j",
                                 depends_on=parent, priority=PRIORITY_ALERT)
-spare = outbox.enqueue_alert(7, "FALL", "an unrelated alert")
+spare = outbox.enqueue_alert("FALL", "an unrelated alert")
 check("an alert its photo depends on is never the one evicted",
       outbox.job(parent)["state"] == "pending" and outbox.job(child)["state"] == "dead"
       and outbox.job(spare)["state"] == "pending")
@@ -439,7 +439,7 @@ check("but a settled crash-orphan is reclaimed", not orphan.exists())
 settings.outbox_history_secs = 86400.0
 outbox_store._HISTORY_MAX_ROWS = 10
 for i in range(30):
-    outbox.mark_sent(outbox.enqueue_alert(7, "FALL", f"receipt {i}"))
+    outbox.mark_sent(outbox.enqueue_alert("FALL", f"receipt {i}"))
 outbox.trim()
 check("finished rows are capped by count", rows(outbox) <= 10 + outbox.stats()["pending"])
 outbox_store._HISTORY_MAX_ROWS = 500

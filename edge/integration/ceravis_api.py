@@ -14,15 +14,12 @@ EVERY call is SIGNED (see "Signed calls" below); none carries the API key:
     PUT  saveCamera, cameras/delete, deletePatientZoningFile, uploadEmbeddingFile,
          getPatientPostures, saveAlert; POST recordings/event — JSON, deviceId first
     POST saveSnapshot                  multipart, with a deviceId field
-    deviceId is THIS device's name (common/device_identity) — the same device_id
-    the fleet agent enrolls with, so the server finds the device's FMS record
-    (edge_id, …) in the shared DB and maps the account's cameras and live links.
-    userDetails -> ApiResponse<UserDetailsResponse>
-       { ceravisUserId, firstName, lastName, email, gender, role, tier,
-         deviceToken }
-    deviceToken is the app server's own token for this device. The edge routes
-    on the edge_id the Fleet Management Server issued instead; the token is kept
-    only to notice a mismatch (the status beat tells the server the real one).
+    deviceId is THIS device's name (common/device_identity). It is the ONLY
+    identity the edge sends: the app server finds the patient from the device's
+    assignment (made at verifyOtp, cleared by unassignDevice). The edge never
+    sends, keeps or shows an app-server user id; the wire log withholds any that
+    a reply still carries.
+    userDetails -> { firstName, lastName, email, gender, role, tier, … }
 A user that exists in the server's DB is what "verifies" the operator; if the
 email isn't found, onboarding is blocked.
 """
@@ -104,9 +101,11 @@ _WIRE_KEEP_LINES = 1500                  # …down to the newest N records
 # longer sends base64 (it uploads image/video as multipart files, logged as byte-
 # size markers by the caller); uploadEmbeddingFile still base64-encodes fileBytes.
 _WIRE_REDACT_KEYS = ("fileBytes",)
-# Reply fields that are key material (sendOtp's randomId makes this device's
-# key): withheld from the wire log wherever they appear.
-_WIRE_SECRET_KEYS = frozenset({"randomId"})
+# Reply fields withheld from the wire log wherever they appear: key material
+# (sendOtp's randomId makes this device's key) and the app server's user ids and
+# device token, which the device does not keep.
+_WIRE_SECRET_KEYS = frozenset({"randomId", "ceravisUserId", "patientUserId", "patientId",
+                               "userId", "deviceToken"})
 
 
 def _wire_redact(body):
@@ -255,8 +254,8 @@ def api_key_problem() -> str | None:
                 "server refuses this device's sign-in; install the new key: "
                 "setup/install_api_key.sh --replace")
     if not _edge_key():
-        from config.account_config import AccountConfig
-        if AccountConfig().get().get("ceravisUserId"):
+        from config.account_config import signed_in
+        if signed_in():
             return ("this device has no app-server key yet — sign in once with a code; "
                     "until then the app server refuses its alerts and uploads (kept, not lost)")
     return None
@@ -736,8 +735,8 @@ def get_user_details(email: str) -> dict | None:
     except ValueError as exc:
         raise CeravisApiError("app server returned non-JSON",
                               status=resp.status_code) from exc
-    if not isinstance(data, dict) or not data.get("ceravisUserId"):
-        return None                              # account not found / empty
+    if not isinstance(data, dict) or not data.get("email"):
+        return None                              # no account / device not assigned
     return data
 
 
@@ -817,8 +816,8 @@ def verify_otp(email: str, otp: str) -> tuple[bool, str | None, dict | None]:
     Fails CLOSED: returns (True, None, account) only for the server's one
     confirmation (_otp_confirmed: HTTP 2xx with a matching signature, code 1,
     "OTP verified successfully"), `account` being the user it confirmed — its
-    `data`: ceravisUserId, deviceToken (the app server's token for it), names,
-    role, tier — or None when the reply carries none. Any other reply gives
+    `data`: email, names, gender, role, tier — or None when the reply carries
+    none. Any other reply gives
     (False, reason, None), the reason being the server's message exactly as
     sent ("Invalid OTP", "No OTP found…", …). Raises CeravisApiError on config/
     transport/5xx errors. The reply is captured in the wire log — that record
@@ -898,12 +897,13 @@ def unassign_device(email: str) -> tuple[bool, str | None]:
     return ok, reason
 
 
-def save_cameras(patient_user_id, cameras: list[dict]):
+def save_cameras(cameras: list[dict]):
     """
-    PUT /v1/ai/saveCamera — register this patient's cameras with the app server.
+    PUT /v1/ai/saveCamera — register the cameras of this device's patient with
+    the app server.
 
     Body:
-        { "deviceId": "ceravis-<code>", "patientUserId": <id>,
+        { "deviceId": "ceravis-<code>",
           "cameras": [ { device, model, supplier, room, url, rtspUrl,
                          recordRtspUrl, hlsUrl, onvifXaddr, onvifUsername,
                          onvifPassword, onvifProfileToken, onvifPtzToken,
@@ -915,34 +915,32 @@ def save_cameras(patient_user_id, cameras: list[dict]):
     response payload; raises CeravisApiError on failure.
     """
     rooms = [c.get("room") for c in cameras]
-    logger.info("saveCamera -> patient=%s  cameras=%d  rooms=%s", patient_user_id,
-                len(cameras), rooms)
+    logger.info("saveCamera -> cameras=%d  rooms=%s", len(cameras), rooms)
     return _send_data("PUT", "saveCamera", name="saveCamera",
                       label=f"{len(cameras)} camera(s): " + ", ".join(r or "?" for r in rooms),
-                      body={"patientUserId": patient_user_id, "cameras": cameras})
+                      body={"cameras": cameras})
 
 
-def delete_camera(patient_user_id, room: str):
+def delete_camera(room: str):
     """
-    PUT /v1/ai/cameras/delete — remove ONE camera from this patient's account on
+    PUT /v1/ai/cameras/delete — remove ONE camera from this device's patient on
     the app server, mirroring the device's local delete so the cloud never keeps
-    a camera the edge no longer has. Body: { "deviceId", "userId": <id>, "room":
-    <CameraName enum, e.g. LIVING_ROOM> }. Returns the server response; raises
+    a camera the edge no longer has. Body: { "deviceId", "room": <CameraName
+    enum, e.g. LIVING_ROOM> }. Returns the server response; raises
     CeravisApiError on failure (the caller treats it as best-effort so a cloud
     hiccup never blocks the local delete).
     """
-    logger.info("cameras/delete -> user=%s  room=%s", patient_user_id, room)
+    logger.info("cameras/delete -> room=%s", room)
     return _send_data("PUT", "cameras/delete", name="cameraDelete",
-                      label=f"delete camera: {room}",
-                      body={"userId": patient_user_id, "room": room})
+                      label=f"delete camera: {room}", body={"room": room})
 
 
-def delete_patient_zoning_file(user_id):
+def delete_patient_zoning_file():
     """
     PUT /v1/ai/deletePatientZoningFile — remove this patient's existing ZONING
     file from cloud storage (S3) so a re-save writes a clean object instead of
     leaving a stale one behind (S3 objects can't be edited in place). Body:
-    { "deviceId", "userId": <id> }. Called right before
+    { "deviceId" }. Called right before
     uploadEmbeddingFile("ZONING", …) so the cloud ends up with exactly one,
     current zones file per patient.
 
@@ -951,10 +949,10 @@ def delete_patient_zoning_file(user_id):
     raises CeravisApiError on a real failure. Callers treat it as best-effort:
     the delete is cleanup, and must never block saving the new zones file.
     """
-    logger.info("deletePatientZoningFile -> user=%s", user_id)
+    logger.info("deletePatientZoningFile ->")
     return _send_data("PUT", "deletePatientZoningFile", name="deletePatientZoningFile",
-                      kind="deleteZoningFile", label=f"delete zoning file: user {user_id}",
-                      body={"userId": user_id}, absent=True)
+                      kind="deleteZoningFile", label="delete zoning file", body={},
+                      absent=True)
 
 
 def alert_id_of(response) -> int | None:
@@ -980,22 +978,21 @@ def alert_id_of(response) -> int | None:
     return _as_long(response)
 
 
-def save_alert(patient_user_id, alert_type: str, message_text: str, *,
+def save_alert(alert_type: str, message_text: str, *,
                idempotency_key: str | None = None):
     """
     PUT /v1/ai/saveAlert — push one alert to the app server.
-    Body: { deviceId, patientUserId, alertType (e.g. "FALL"), messageText }.
+    Body: { deviceId, alertType (e.g. "FALL"), messageText }.
     Returns the server's response payload (carries the new alert's id — see
     alert_id_of); raises CeravisApiError on failure.
     `idempotency_key` (the outbox job id) goes out as the Idempotency-Key
     header, identical on every retry of the same alert (each retry is signed
     anew), so the server drops the duplicate a timed-out-but-committed try leaves.
     """
-    logger.info("saveAlert -> patient=%s  type=%s", patient_user_id, alert_type)
+    logger.info("saveAlert -> type=%s", alert_type)
     return _send_data("PUT", "saveAlert", name="saveAlert",
                       label=f"{alert_type} · {message_text}",
-                      body={"patientUserId": patient_user_id, "alertType": alert_type,
-                            "messageText": message_text},
+                      body={"alertType": alert_type, "messageText": message_text},
                       headers=_idempotency(idempotency_key),
                       report=lambda result: {"alert_id": alert_id_of(result)})
 
@@ -1007,9 +1004,9 @@ def send_recording_event(payload: dict) -> None:
 
     Body is the backend's TimelineSegmentEvent, key names verbatim (note the
     deliberate camelCase/snake_case mix — that is what the Java DTO declares),
-    after this device's deviceId:
+    after this device's deviceId (no edge_id: the signed call names the device):
 
-        { "deviceId": "ceravis-<code>", "edgeId": "<edge_id>",
+        { "deviceId": "ceravis-<code>",
           "camera_id": "LIVING_ROOM", "status": "started" | "finalized",
           "segment": { "start": ISO-8601, "end": ISO-8601|null,
                        "seconds": float|null } }
@@ -1029,28 +1026,28 @@ def send_recording_event(payload: dict) -> None:
                       f"{seg.get('seconds') if seg.get('seconds') is not None else ''}").strip())
 
 
-def save_snapshot(patient_id, text: str, camera_number: str, *,
+def save_snapshot(text: str, camera_number: str, *,
                   image: bytes | None = None, video: bytes | None = None,
                   alert_id: int | None = None, category: str | None = None,
                   idempotency_key: str | None = None):
     """
     POST /v1/ai/saveSnapshot — the snapshot/clip for an alert or action.
-    multipart/form-data (SnapshotRequest): deviceId, patientId, text,
-    cameraNumber, alertId, category as form fields, and the media as FILE parts:
+    multipart/form-data (SnapshotRequest): deviceId, text, cameraNumber,
+    alertId, category as form fields, and the media as FILE parts:
       image : the JPEG still, raw bytes (MultipartFile `image`)
       video : the MP4 incident clip, raw bytes (MultipartFile `video`)
     Either or both may be sent — the still fires immediately, the fall clip
     follows once its post-roll footage is written; both carry the same text and,
     when present, alertId so the server associates them with the alert. `category`
     labels what the snapshot is about (the event/alert type — FALL, NO_MOTION, …).
-    Signed over the manifest of these parts (_snapshot_manifest).
+    Signed over the manifest of these parts (_snapshot_manifest; its patientId
+    line stays, empty, as for any absent field).
     """
     if not image and not video:
         raise CeravisApiError("saveSnapshot: nothing to send (no image or video)")
     # Multipart form fields must be strings — the encoder rejects a raw int, and
     # Spring converts "43" back to the Long/enum on its side.
-    form = {"patientId": str(patient_id), "text": text or "",
-            "cameraNumber": camera_number or ""}
+    form = {"text": text or "", "cameraNumber": camera_number or ""}
     if alert_id is not None:
         form["alertId"] = str(alert_id)
     if category:
@@ -1060,19 +1057,18 @@ def save_snapshot(patient_id, text: str, camera_number: str, *,
         files["image"] = ("snapshot.jpg", image, "image/jpeg")
     if video:
         files["video"] = ("incident.mp4", video, "video/mp4")
-    logger.info("saveSnapshot -> patient=%s  cam=%s  alert=%s  parts=%s", patient_id,
-                camera_number, alert_id, "+".join(files))
+    logger.info("saveSnapshot -> cam=%s  alert=%s  parts=%s", camera_number, alert_id,
+                "+".join(files))
     return _send_data("POST", "saveSnapshot", name="saveSnapshot", label=text,
                       form=form, files=files, headers=_idempotency(idempotency_key),
                       logged={"alert_id": alert_id},
                       report=lambda result: {"link": call_log.find_link(result)})
 
 
-def get_patient_postures(user_id) -> list[dict]:
+def get_patient_postures() -> list[dict]:
     """
-    PUT /v1/ai/getPatientPostures — the patient's enrollment posture images
-    (captured in the main CERAVIS app). Body: { "deviceId", "userId":
-    <patientUserId> }.
+    PUT /v1/ai/getPatientPostures — the enrollment posture images of this
+    device's patient (captured in the main CERAVIS app). Body: { "deviceId" }.
 
     Returns the `data` list: one entry per postureType (STANDING, SITTING, …),
     each with up to four views — frontView / backView / leftView / rightView —
@@ -1080,28 +1076,26 @@ def get_patient_postures(user_id) -> list[dict]:
     uploaded are null. Returns [] when the patient has none (or isn't found), so
     the enrollment step degrades to on-device capture instead of failing.
     """
-    logger.info("getPatientPostures -> user=%s", user_id)
+    logger.info("getPatientPostures ->")
     data = _send_data("PUT", "getPatientPostures", name="getPatientPostures",
-                      label=str(user_id), body={"userId": user_id}, absent=[])
+                      label="postures", body={}, absent=[])
     return data if isinstance(data, list) else []
 
 
-def upload_embedding_file(file_category: str, user_id, file_name: str,
-                          file_bytes: bytes):
+def upload_embedding_file(file_category: str, file_name: str, file_bytes: bytes):
     """
     PUT /v1/ai/uploadEmbeddingFile — store one generated artifact against the
     patient in the cloud so it survives a device reflash / follows the account.
-    Body: { deviceId, fileCategory, userId, fileName, fileBytes }.
+    Body: { deviceId, fileCategory, fileName, fileBytes }.
       fileCategory : "EMBEDDING" (a recipient's .npy of ReID vectors) or
                      "ZONING" (the room zones.json)
       fileBytes    : the raw file, base64-encoded (no data-URI prefix)
     Returns the server payload; raises CeravisApiError on failure.
     """
     label = f"{file_category} {file_name} ({len(file_bytes)} B)"
-    logger.info("uploadEmbeddingFile -> user=%s  %s", user_id, label)
+    logger.info("uploadEmbeddingFile -> %s", label)
     return _send_data("PUT", "uploadEmbeddingFile", name="uploadEmbeddingFile", label=label,
-                      body={"fileCategory": file_category, "userId": user_id,
-                            "fileName": file_name,
+                      body={"fileCategory": file_category, "fileName": file_name,
                             "fileBytes": base64.b64encode(file_bytes).decode("ascii")})
 
 

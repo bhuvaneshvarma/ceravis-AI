@@ -324,16 +324,13 @@ def _cloud_forget_camera(cam) -> None:
     if not cam:
         return
     try:
-        from config.account_config import AccountConfig
+        from config.account_config import signed_in
         from integration.ceravis_api import (
             delete_camera as cloud_delete, is_configured, room_to_enum,
         )
-        if not is_configured():
+        if not is_configured() or not signed_in():
             return
-        pid = AccountConfig().get().get("ceravisUserId")
-        if not pid:
-            return
-        cloud_delete(pid, room_to_enum(cam.room_name))
+        cloud_delete(room_to_enum(cam.room_name))
     except Exception as exc:                    # noqa: BLE001 — never fail delete
         logging.getLogger("cameras").warning(
             "cloud camera delete failed (local delete kept): %s", exc)

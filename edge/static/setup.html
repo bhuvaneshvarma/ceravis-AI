@@ -291,6 +291,7 @@ async function initSetup() {
   try {
     const a = await api("/api/v1/account");
     if (a && a.user) { ACCOUNT.verified = !!a.verified; ACCOUNT.user = a.user; }
+    if (a) ACCOUNT.device_id = a.device_id || "";
   } catch (_) {}
   document.getElementById("wizard").hidden = false;
   if (!document.querySelector(".sidebar")) renderNav("setup.html");
@@ -361,7 +362,7 @@ async function initRecipient() {
        <div class="rec-avatar">${initials}</div>
        <div>
          <div class="rec-name">${name} <span class="pill pill-ok">ACTIVE</span></div>
-         <div class="rec-meta">${prettyValue(u.role) || "Care Recipient"} · CERAVIS #${u.ceravisUserId ?? "—"}${u.tier ? " · " + prettyValue(u.tier) : ""}</div>
+         <div class="rec-meta">${prettyValue(u.role) || "Care Recipient"}${u.tier ? " · " + prettyValue(u.tier) : ""}</div>
        </div>
      </div>
      <div class="rec-grid">`
@@ -372,10 +373,9 @@ async function initRecipient() {
     + profRow("Gender", u.gender ? prettyValue(u.gender) : "—")
     + profRow("Role", u.role ? prettyValue(u.role) : "—")
     + profRow("Tier", u.tier ? prettyValue(u.tier) : "—")
-    + profRow("CERAVIS user", "#" + (u.ceravisUserId ?? "—"))
-    + profRow("Device edge id", ACCOUNT.edge_id || "not enrolled yet", true)   // the FMS edge_id, shown RAW
+    + profRow("Device ID", ACCOUNT.device_id || "—")
     + `</div>`;
-  await ensureRecipient(u);
+  await ensureRecipient();
   refreshRecipients();
 }
 
@@ -491,12 +491,11 @@ document.getElementById("r-remove-btn").onclick = () => {
   sendCode();
 };
 
-async function ensureRecipient(u) {
-
-  const rid = String(u.ceravisUserId);
-  pendingEnrollRid = pendingEnrollRid || rid;
-  try { await api("/api/v1/recipients", { method: "POST" }); }
-  catch (e) {  }
+async function ensureRecipient() {
+  try {
+    const r = await api("/api/v1/recipients", { method: "POST" });
+    pendingEnrollRid = pendingEnrollRid || (r && r.recipient_id) || null;
+  } catch (e) {  }
 }
 
 const ENROLL_PILL = {

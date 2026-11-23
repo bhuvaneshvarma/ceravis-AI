@@ -1024,8 +1024,7 @@ class Settings(BaseSettings):
     #      streaming, and this reports the state that actually feeds the system.
     # Purely additive and best-effort — a failure here never touches cameras, AI
     # or recording. Identified by edgeId (the app server can map edgeId ->
-    # account on its own); ceravisUserId is sent alongside in the BODY (never the
-    # URL — it is account-identifying). Carries the API key in X-API-Key (the
+    # account on its own; the device sends no user id). Carries the API key in X-API-Key (the
     # /v1/ai calls are signed instead). Blank url = feature OFF (device standalone).
     #
     # TURNED OFF (2026-08-27, by request): blank = the reporter thread never

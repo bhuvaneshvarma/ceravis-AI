@@ -190,10 +190,24 @@ agent restarts itself when its own code changes.
   per email 1 code / 30 s and 5 / 15 min, 5 wrong codes / 15 min; 30 wrong / 15 min
   device-wide. Refusals never name the edge_id (`control_auth.EDGE_ID_MISMATCH`);
   MediaMTX RTSP listens on 127.0.0.1 only.
+- **The edge knows the patient by nothing but its own deviceId** (owner,
+  2026-11-23; Java side live the same day). No call sends a user id
+  (`userId` / `patientUserId` / `patientId`) or an `edgeId`: the app server
+  finds the patient from the device's assignment (set at verifyOtp, cleared by
+  unassignDevice). saveSnapshot's manifest keeps its 8 lines; the `patientId`
+  line is simply empty. account.json keeps email, names, gender, role, tier —
+  never `ceravisUserId` or `deviceToken`; the wire log withholds them. The one
+  care recipient's local key is `account_config.RECIPIENT_ID` (`recipients/
+  recipient/`); `migrate_legacy_account()` converts an older device once at
+  start. The screens show the device_id, never a user id or the edge_id (the
+  edge_id is still used for routing: live paths, frpc). A different care
+  recipient is recognised by email. Java still to do: drop `ceravisUserId` and
+  `deviceToken` from the verifyOtp / userDetails replies and the ids from its
+  request objects; later remove the old X-API-Key path.
 - **Removing the care recipient** (Setup header, top right): sendOtp to their
   email → verifyOtp → `POST /v1/ai/unassignDevice {email, deviceId}` → the
   account leaves, every browser is signed out, the service restarts and erases
-  their data; their logs move to `<data>/logs/earlier_recipients/<id>_<when>/`.
+  their data; their logs move to `<data>/logs/earlier_recipients/<when>/`.
   Nothing changes unless the code AND the unassign succeed. The device key,
   cameras and fleet enrollment stay; `seal.sh` removes the key.
 - A device signed in before signing existed has no `edge_api.key`: it must

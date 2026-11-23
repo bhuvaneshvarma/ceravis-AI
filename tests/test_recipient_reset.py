@@ -8,7 +8,7 @@ Covered:
   call/wire/talk logs, rotated copies included, which are set apart);
   nothing is erased by asking;
   request() only leaves the marker; the erasure runs at service start:
-    the logs move under logs/earlier_recipients/<id>_<when>/ with whose they
+    the logs move under logs/earlier_recipients/<when>/ with whose they
     were, every other part erased, the marker dropped, a second start does
     nothing; the device's own files stay byte-identical (cameras, zones,
     talk-back password, hotspot, local key, app-server key, reboot password,
@@ -150,7 +150,8 @@ check("the code, then the app server's unassign: the account goes at once, the r
       "marked (with whose it was), the restart queued",
       r["removed"] is True and r["restarting"] is True
       and asked[-2:] == [("verifyOtp", "old@example.com"), ("unassignDevice", "old@example.com")]
-      and rr.pending()["earlier"]["ceravisUserId"] == 5012
+      and rr.pending()["earlier"]["email"] == "old@example.com"
+      and "ceravisUserId" not in rr.pending()["earlier"]
       and not (D / "account.json").exists() and rr.pending() is not None
       and [t.func.__name__ for t in tasks.tasks] == ["restart_soon"])
 check("...but nothing else is erased under the running service",
@@ -165,7 +166,7 @@ check("the logs are set apart under the earlier recipient, whose they were noted
       sorted(f.name for f in folder.iterdir()) == sorted(
           ["recipient.json", "cloud_calls.jsonl", ceravis_api._WIRE_FILE,
            "talkback_log.jsonl", "talkback_log.jsonl.1"])
-      and json.loads((folder / "recipient.json").read_text())["ceravisUserId"] == 5012
+      and "ceravisUserId" not in json.loads((folder / "recipient.json").read_text())
       and json.loads((folder / "recipient.json").read_text())["email"] == "old@example.com",
       str(sorted(f.name for f in folder.iterdir())) if folder.exists() else "no folder")
 check("...and the new call log holds only the removal's own note",
@@ -182,7 +183,8 @@ check("the removal is noted on the sync console",
 print("\na hand-over keeps only the NEW recipient's sign-ins")
 put("recipients/5012/photos/2.jpg")
 put("account.json", json.dumps({"ceravisUserId": 6001, "email": "New@Example.com"}).encode())
-rr.request("handed over to another care recipient", "new@example.com", {"ceravisUserId": 5012})
+rr.request("handed over to another care recipient", "new@example.com",
+           {"email": "old@example.com"})
 new_s, old_s = sessions.issue("new@example.com"), sessions.issue("old@example.com")
 rr.complete_pending()
 check("the previous recipient's data is erased, the new account stays",
@@ -197,6 +199,33 @@ put(rr.MARKER, b"{not json")
 check("pending, and erased on start",
       rr.pending() is not None and rr.complete_pending() is not None
       and not (D / "recipients").exists() and rr.pending() is None)
+
+print("\na device signed in by an older version: the app-server user id goes, once")
+from config import account_config as ac                            # noqa: E402
+
+put("account.json", json.dumps({"ceravisUserId": 160, "email": "care@example.com",
+                                "firstName": "Care", "edgeId": "CAr5old"}).encode())
+put("recipients/160/body/embeddings.npy", b"n" * 64)
+ac.migrate_legacy_account()
+acct = json.loads((D / "account.json").read_text())
+check("account.json keeps the person, loses the user id (an old edgeId is left to its own migration)",
+      "ceravisUserId" not in acct and acct["email"] == "care@example.com"
+      and acct["edgeId"] == "CAr5old", str(acct))
+check("...the enrollment folder is renamed to the local recipient id, its data intact",
+      not (D / "recipients/160").exists()
+      and (D / f"recipients/{ac.RECIPIENT_ID}/body/embeddings.npy").read_bytes() == b"n" * 64)
+check("...the recipient the device serves is that local id, with no user id",
+      ac.account_recipient() == {"recipient_id": ac.RECIPIENT_ID, "full_name": "Care",
+                                 "is_primary_recipient": True} and ac.signed_in())
+before = (D / "account.json").read_bytes()
+ac.migrate_legacy_account()
+check("...and a second start changes nothing", (D / "account.json").read_bytes() == before)
+check("main.py runs the migration at start, after a removal and before the pipeline",
+      (lambda m: m.index("complete_pending()") < m.index("migrate_legacy_account()")
+                  < m.index("Pipeline()"))(
+          (ROOT / "edge/main.py").read_text(encoding="utf-8")))
+shutil.rmtree(D / "recipients", ignore_errors=True)
+(D / "account.json").unlink()
 
 print("\nwiring")
 main = (ROOT / "edge/main.py").read_text(encoding="utf-8")

@@ -123,7 +123,7 @@ print("\n4. a queued upload outlives the snapshot it came from")
 about_to_expire = snapshot(dev, 9, "queued-1")
 body = about_to_expire.read_bytes()
 outbox = OutboxStore(store)
-job_id = outbox.enqueue_snapshot(42, "Fall detected", "CAMERA_1", image=body)
+job_id = outbox.enqueue_snapshot("Fall detected", "CAMERA_1", image=body)
 events.save_event(event("queued-1", 9, f"{dev}/x/queued-1.jpg"))
 
 events.sweep_retention()
