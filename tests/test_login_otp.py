@@ -801,7 +801,7 @@ check("...cleared on the server too, the device signs up again with the API key"
 
 url = settings.ceravis_api_base_url + "/v1/ai/userDetails"
 body = ceravis_api._json_bytes({"email": "care@example.com", "deviceId": DEVICE})
-ts = f"{time.time():.3f}"
+ts = ceravis_api._timestamp()            # never the millisecond of the edge's own last call
 hdr = {ceravis_api.HDR_TIMESTAMP: ts,
        ceravis_api.HDR_SIGNATURE: ceravis_api._signature(_key(), ts, body),
        "Content-Type": "application/json"}

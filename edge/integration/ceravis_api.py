@@ -349,6 +349,26 @@ def _now() -> float:
     return time.time() + _clock_offset
 
 
+_last_stamp = 0.0
+_stamp_lock = threading.Lock()
+
+
+def _timestamp() -> str:
+    """The X-Ceravis-Timestamp of a new request — never the same as the one
+    before. The signature covers the timestamp and the body, not the path, and
+    sendOtp, userDetails and unassignDevice send the same body: two of them in
+    one millisecond would carry the same signature, and the server refuses the
+    second as a replay. A clock corrected backwards by more than a second is
+    followed (a timestamp stuck ahead would be refused)."""
+    global _last_stamp
+    with _stamp_lock:
+        stamp = round(_now(), 3)
+        if _last_stamp - 1.0 < stamp <= _last_stamp:
+            stamp = round(_last_stamp + 0.001, 3)
+        _last_stamp = stamp
+        return f"{stamp:.3f}"
+
+
 def _learn_clock(resp, sent_at: float) -> bool:
     """Measure this device's clock against the reply's Date header (a whole
     second, so +0.5 s) and keep the gap when it exceeds _CLOCK_GAP_SECS. True
@@ -376,8 +396,8 @@ def _edge_key_path() -> Path:
 
 
 def _edge_key() -> str | None:
-    """The key this device signs its sign-in calls with; None until its first
-    sign-in is confirmed."""
+    """The key this device signs every call with; None until its first sign-in
+    is confirmed."""
     try:
         return _edge_key_path().read_text(encoding="utf-8").strip() or None
     except OSError:
@@ -440,7 +460,7 @@ def _signed_call(method: str, path: str, key: str, *, name: str, body: bytes = b
     signed = body if payload is None else payload
     send = getattr(_session(), method.lower())
     for attempt in (1, 2):
-        timestamp = f"{_now():.3f}"
+        timestamp = _timestamp()
         h = {"Accept": "application/json", **(headers or {}),
              HDR_TIMESTAMP: timestamp, HDR_SIGNATURE: _signature(key, timestamp, signed)}
         if body:

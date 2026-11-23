@@ -113,7 +113,8 @@ the tunnel once with a placeholder; at install the fleet agent enrolls the
 device, the FMS issues its `edge_id`, `setup/sync_edge_id.sh` stores it root-only
 (`/etc/ceravis/credstore/edge_id`, handed to the app as a credential), and the
 app keys **every** frpc proxy to it and restarts frpc at its next start — no
-manual copy. (`install_frpc.sh` installs the `ceravis-apply-edge-id` helper + a
+manual copy. (Fleet agent OFF since 2026-11-19, `FLEET_AGENT_ENABLED=false`: no
+enrollment runs; a device keeps the edge_id it already has.) (`install_frpc.sh` installs the `ceravis-apply-edge-id` helper + a
 locked-down sudoers rule that lets the app do that one privileged step.)
 
 One `edge_id`, written by machine into all three routes — so none can drift:

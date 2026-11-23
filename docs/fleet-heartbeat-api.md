@@ -1,5 +1,10 @@
 # Fleet heartbeat API (edge fleet agent → Java FMS) — version 2
 
+> **Fleet agent OFF (2026-11-19, owner's decision):** `FLEET_AGENT_ENABLED=false` in
+> `edge/infra/env/jetson.env` — the agent is never installed or run (no enroll, no
+> heartbeat). The device keeps the edge_id it already has (`/etc/ceravis/credstore/edge_id`)
+> for everything. This document stays the spec for when the agent is switched back on.
+
 **Status: version 2 — built on the edge (fleet agent 0.8.0, 2026-11-13); the Java
 FMS implements it (`aebb3e4` onward).** It replaces version 1 (agent 0.6.0): see
 [Changes from version 1](#changes-from-version-1). The agent sends it every ~60 s

@@ -1,5 +1,10 @@
 # Fleet enrollment API (edge fleet agent ↔ Java FMS)
 
+> **Fleet agent OFF (2026-11-19, owner's decision):** `FLEET_AGENT_ENABLED=false` in
+> `edge/infra/env/jetson.env` — the agent is never installed or run (no enroll, no
+> heartbeat). The device keeps the edge_id it already has (`/etc/ceravis/credstore/edge_id`)
+> for everything. This document stays the spec for when the agent is switched back on.
+
 **Status: final, as built on both sides (2026-11-04).** This file is the single
 source of truth. If code or another document disagrees with it, this file and
 the code in `edge/fleet/` win. Agent version: **0.5.0** (`edge/fleet/fms_agent/__init__.py`).

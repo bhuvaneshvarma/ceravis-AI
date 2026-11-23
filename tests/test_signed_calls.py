@@ -290,6 +290,10 @@ check("another patient's alert: the server's 403 is an error with its message",
 
 # --------------------------------------------------------------------------
 print("\n6. the clock")
+stamps = [ceravis_api._timestamp() for _ in range(500)]
+check("500 timestamps taken at once are all different and rising (the same body in one "
+      "millisecond must never carry the same signature)",
+      len(set(stamps)) == 500 and stamps == sorted(stamps, key=float))
 APP.skew = 60.0                                   # the server's clock is a minute ahead
 before = len(APP.seen)
 ok = raises(lambda: ceravis_api.save_cameras(PATIENT, [CAM])) is None
