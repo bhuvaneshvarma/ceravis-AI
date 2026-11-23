@@ -57,6 +57,9 @@ from integration import ceravis_api                               # noqa: E402
 from api import account_routes                                    # noqa: E402
 
 settings.ceravis_api_base_url = "http://app-server.test"
+# Sections 1-8 ask for and check codes back to back: no limits there (section 9 tests them).
+UNLIMITED = account_routes.CodeLimits(send_gap=0, send_max=10**6, wrong_max=10**6, wrong_max_all=10**6)
+account_routes.code_limits = UNLIMITED
 
 FAILURES: list[str] = []
 
@@ -893,6 +896,57 @@ check("...the code checks out: the new care recipient on the device AND assigned
 check("...and userDetails, signed with the renewed key, accepted",
       APP.calls[-1] == ("userDetails", "device key"))
 recipient_reset.request = _real_reset_request
+
+# --------------------------------------------------------------------------
+print("\n9. limits on codes: an inbox cannot be flooded, a code cannot be guessed")
+now = [1000.0]
+account_routes.code_limits = account_routes.CodeLimits(clock=lambda: now[0])
+sent_before = sum(1 for e, _ in APP.calls if e == "sendOtp")
+r1 = account_routes.request_otp(Req(email="next@example.com"))
+r2 = account_routes.request_otp(Req(email="NEXT@example.com"))
+check("a second code for the same email (any case) within 30 s: refused on the device, the "
+      "server not asked", r1["sent"] is True and r2["sent"] is False and r2["retryAfter"] == 30
+      and r2["reason"] == "Please wait 30 s before asking for a new code."
+      and sum(1 for e, _ in APP.calls if e == "sendOtp") == sent_before + 1, f"{r1} {r2}")
+for _ in range(4):
+    now[0] += 31
+    account_routes.request_otp(Req(email="next@example.com"))
+now[0] += 31
+r = account_routes.request_otp(Req(email="next@example.com"))
+check("...a sixth code within 15 minutes: refused, saying how long to wait",
+      r["sent"] is False and r["reason"].startswith("Too many codes asked for this email")
+      and r["retryAfter"] > 60, str(r))
+check("...another email is not held up by it",
+      account_routes.request_otp(Req(email="care@example.com")).get("reason") !=
+      r["reason"])
+now[0] += 15 * 60
+check("...and 15 minutes later the email may ask again",
+      account_routes.request_otp(Req(email="next@example.com"))["sent"] is True)
+checked_before = sum(1 for e, _ in APP.calls if e == "verifyOtp")
+answers = [_verify(f"{n:05d}", email="next@example.com") for n in range(1, 7)]
+check("5 wrong codes for an email are checked; the 6th is refused on the device, the server "
+      "not asked", [a["reason"] for a in answers[:5]] == ["Invalid OTP"] * 5
+      and answers[5]["reason"].startswith("Too many wrong codes")
+      and sum(1 for e, _ in APP.calls if e == "verifyOtp") == checked_before + 5,
+      str([a.get("reason") for a in answers]))
+removal = account_routes.remove_recipient(account_routes.RemoveRecipientRequest(otp="12345"),
+                                          _SIGNED_IN, BackgroundTasks())
+check("...the removal's code check shares the limit (the same email, the same codes)",
+      account_routes.account_config.get().get("email") == "next@example.com"
+      and removal["removed"] is False and removal["reason"].startswith("Too many wrong codes"),
+      str(removal))
+now[0] += 15 * 60
+account_routes.request_otp(Req(email="next@example.com"))
+r = _verify(APP.pending[DEVICE]["otp"], email="next@example.com")
+check("...15 minutes later the right code signs in, and a right code clears the count",
+      r["verified"] is True and not account_routes.code_limits._wrong, str(r)[:120])
+all_limit = account_routes.CodeLimits(clock=lambda: now[0], wrong_max_all=3)
+for e in ("a@example.com", "b@example.com", "c@example.com"):
+    all_limit.checked(e, False)
+check("guessing across many emails: the device-wide count stops it",
+      all_limit.check_refusal("d@example.com") is not None
+      and all_limit.check_refusal("d@example.com")["reason"].startswith("Too many wrong codes"))
+account_routes.code_limits = UNLIMITED
 SERVER.shutdown()
 account_routes.account_config = _real_account
 

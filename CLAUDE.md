@@ -186,6 +186,10 @@ agent restarts itself when its own code changes.
   replies are always checked. Set it true once Java signs data replies.
 - The edge corrects its clock from a reply's `Date` header and signs a call
   refused for it again, once.
+- Sign-in and removal codes are limited on the device (`account_routes.CodeLimits`):
+  per email 1 code / 30 s and 5 / 15 min, 5 wrong codes / 15 min; 30 wrong / 15 min
+  device-wide. Refusals never name the edge_id (`control_auth.EDGE_ID_MISMATCH`);
+  MediaMTX RTSP listens on 127.0.0.1 only.
 - **Removing the care recipient** (Setup header, top right): sendOtp to their
   email → verifyOtp → `POST /v1/ai/unassignDevice {email, deviceId}` → the
   account leaves, every browser is signed out, the service restarts and erases

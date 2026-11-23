@@ -116,6 +116,9 @@ check("one `source:` line per camera - no second profile is dialled",
 check("no -rec path is emitted", "-rec" not in yml)
 check("each camera's AAC republish path is present",
       yml.count("    runOnInit: ") == len(cams))
+check("RTSP listens on loopback only — no camera is watchable from the home network over RTSP",
+      f"rtspAddress: 127.0.0.1:{settings.mediamtx_rtsp_port}" in yml
+      and "rtspAddress: :" not in yml)
 check("the republish pulls LOOPBACK, never the camera again",
       yml.count("-i rtsp://127.0.0.1:") == len(cams))
 check("the republish copies the video (native quality, no re-encode)",

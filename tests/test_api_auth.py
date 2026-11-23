@@ -258,6 +258,33 @@ seal = (ROOT / "setup" / "seal.sh").read_text(encoding="utf-8")
 check("seal.sh strips it from the unit's drop-ins (no golden image ships it)",
       "sed -i '/UI_TESTING_OPEN/d' /etc/systemd/system/ceravis.service.d/*.conf" in seal)
 
+print("\nthe edge_id check never tells a caller the device's edge_id")
+from fastapi import HTTPException                           # noqa: E402
+from api.control_auth import EDGE_ID_MISMATCH, check_edge_id  # noqa: E402
+_real_edge, settings.edge_id = settings.edge_id, "ce7k2m9xq4w8n3"
+
+
+def refused(value, scope=None):
+    try:
+        check_edge_id(value, scope)
+    except HTTPException as exc:
+        return exc.status_code, str(exc.detail)
+    return None
+
+
+wrong = refused("ce7k2m9xq4w8n4")
+check("a wrong edge_id: 409 with one fixed message — neither this device's edge_id nor the "
+      "value sent", wrong == (409, EDGE_ID_MISMATCH)
+      and "ce7k2m9xq4w8n3" not in wrong[1] and "ce7k2m9xq4w8n4" not in wrong[1], str(wrong))
+check("...a missing one: 401; the right one, or the fleet prefix: in",
+      refused("") == (401, "edgeId required") and refused("ce7k2m9xq4w8n3") is None
+      and refused(None, {FLEET_EDGE_KEY: "ce7k2m9xq4w8n3"}) is None)
+src = "".join((ROOT / "edge/api" / f).read_text(encoding="utf-8")
+              for f in ("control_auth.py", "camera_routes.py"))
+check("no refusal or rejection log is built from the device's own edge_id",
+      "this device is" not in src)
+settings.edge_id = _real_edge
+
 print()
 if failures:
     print(f"{len(failures)} check(s) FAILED:")

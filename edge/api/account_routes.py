@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import secrets
 import threading
 import time
+from collections import deque
 
 from fastapi import APIRouter, BackgroundTasks, Request
 from pydantic import BaseModel
@@ -154,6 +156,91 @@ def _login_error(exc: CeravisApiError) -> str:
     return "The CERAVIS server couldn't handle this right now. Please try again in a moment."
 
 
+class CodeLimits:
+    """Limits on the one-time codes this device asks for and checks — sign-in
+    and removing the care recipient share them, per email (any case), so a
+    code cannot be guessed and an inbox cannot be flooded through the device.
+    The app server keeps its own limits; these stop a caller here first.
+
+      send   one code per email every `send_gap` s (the screens' resend timer),
+             at most `send_max` per `window`
+      check  at most `wrong_max` wrong codes per email per `window`, and
+             `wrong_max_all` on the device for all emails together (guessing
+             across many emails)
+
+    No per-address limit: through the tunnel every caller arrives from
+    127.0.0.1. In memory: a restart is not a way in from outside."""
+
+    def __init__(self, send_gap: float = 30, send_max: int = 5, wrong_max: int = 5,
+                 wrong_max_all: int = 30, window: float = 15 * 60,
+                 clock=time.monotonic) -> None:
+        self.send_gap, self.send_max, self.window = send_gap, send_max, window
+        self._clock = clock
+        self.wrong_max, self.wrong_max_all = wrong_max, wrong_max_all
+        self._sent: dict[str, deque] = {}
+        self._wrong: dict[str, deque] = {}
+        self._wrong_all: deque = deque()
+        self._lock = threading.Lock()
+
+    def _recent(self, q: deque, now: float) -> deque:
+        while q and q[0] <= now - self.window:
+            q.popleft()
+        return q
+
+    def _book(self, table: dict, email: str, now: float) -> deque:
+        q = self._recent(table.setdefault(email.casefold(), deque()), now)
+        for key in [k for k, v in table.items() if not self._recent(v, now)]:
+            del table[key]                           # forget emails gone quiet
+        return table.setdefault(email.casefold(), q)
+
+    def send_refusal(self, email: str) -> dict | None:
+        """None when a code may go to `email` now (and books it), else the
+        refusal: {reason, retryAfter}."""
+        now = self._clock()
+        with self._lock:
+            q = self._book(self._sent, email, now)
+            wait = max(q[-1] + self.send_gap - now if q else 0,
+                       q[0] + self.window - now if len(q) >= self.send_max else 0)
+            if wait <= 0:
+                q.append(now)
+                return None
+        return {"reason": (f"Please wait {_span(wait)} before asking for a new code."
+                           if len(q) < self.send_max else
+                           f"Too many codes asked for this email. Try again in {_span(wait)}."),
+                "retryAfter": math.ceil(wait)}
+
+    def check_refusal(self, email: str) -> dict | None:
+        """None when a code for `email` may be checked now, else the refusal."""
+        now = self._clock()
+        with self._lock:
+            q = self._book(self._wrong, email, now)
+            everyone = self._recent(self._wrong_all, now)
+            wait = max(q[0] + self.window - now if len(q) >= self.wrong_max else 0,
+                       everyone[0] + self.window - now if len(everyone) >= self.wrong_max_all else 0)
+        if wait <= 0:
+            return None
+        return {"reason": f"Too many wrong codes. Try again in {_span(wait)}.",
+                "retryAfter": math.ceil(wait)}
+
+    def checked(self, email: str, right: bool) -> None:
+        """Book a code the app server answered: a right one clears the email."""
+        now = self._clock()
+        with self._lock:
+            if right:
+                self._wrong.pop(email.casefold(), None)
+            else:
+                self._book(self._wrong, email, now).append(now)
+                self._wrong_all.append(now)
+
+
+def _span(secs: float) -> str:
+    secs = math.ceil(secs)
+    return f"{secs} s" if secs < 90 else f"{(secs + 59) // 60} min"
+
+
+code_limits = CodeLimits()
+
+
 @router.post("/request-otp")
 def request_otp(req: RequestOtpRequest):
     """Kick off the login one-time-code for a care recipient signing in on this
@@ -166,6 +253,10 @@ def request_otp(req: RequestOtpRequest):
     email = (req.email or "").strip()
     if not email:
         return {"sent": False, "reason": "Email is required"}
+    refusal = code_limits.send_refusal(email)
+    if refusal:
+        logger.warning("login code for %s not asked for: %s", email, refusal["reason"])
+        return {"sent": False, **refusal}
     try:
         ok, reason = send_otp(email)
     except CeravisApiError as exc:
@@ -250,11 +341,16 @@ def verify(req: VerifyRequest, request: Request, background_tasks: BackgroundTas
     otp = re.sub(r"\s+", "", req.otp or "")
     if not re.fullmatch(r"[0-9]{5}", otp):
         return {"verified": False, "reason": "Enter the 5-digit code from your email."}
+    refusal = code_limits.check_refusal(email)
+    if refusal:
+        logger.warning("login code for %s not checked: %s", email, refusal["reason"])
+        return {"verified": False, **refusal}
     try:
         ok, reason, verified = verify_otp(email, otp)
     except CeravisApiError as exc:
         logger.warning("verifyOtp failed for %s: %s", email, exc)
         return {"verified": False, "reason": _login_error(exc)}
+    code_limits.checked(email, ok)
     if not ok:
         logger.info("login code not accepted for %s: %s", email, reason)
         return {"verified": False, "reason": reason}
@@ -329,6 +425,9 @@ def remove_recipient_code():
     email = (account_config.get().get("email") or "").strip()
     if not email:
         return {"sent": False, "reason": _NO_RECIPIENT}
+    refusal = code_limits.send_refusal(email)
+    if refusal:
+        return {"sent": False, **refusal}
     try:
         ok, reason = send_otp(email)
     except CeravisApiError as exc:
@@ -356,9 +455,13 @@ def remove_recipient(req: RemoveRecipientRequest, request: Request,
     otp = re.sub(r"\s+", "", req.otp or "")
     if not re.fullmatch(r"[0-9]{5}", otp):
         return {"removed": False, "reason": "Enter the 5-digit code from the email."}
+    refusal = code_limits.check_refusal(email)
+    if refusal:
+        return {"removed": False, "codeUsed": False, **refusal}
     code_used = False
     try:
         ok, reason, _ = verify_otp(email, otp)
+        code_limits.checked(email, ok)
         if ok:
             code_used = True
             ok, reason = unassign_device(email)

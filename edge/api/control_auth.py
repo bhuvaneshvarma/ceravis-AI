@@ -17,9 +17,13 @@ the edge_id match is the single check. One place, so every control endpoint
 authenticates identically — see [[ceravis-one-mechanism-principle]].
 """
 
+import hmac
+
 from fastapi import HTTPException
 
 from config.account_config import effective_edge_id
+
+EDGE_ID_MISMATCH = "edgeId does not match this device"
 
 
 def field(body: dict, *keys, default=None):
@@ -45,7 +49,10 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
     """The request must target THIS device. When the device has an edge_id (the
     one the FMS issued it, or a bench's EDGE_ID pin), the request MUST carry a matching
     one — missing => 401, wrong => 409. No edge_id on the device = LAN dev, so
-    accept anything (nothing provisioned to check against yet).
+    accept anything (nothing provisioned to check against yet). A refusal
+    never names this device's edge_id nor echoes the one sent: the edge_id
+    opens the device's live video, recordings and talk-back, so a wrong guess
+    must learn nothing.
 
     Passing the request `scope` lets the fleet URL itself carry it: a request on
     /<edge_id>/… was routed here by that exact value (the prefix is stripped
@@ -58,6 +65,5 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
     req = (req_edge_id or "").strip() or ((scope or {}).get(FLEET_EDGE_KEY) or "")
     if not req:
         raise HTTPException(401, "edgeId required")
-    if req != mine:
-        raise HTTPException(409, f"edge_id mismatch: request for '{req}', "
-                                 f"this device is '{mine}'")
+    if not hmac.compare_digest(req.encode("utf-8"), mine.encode("utf-8")):
+        raise HTTPException(409, EDGE_ID_MISMATCH)
