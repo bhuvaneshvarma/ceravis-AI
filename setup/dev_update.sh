@@ -2,7 +2,7 @@
 # =============================================================
 # CERAVIS developer update — pull the code, restart only what changed
 # =============================================================
-# For a DEVELOPMENT CLONE (the bench, ~/ceravis, on bench_ceravis1.1 — the only
+# For a DEVELOPMENT CLONE (the bench, ~/ceravis, on bench_ceravis2.0 — the only
 # branch it updates) when you only want to try new code. It never touches the edge_id
 # hand-over, keys, systemd units, sudoers, apt/pip or AI engine builds — the
 # edge_id cannot change.
@@ -26,8 +26,8 @@ DRY=0
 [ -d "$REPO/.git" ] || { echo "Not a development clone ($REPO): use setup/update.sh on a release." >&2; exit 2; }
 cd "$REPO"
 
-# The bench runs bench_ceravis1.1 and nothing else (CLAUDE.md, "Branches").
-BRANCH=bench_ceravis1.1
+# The bench runs bench_ceravis2.0 and nothing else (CLAUDE.md, "Branches").
+BRANCH=bench_ceravis2.0
 ON="$(git rev-parse --abbrev-ref HEAD)"
 if [ "$ON" != "$BRANCH" ]; then
     echo "This clone is on '$ON', not $BRANCH — nothing done. The bench runs $BRANCH only:" >&2

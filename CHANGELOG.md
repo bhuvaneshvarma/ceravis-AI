@@ -3,6 +3,12 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
+## 2.0.0 — in development (`dev_ceravis2.0`)
+
+Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
+no face recognition and no enrolment (they stay on `dev1_ceravis1.1`). Each
+phase is listed here by its code as it lands.
+
 ## 1.5.0 — 2026-11-28 (`prod_ceravis1.1`, tag `v1.5.0`)
 
 The last 1.1 release, and the last one with ReID and face recognition

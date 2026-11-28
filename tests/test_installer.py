@@ -259,15 +259,15 @@ if shutil.which("git"):
               {"debs/" + pkg.name, "debs/debs.txt"} <= rel, str(sorted(p for p in rel
                                                                    if p.startswith("debs"))))
     trees = subprocess.run(["git", "worktree", "list"], cwd=ROOT, capture_output=True, text=True).stdout
-    r = release("--from", "dev1_ceravis1.1")
-    head = subprocess.run(["git", "rev-parse", "--short", "dev1_ceravis1.1"], cwd=ROOT,
+    r = release("--from", "dev_ceravis2.0")
+    head = subprocess.run(["git", "rev-parse", "--short", "dev_ceravis2.0"], cwd=ROOT,
                           capture_output=True, text=True).stdout.strip()
     built = {}
     if bundle.exists():
         with tarfile.open(bundle) as tf:
             built = json.load(tf.extractfile(f"ceravis-edge-{version}/manifest.json"))
     check("--from REF builds that branch as committed, with no branch switch here",
-          r.returncode == 0 and built.get("commit") == head and built.get("branch") == "dev1_ceravis1.1",
+          r.returncode == 0 and built.get("commit") == head and built.get("branch") == "dev_ceravis2.0",
           (r.stderr or str(built))[-200:])
     check("…and leaves no checkout of its own behind",
           subprocess.run(["git", "worktree", "list"], cwd=ROOT, capture_output=True, text=True).stdout == trees)
