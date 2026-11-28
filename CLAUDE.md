@@ -48,6 +48,24 @@ with its phase code (`P0: …`, `1G: …`). On `dev_ceravis1.1`,
 and `setup/promote_to_prod.sh` has no 1.1 production branch to promote to:
 neither is used on that line.
 
+## Everyone is "a person" (2.0, decided 2026-11-28)
+
+The client's requirement: a fall by ANYONE on ANY camera alerts. So 2.0
+recognises nobody — no ReID, no face, no enrolment (all kept on
+`dev_ceravis1.1`) — and every rule covers everyone it sees:
+
+- falls and no-motion: everyone, each person on their own clock; both alert;
+- sit / stand / walk and the no-transition snapshot: only while exactly ONE
+  person is seen (with several, whose posture changed cannot be told apart);
+- room / area moves and "person moving" snapshots: everyone, also with several
+  people (a room move is read from timing, `room_transition_max_gap_secs`);
+- texts never name or label anyone: "· N other people in view";
+- frame rate: two levels only — nobody there / someone there — never changed
+  during an event.
+
+Identity may come back one day only as an opt-in LABEL that never removes,
+delays or downgrades an alert — never as a gate.
+
 ## Devices
 
 | Name | What it is |
@@ -196,7 +214,8 @@ Pages under `edge/static` need no restart at all (served from disk).
 python tests/run_all.py          # every test; CI runs the same (Python 3.10)
 ```
 
-Known failures not caused by recent work: `test_installer.py` (a test-helper
-decode bug); on a machine up for only a few minutes, `test_outbox.py`,
+Known failures not caused by recent work: none on 2026-11-28 (the "charmap"
+decode messages `test_installer.py` prints are noise); on a machine up for only
+a few minutes, `test_outbox.py`,
 `test_recording_precision.py` and `test_camera_health_alarms.py` (they assume
 host uptime).

@@ -9,6 +9,22 @@ Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
 no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
 phase is listed here by its code as it lands.
 
+- **P0 — everyone is a person.** Tracking, pose and every rule run for
+  everyone on every camera, always (1.1 switched them off until someone was
+  enrolled). Every fall and every no-motion reaches the app server — the
+  recipient gate is gone. No-motion runs one clock per person; sit / stand /
+  walk and the no-transition snapshot are reported only while exactly one
+  person is seen; room and area moves and "person moving" snapshots
+  (`person_motion_snapshot`, was `visitor_motion_snapshot`) cover everyone.
+  A room move is read from timing (someone settling in another room within
+  120 s of someone leaving). Texts count the others in view ("· 1 other person
+  in view") and never name anyone. The ReID and face models, the target lock,
+  the enrolment step and API, the enrolment-photo download from the app
+  (`getPatientPostures`), FAISS and 103 identity settings are removed; the
+  zones upload (`uploadEmbeddingFile`, `ZONING`) stays. The setup wizard has
+  three steps. `/system/health` no longer reports `gallery_size`; setup says
+  `assigned` / `not_assigned`.
+
 - **3F stop-gap (2026-11-28, temporary):** `CERAVIS_API_DATA_CALLS_API_KEY=true`
   in `jetson.env`. The data calls (saveCamera, saveAlert, saveSnapshot,
   recordings/event …) carry the API key in `X-API-Key`, unsigned, as 1.4.0 did,
