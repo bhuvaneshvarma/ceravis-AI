@@ -268,7 +268,11 @@ class MediaMTXSupervisor:
             # off disk (media/recording_index), so MediaMTX never re-serves them.
             "",
             "rtsp: yes",
-            f"rtspAddress: :{settings.mediamtx_rtsp_port}",
+            # Loopback ONLY: every RTSP reader is on this device (the AI
+            # readers, the AAC republisher). On all interfaces it handed every
+            # camera to anyone on the home network, with no password. Browsers
+            # and the tunnel use WebRTC / HLS below, never RTSP.
+            f"rtspAddress: 127.0.0.1:{settings.mediamtx_rtsp_port}",
             # MediaMTX's key for allowed RTSP transports is `protocols` — an
             # unknown key (e.g. `rtspTransports`) makes MediaMTX exit on boot
             # with "unknown field", so NOTHING binds and every live link dies.

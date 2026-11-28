@@ -29,12 +29,13 @@ def canonical_edge_id(raw: str | None) -> str:
 
 
 class AccountConfig:
-    """Persists the verified care account (account.json) so the device remembers
-    who it serves — including the ceravisUserId used to associate alerts with
-    the cloud account. It holds no edge_id: the FMS issues that to the device
-    (effective_edge_id). An account.json written before the FMS may still carry
-    the app server's old `edgeId`; only setup/sync_edge_id.sh --migrate reads it,
-    once, to keep such a home routable until it enrolls."""
+    """Persists the signed-in care account (account.json): who this device
+    serves — email, names, gender, role, tier. Never an app-server user id: the
+    app server finds the patient from the device's assignment, so the device
+    neither needs nor keeps one. Never an edge_id: the FMS issued that to the
+    device (effective_edge_id). An account.json written before the FMS may still
+    carry the app server's old `edgeId`; only setup/sync_edge_id.sh --migrate
+    reads it, once, to keep such a home routable."""
 
     FILE = "account.json"
 
@@ -58,11 +59,10 @@ def effective_edge_id() -> str:
     first segment of every live link, the key frp routes on, and the value the
     control endpoints verify.
 
-    The FMS issues it when the fleet agent enrolls this device. Like every other
-    secret it then lives in ONE root-only file, <credstore>/edge_id (written by
-    setup/sync_edge_id.sh), which systemd hands the service as the credential
-    `edge_id` -> settings.edge_id. A tool run by hand as root reads that file
-    itself. '' until the device has enrolled. (EDGE_ID in jetson.env overrides
+    Like every other secret it lives in ONE root-only file, <credstore>/edge_id
+    (written by setup/sync_edge_id.sh), which systemd hands the service as the
+    credential `edge_id` -> settings.edge_id. A tool run by hand as root reads
+    that file itself. '' until the device has one. (EDGE_ID in jetson.env overrides
     it, for a bench without a fleet only.)"""
     from config.settings import settings
     return settings.edge_id.strip() or _edge_id_from_credstore()
@@ -82,30 +82,46 @@ def _edge_id_from_credstore() -> str:
         return ""
 
 
-def patient_user_id():
-    """The cloud patientUserId (= ceravisUserId) of this device's verified
-    account, or None. THE userId every patient-scoped /v1/ai/* call carries
-    (saveCamera, getPatientPostures, uploadEmbeddingFile)."""
-    return AccountConfig().get().get("ceravisUserId")
+# The ONE care recipient's local key: the folder of their enrollment media and
+# embeddings (data/recipients/<id>) and the id the face/body gallery matches. A
+# device serves one care recipient at a time, so it is a constant — never the
+# app server's user id.
+RECIPIENT_ID = "recipient"
+# What account.json no longer keeps (older versions did).
+_RETIRED_KEYS = ("ceravisUserId",)
+
+
+def signed_in() -> bool:
+    """Is a care account signed in on this device? (Its email is the one thing
+    every sign-in stores.)"""
+    return bool((AccountConfig().get().get("email") or "").strip())
 
 
 def account_recipient() -> dict | None:
-    """The ONE care recipient this device serves: the verified account holder.
-
-    This is the unification of the old recipients.json into account.json —
-    there is no separate recipient store. The identifier is the account's own
-    `ceravisUserId` used verbatim (= the cloud patientUserId): it keys the
-    enrollment media/embeddings on disk AND is the userId every /v1/ai/* upload
-    carries — no derived/prefixed key. None until the account is verified."""
+    """The ONE care recipient this device serves: the signed-in account holder,
+    under the local RECIPIENT_ID. None until someone has signed in."""
     acct = AccountConfig().get()
-    pid = acct.get("ceravisUserId")
-    if not pid:
+    if not (acct.get("email") or "").strip():
         return None
-    name = " ".join(str(x) for x in (acct.get("firstName"),
-                                     acct.get("lastName")) if x)
-    return {
-        "recipient_id": str(pid),                 # = ceravisUserId, verbatim
-        "full_name": name or acct.get("email") or f"Patient {pid}",
-        "is_primary_recipient": True,
-        "patient_user_id": pid,
-    }
+    name = " ".join(str(x) for x in (acct.get("firstName"), acct.get("lastName")) if x)
+    return {"recipient_id": RECIPIENT_ID, "full_name": name or acct["email"],
+            "is_primary_recipient": True}
+
+
+def migrate_legacy_account() -> None:
+    """Once, at service start on a device signed in by an older version, before
+    any component opens a file: account.json loses the app-server user id, and
+    the recipient's enrollment folder, named after that id, becomes
+    RECIPIENT_ID (the gallery is built from the folder names)."""
+    store = AccountConfig()
+    acct = store.get()
+    old = acct.get("ceravisUserId")
+    if old is None:
+        return
+    base = Path(store.store.base_path) / "recipients"
+    src, dst = base / str(old), base / RECIPIENT_ID
+    if src.is_dir() and not dst.exists():
+        src.rename(dst)
+    store.save({k: v for k, v in acct.items() if k not in _RETIRED_KEYS})
+    logger.info("account: the app-server user id is no longer kept on this device "
+                "(account.json and the enrollment folder updated)")

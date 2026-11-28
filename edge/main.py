@@ -137,6 +137,11 @@ async def lifespan(app: FastAPI):
         recipient_reset.complete_pending()
     except Exception:
         logger.exception("care recipient removal did not finish — retried next start")
+    try:                              # an older account.json still holding a user id
+        from config.account_config import migrate_legacy_account
+        migrate_legacy_account()
+    except Exception:
+        logger.exception("account migration did not finish — retried next start")
     refresh = _listen_for_refresh()
     _ensure_camera_labels_on_boot()   # cameras.json normalized before any read
     pipeline = Pipeline()

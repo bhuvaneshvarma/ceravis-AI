@@ -18,7 +18,8 @@ venv, just to export YOLO weights to ONNX.
 FastAPI · TensorRT FP16 (YOLO detect + pose, OSNet ReID) · clean-room BoT-SORT
 (Kalman + appearance, torch-free) · FAISS · OpenCV+GStreamer (hardware decode
 w/ software fallback) · SQLite (offline buffer) · HTTPS → CERAVIS app server
-(userDetails / saveCamera / saveAlert / saveSnapshot) · systemd.
+(every call signed with the device's own key, no API key on the wire — see
+CLAUDE.md "Every app-server call is signed") · systemd.
 
 ## Repo layout
 ```
@@ -44,13 +45,12 @@ edge/
   rules/          Fall / posture / spatial rule engine
   events/         In-process bus + enricher + SQLite writer
   alerts/         cloud_alert_publisher (HTTPS app server)
-  integration/    CERAVIS app-server client (userDetails/saveCamera/alert/snapshot)
+  integration/    CERAVIS app-server client: signed sign-in, unassign and data calls
   storage/        SQLite wrapper + EventStore + cloud outbox
   bootstrap/      Pipeline assembly (build/start/stop) — keeps main.py thin
   monitoring/     Pipeline metrics + board health (temperature, power, over-current)
   enrollment/     Per-recipient folder mgmt
   static/         /ui pages (welcome = first-run status, login, live, cameras, zones)
-  fleet/          The fleet agent, vendored from ceravis-FMS (do not edit here)
   VERSION         The release version — the one place it is written
   infra/env/jetson.env       Every tunable, documented; only overrides are active
   infra/systemd/             Unit templates (installed by setup/lib.sh)

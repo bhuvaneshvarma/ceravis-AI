@@ -293,8 +293,8 @@ class Settings(BaseSettings):
     # sweep the local /24 for ONVIF devices. Bounded + thread-pooled; safe to
     # leave on. A "deep" scan (?deep=1) always sweeps and widens the port list.
     onvif_unicast_fallback: bool = True
-    # This device's fleet routing token, issued by the FMS when the fleet agent
-    # enrolls the device and handed to the service as the systemd credential
+    # This device's fleet routing token, stored root-only and handed to the
+    # service as the systemd credential
     # `edge_id` (config.account_config.effective_edge_id — read it there, never
     # here). Set EDGE_ID in jetson.env only to pin one on a bench with no fleet.
     # Two jobs:
@@ -965,11 +965,21 @@ class Settings(BaseSettings):
     # against it before onboarding continues. Configure the server's address +
     # the API key. Leave base_url empty to run the device standalone.
     ceravis_api_base_url: str = "https://app.ceravishealth.in/ch"
-    # API key sent as the "X-API-Key" header on EVERY app-server call. A secret:
-    # It comes from the root-only credential /etc/ceravis/credstore/ceravis_api_key
-    # (setup/install_api_key.sh), never from this repository. Empty until
-    # installed — /api/v1/system/status and the first-run screen say so.
+    # The app-server API key: it signs only a device's very first sendOtp (every
+    # call after is signed with the device's own key — integration/ceravis_api.py,
+    # "Signed calls"); it never travels on a /v1/ai call. A SECRET: it comes only
+    # from the root-only credential /etc/ceravis/credstore/ceravis_api_key
+    # (setup/install_api_key.sh), never from this public repo. No default: a
+    # device without the file has no key, and /system/status says so
+    # (ceravis_api.api_key_problem, which also recognises the old revoked key).
     ceravis_api_key: str = ""
+    # Replies to the data calls (saveCamera … saveSnapshot) must carry the app
+    # server's signature. OFF until the app server signs them (2026-11-20 it
+    # signs only sendOtp / verifyOtp / userDetails / unassignDevice): until then
+    # a data reply WITHOUT a signature is used (logged once per call), and one
+    # whose signature does not match is always refused. Sign-in calls are
+    # always checked.
+    ceravis_api_require_signed_replies: bool = False
     # READ timeout (connect stays ~3 s, so an unreachable server still fails
     # fast). 20 s, not 8: the app server took 7-8 s to create an alert on
     # 2026-09-23, so an 8 s read abandoned a FALL alert the server was still
@@ -1010,9 +1020,8 @@ class Settings(BaseSettings):
     #      streaming, and this reports the state that actually feeds the system.
     # Purely additive and best-effort — a failure here never touches cameras, AI
     # or recording. Identified by edgeId (the app server can map edgeId ->
-    # account on its own); ceravisUserId is sent alongside in the BODY (never the
-    # URL — it is account-identifying). Carries the same X-API-Key header as
-    # every other app-server call. Blank url = feature OFF (device standalone).
+    # account on its own; the device sends no user id). Carries the API key in X-API-Key (the
+    # /v1/ai calls are signed instead). Blank url = feature OFF (device standalone).
     #
     # TURNED OFF (2026-08-27, by request): blank = the reporter thread never
     # starts, so the device sends no beat at all. Two consequences to know about

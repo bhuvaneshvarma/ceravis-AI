@@ -391,7 +391,7 @@ def _warnings(g: dict) -> list[tuple[str, str | None, str]]:
                                 "fall and no-motion detection are not running"))
     cloud = g["cloud"]
     # Before the upload symptoms below: a missing key is their cause, and with
-    # the old built-in key nothing fails YET — only this line says so.
+    # the old revoked key only sign-in fails at first — this line says why.
     if cloud.get("api_key_problem"):
         out.append(("app_server", None, cloud["api_key_problem"]))
     queue = cloud.get("outbox") or {}
@@ -601,11 +601,10 @@ def system_health(request: Request):
     warnings, so the two reports can never disagree; the parts only this report
     has (network, hotspot, AI, Wi-Fi signal) add their own.
 
-    The fleet agent records it in full every minute (logs/health.jsonl) and
-    sends a short summary as the heartbeat (edge/fleet, docs/fleet-heartbeat-
-    api.md, edge/LOGS.md); it adds what only it can measure — the hardware
-    and the systemd services — so a device whose app is down still reports.
-    Loopback read, like /system/status."""
+    For a device agent to report (our own fleet agent, which sent it as its
+    heartbeat, was removed 2026-11-23; the branch fleet_agent_ceravis1.1 keeps
+    it and docs/fleet-heartbeat-api.md, which has the shape). Loopback read,
+    like /system/status."""
     g = _gather(request)
     rules = _warnings(g)
 

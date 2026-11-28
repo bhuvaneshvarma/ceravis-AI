@@ -1,8 +1,8 @@
-# Watches the fleet agent's identity: when the FMS issues this device its
-# edge_id (or a new one), ceravis-edge-id.service hands it to the edge app.
-# Installed by setup/install_fleet_agent.sh.
+# Watches the identity an old fleet agent left (the agent itself was removed
+# 2026-11-23): if it ever changes, ceravis-edge-id.service hands the edge_id
+# in it to the edge app. Installed by setup/lib.sh setup_edge_id.
 [Unit]
-Description=CERAVIS edge_id hand-over: watch the fleet agent's identity
+Description=CERAVIS edge_id hand-over: watch an old fleet agent's identity
 
 [Path]
 PathChanged=/var/lib/ceravis-fleet-agent/identity.json

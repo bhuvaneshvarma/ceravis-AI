@@ -4,9 +4,6 @@ from __future__ import annotations
 The device's own logs, newest first, for the monitor console (ui-testing/
 monitor.html) — read-only, and only these files (edge/LOGS.md explains each):
 
-    health     every minute: every part of the device (the newest is enough)
-    events     only what changed: states, warnings, hotspot devices, check-ins
-    fleet      every check-in with the fleet server and every order, whole
     incoming   every request into the device
     mediamtx   the video server's own log (text lines)
 
@@ -28,9 +25,6 @@ router = APIRouter(prefix="/api/v1/logs", tags=["logs"])
 MAX_LINES = 300
 # name -> (where it is, inside the data folder; rotated copies kept)
 _FILES = {
-    "health": ("logs/health.jsonl", 10),
-    "events": ("logs/events.jsonl", 4),
-    "fleet": ("logs/fleet.jsonl", 4),
     "incoming": ("logs/incoming.jsonl", 5),
     "mediamtx": ("mediamtx.log", 0),
 }

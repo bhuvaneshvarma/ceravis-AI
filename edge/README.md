@@ -86,9 +86,10 @@ Hybrid transport, the CCTV model: **signaling is TCP** (the WHEP handshake over
 the frp tunnel), **video is UDP** and travels peer-to-peer. Public link:
 `https://<domain>/<edge_id>/<camera>/whep`.
 
-The `edge_id` comes from the Fleet Management Server: the fleet agent enrolls the
-device at install and `setup/sync_edge_id.sh` hands it to the app as a root-only
-credential. Set `DEVICE_STREAM_BASE=https://<domain>` and `MEDIAMTX_STUN_SERVER`
+The `edge_id` is a root-only credential (`/etc/ceravis/credstore/edge_id`),
+handed to the app by `setup/sync_edge_id.sh`; a device keeps the one it has. (Our
+fleet agent, which fetched it from the Fleet Management Server, was removed on
+2026-11-23.) Set `DEVICE_STREAM_BASE=https://<domain>` and `MEDIAMTX_STUN_SERVER`
 in `infra/env/jetson.env`. No edge_id or a blank `DEVICE_STREAM_BASE` = LAN-direct:
 links hit MediaMTX's WebRTC port on the device directly. (`EDGE_ID` in jetson.env
 pins one by hand — for a bench with no fleet only.)

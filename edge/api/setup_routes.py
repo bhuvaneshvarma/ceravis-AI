@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import shutil
 import socket
-import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,7 +28,7 @@ from api.control_auth import FLEET_EDGE_KEY
 from common import hotspot
 from common.device_identity import identity
 from common.net import home_ipv4s, wired_uplink
-from config.account_config import patient_user_id
+from config.account_config import signed_in
 from config.settings import settings
 
 router = APIRouter(prefix="/api/v1/setup", tags=["setup"])
@@ -40,7 +39,7 @@ _internet: tuple[float, bool, float | None] = (0.0, False, None)   # (when, ok, 
 
 def commissioned() -> bool:
     """A care account has signed in on this device at least once."""
-    return patient_user_id() is not None
+    return signed_in()
 
 
 def _reachable() -> bool:
@@ -92,15 +91,6 @@ def internet_problem() -> str | None:
     return f"{host} cannot be reached — check this device's internet connection."
 
 
-def _unit_active(unit: str) -> bool | None:
-    try:
-        out = subprocess.run(["systemctl", "is-active", unit], capture_output=True,
-                             text=True, timeout=3)
-        return out.stdout.strip() == "active"
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
 def _check(cid: str, label: str, ok: bool | None, level: str, detail: str = "") -> dict:
     return {"id": cid, "label": label, "ok": ok, "level": level, "detail": detail}
 
@@ -128,9 +118,8 @@ def _checks(request: Request, hs_ssid: str, hs_on: bool) -> list[dict]:
     port = wired_uplink()
     mon = getattr(st, "system_monitor", None)
     heat = mon.problems() if mon is not None and hasattr(mon, "problems") else []
-    fleet = _unit_active("ceravis-fleet-agent")
 
-    return [
+    checks = [
         _check("service", "CERAVIS service running", True, "required"),
         _check("models", "AI models built", not missing, "required",
                "missing: " + ", ".join(missing) if missing else ""),
@@ -150,10 +139,10 @@ def _checks(request: Request, hs_ssid: str, hs_on: bool) -> list[dict]:
                "recommended"),
         # The cameras join the device's own hotspot — without it they have no network.
         _check("hotspot", "Camera hotspot on", hs_on, "required", hs_ssid),
-        _check("fleet", "Fleet agent running", fleet, "recommended"),
         _check("temperature", "Temperature and power normal", not heat, "recommended",
                "; ".join(heat)),
     ]
+    return checks
 
 
 @router.get("/state")

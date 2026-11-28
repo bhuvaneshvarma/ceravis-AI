@@ -175,21 +175,10 @@ if systemctl list-unit-files 2>/dev/null | grep -q '^ceravis.service'; then
 else
     warn "ceravis.service not installed" "bash setup/install_service.sh"
 fi
+# The fleet agent is no longer part of CERAVIS (2026-11-23): one left behind
+# by an older install is removed by the next upgrade.
 if systemctl list-unit-files 2>/dev/null | grep -q '^ceravis-fleet-agent.service'; then
-    [ "$(systemctl is-active ceravis-fleet-agent 2>/dev/null)" = "active" ]         && ok "ceravis-fleet-agent.service active"         || warn "fleet agent installed but not running" "journalctl -u ceravis-fleet-agent -n 30"
-    [ -e /var/lib/ceravis-fleet-agent/identity.json ]         && ok "enrolled with the Fleet Management Server"         || warn "not enrolled with the fleet yet" "journalctl -u ceravis-fleet-agent -n 20 says why"
-    # Kept after enrolling: re-enrolling (after a Reset key) needs it. A unit from
-    # before enroll.env never loads it — the upgrade that brings this file runs
-    # the old upgrade.sh. Whether it is the RIGHT key, the fleet console shows.
-    if ! grep -q 'enroll.env' /etc/systemd/system/ceravis-fleet-agent.service 2>/dev/null; then
-        warn "fleet agent unit predates the enrollment-key file" "bash setup/install_fleet_agent.sh"
-    elif sudo -n test -s /etc/ceravis-fleet-agent/enroll.env 2>/dev/null; then
-        ok "fleet enrollment key in place (root-only enroll.env)"
-    elif sudo -n true 2>/dev/null; then
-        warn "no fleet enrollment key - after a Reset key this device can't re-enroll" "FMS_ENROLL_KEY=<key> bash setup/install_fleet_agent.sh"
-    fi
-else
-    warn "fleet agent not installed" "bash setup/install_fleet_agent.sh"
+    warn "an old fleet agent is still installed" "bash setup/upgrade.sh (removes it; the edge_id is kept)"
 fi
 
 # ---- 10. Fleet tunnel + hotspot ------------------------------------
@@ -203,7 +192,7 @@ if systemctl list-unit-files 2>/dev/null | grep -q "^frpc.service"; then
     fi
     # A tunnel that lost its edge_id routing looks healthy from here right up
     # until every live link is dead, so check what the config actually carries.
-    # The edge_id the FMS issued: root's credential file, else a bench's pin.
+    # The edge_id: root's credential file, else a bench's pin.
     EID="$(sudo -n cat "$CERAVIS_CREDSTORE/edge_id" 2>/dev/null \
            || "$PY" -c 'from config.account_config import effective_edge_id; print(effective_edge_id())' 2>/dev/null)"
     if [ -n "${EID:-}" ]; then
@@ -213,7 +202,7 @@ if systemctl list-unit-files 2>/dev/null | grep -q "^frpc.service"; then
             warn "frpc.toml does not route /$EID - live links will be dead" "sudo /usr/local/bin/ceravis-apply-edge-id $EID"
         fi
     else
-        ok "no edge_id yet (LAN-only until the fleet agent enrolls this device)"
+        ok "no edge_id yet (LAN-only until this device is given one)"
     fi
 else
     ok "frpc not installed (LAN-only device)"

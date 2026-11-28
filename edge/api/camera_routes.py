@@ -13,7 +13,6 @@ from api import ptz_control
 from api.control_auth import canon, check_edge_id, field
 from common import clock
 from common.rtsp import normalize_rtsp_url
-from config.account_config import effective_edge_id
 from config.camera_config import CameraConfig
 from ingestion.camera_manager import CameraManager
 from integration import call_log
@@ -236,9 +235,8 @@ def ptz_by_label(body: dict):
                       default=""))
     try:
         check_edge_id(req_id)
-    except HTTPException:
-        ptz_control.log(False, label, "rejected: edgeId auth (this device is "
-                                      f"'{effective_edge_id()}')", 409)
+    except HTTPException as exc:
+        ptz_control.log(False, label, f"rejected: {exc.detail}", exc.status_code)
         raise
 
     action = str(field(body, "action", default="move") or "move").strip().lower()
@@ -326,16 +324,13 @@ def _cloud_forget_camera(cam) -> None:
     if not cam:
         return
     try:
-        from config.account_config import AccountConfig
+        from config.account_config import signed_in
         from integration.ceravis_api import (
             delete_camera as cloud_delete, is_configured, room_to_enum,
         )
-        if not is_configured():
+        if not is_configured() or not signed_in():
             return
-        pid = AccountConfig().get().get("ceravisUserId")
-        if not pid:
-            return
-        cloud_delete(pid, room_to_enum(cam.room_name))
+        cloud_delete(room_to_enum(cam.room_name))
     except Exception as exc:                    # noqa: BLE001 — never fail delete
         logging.getLogger("cameras").warning(
             "cloud camera delete failed (local delete kept): %s", exc)
@@ -415,10 +410,9 @@ def camera_control(body: dict, request: Request):
                       default=""))
     try:
         check_edge_id(req_id)
-    except HTTPException:
-        call_log.record("camera-control", False, direction="in", status=409,
-                        label=f"{canon(label)} {action or '?'} rejected: edgeId "
-                              f"auth (this device is '{effective_edge_id()}')")
+    except HTTPException as exc:
+        call_log.record("camera-control", False, direction="in", status=exc.status_code,
+                        label=f"{canon(label)} {action or '?'} rejected: {exc.detail}")
         raise
     if action not in _CAMERA_ACTIONS:
         raise HTTPException(400, "action must be one of: start, stop, restart")

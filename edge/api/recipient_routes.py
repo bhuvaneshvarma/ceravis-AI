@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from urllib.parse import urlsplit
 
 import cv2
 import requests
@@ -21,6 +22,18 @@ logger = logging.getLogger("enrollment")
 # getPatientPostures view keys -> the <view> half of the enrollment label.
 _POSTURE_VIEWS = (("frontView", "front"), ("backView", "back"),
                   ("leftView", "left"), ("rightView", "right"))
+
+
+def _cloud_storage_link(url) -> bool:
+    """A posture image is fetched only from CERAVIS cloud storage — an https
+    link on Amazon S3 (presigned), named in a reply whose signature checked out
+    — never from any other address a reply might hold."""
+    try:
+        parts = urlsplit(str(url))
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and (host == "amazonaws.com" or host.endswith(".amazonaws.com"))
 
 
 def _worker(request: Request):
@@ -128,17 +141,17 @@ def import_postures(recipient_id: str):
     enrollment worker embeds them alongside any on-device captures — one vector
     per image, added to the gallery.
 
-    Called when the wizard reaches Enrollment (after the zoning step). Identity
-    and the patientUserId come from the verified account, so the path
+    Called when the wizard reaches Enrollment (after the zoning step). The app
+    server knows the patient from the device's assignment; the path
     recipient_id is only used for the on-disk folder. Idempotent: images already
     imported (keyed by postureImageId) are skipped. Best-effort — a patient with
     no cloud postures just falls back to on-device capture."""
     rec = account_recipient()
     if rec is None:
         raise HTTPException(400, "verify the account first — no patient to enroll")
-    pid, rid = rec["patient_user_id"], rec["recipient_id"]
+    rid = rec["recipient_id"]
     try:
-        postures = get_patient_postures(pid)
+        postures = get_patient_postures()
     except CeravisApiError as exc:
         raise HTTPException(502, f"getPatientPostures failed: {exc}")
 
@@ -149,6 +162,11 @@ def import_postures(recipient_id: str):
         for key, view in _POSTURE_VIEWS:
             v = entry.get(key)
             if not isinstance(v, dict) or not v.get("downloadUrl"):
+                continue
+            if not _cloud_storage_link(v["downloadUrl"]):
+                logger.warning("posture image %s/%s skipped: its link is not CERAVIS cloud "
+                               "storage", view, posture)
+                failed += 1
                 continue
             img_id = v.get("postureImageId") or f"{posture}_{view}"
             name, label = f"cloud_{img_id}.jpg", f"{view}/{posture}"
@@ -173,9 +191,9 @@ def import_postures(recipient_id: str):
             rid, state="review",
             message=f"{imported} posture image(s) imported from the app — "
                     f"review then Enroll")
-    logger.info("postures import: user=%s imported=%d skipped=%d failed=%d",
-                pid, imported, skipped, failed)
-    return {"recipient_id": rid, "patient_user_id": pid, "count": len(preview),
+    logger.info("postures import: imported=%d skipped=%d failed=%d",
+                imported, skipped, failed)
+    return {"recipient_id": rid, "count": len(preview),
             "imported": imported, "skipped": skipped, "failed": failed,
             "postures": preview}
 

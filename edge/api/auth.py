@@ -9,7 +9,7 @@ the URL. Now one gate in front of every /api route decides, closed by default:
   * a SIGNED-IN browser  — the session cookie this module issues the moment the
                            sign-in endpoint answers verified: true;
   * this device ITSELF   — loopback callers that did not come through the
-                           tunnel (the fleet agent, tools.status, scripts);
+                           tunnel (tools.status, scripts, a local agent);
   * the CLOUD routes     — the endpoints the app server and the carers' app call
                            (PTZ, camera control, recordings, talk-back), which
                            authenticate by the edge_id match in their own
@@ -86,7 +86,7 @@ _CLOUD = [
     ("*", r"/api/v1/talkback/[^/]+/(credential|test|stream)"),
 ]
 # What a loopback caller WITHOUT the local key may still read: the health
-# surface the fleet agent forwards (edge/fleet) and the pipeline's own metrics
+# surface (for a device agent) and the pipeline's own metrics
 # (an operator measuring on the device) — read-only, nothing else.
 _LOCAL_READ = [("GET", r"/api/v1/system/(status|health)"),
                ("GET", r"/api/v1/metrics(/(system|pipelines|postures))?")]
@@ -99,7 +99,7 @@ _TESTING = [("GET", r"/api/v1/cameras(/status)?"),
             ("GET", r"/api/v1/system/status"),
             ("GET", r"/api/v1/(ai|recordings)/state"),
             ("GET", r"/api/v1/cloud/activity"),
-            ("GET", r"/api/v1/logs/(health|events|fleet|incoming|mediamtx)")]
+            ("GET", r"/api/v1/logs/(incoming|mediamtx)")]
 _PUBLIC_RE = [(m, re.compile(p + r"/?")) for m, p in _PUBLIC]
 _TESTING_RE = [(m, re.compile(p + r"/?")) for m, p in _TESTING]
 _LOCAL_READ_RE = [(m, re.compile(p + r"/?")) for m, p in _LOCAL_READ]

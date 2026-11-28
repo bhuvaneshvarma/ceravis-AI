@@ -309,7 +309,7 @@ class OutboxStore:
         return min(int(priority), int(rows[0][0])) if rows else int(priority)
 
     # ---- domain wrappers ---------------------------------------------
-    def enqueue_alert(self, patient_id, alert_type: str, message: str,
+    def enqueue_alert(self, alert_type: str, message: str,
                       *, label: str = "",
                       priority: int = PRIORITY_ALERT) -> str | None:
         """Queue one saveAlert. Its job_id is the local stand-in for the
@@ -318,12 +318,11 @@ class OutboxStore:
         alertId once the alert lands."""
         return self.enqueue(
             "saveAlert",
-            {"patient_id": patient_id, "alert_type": alert_type,
-             "message": message},
+            {"alert_type": alert_type, "message": message},
             label=label or f"{alert_type} · {message}",
             priority=priority)
 
-    def enqueue_snapshot(self, patient_id, text: str, camera_number: str, *,
+    def enqueue_snapshot(self, text: str, camera_number: str, *,
                          image: bytes | None = None,
                          video: bytes | None = None,
                          image_path: str | Path | None = None,
@@ -340,8 +339,7 @@ class OutboxStore:
             return None
         return self.enqueue(
             "saveSnapshot",
-            {"patient_id": patient_id, "text": text,
-             "camera_number": camera_number, "category": category},
+            {"text": text, "camera_number": camera_number, "category": category},
             label=text, priority=priority, blob=image or video,
             blob_file=image_path, blob_part=part,
             blob_ext="jpg" if part == "image" else "mp4", depends_on=depends_on)
