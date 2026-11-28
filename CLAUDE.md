@@ -47,26 +47,22 @@ Hardware: Jetson Orin Nano, JetPack 6 (L4T R36), Python 3.10, systemd 249.
 
 ## Updating a device (decided 2026-11-16)
 
-No update ever enrolls again or changes an edge_id: an enrolled device keeps
-`/var/lib/ceravis-fleet-agent/identity.json`, and the agent never enrolls by
-itself. Pick the lightest path that carries the change:
+No update ever changes an edge_id: the credential `/etc/ceravis/credstore/edge_id`
+survives install, update and upgrade (only `seal.sh` removes it). Pick the
+lightest path that carries the change:
 
 | Device | Change | Command |
 |---|---|---|
-| bench (a clone) | code only — the usual case | `bash setup/dev_update.sh` — updates `bench_ceravis1.1` only (on any other branch it does nothing), pulls, restarts ceravis only if its Python changed; never touches the fleet side, keys, units, apt or engines (`--dry-run` first to see) |
-| bench (a clone) | units, setup, dependencies, models | `bash setup/upgrade.sh` — the full re-setup (apt, engines, keys asked if missing, units, agent re-installed) |
+| bench (a clone) | code only — the usual case | `bash setup/dev_update.sh` — updates `bench_ceravis1.1` only (on any other branch it does nothing), pulls, restarts ceravis only if its Python changed; never touches the edge_id, keys, units, apt or engines (`--dry-run` first to see) |
+| bench (a clone) | units, setup, dependencies, models | `bash setup/upgrade.sh` — the full re-setup (apt, engines, keys asked if missing, units, the edge_id hand-over; removes a leftover fleet agent) |
 | client / prodtest (a release) | a few files | `setup/patch_device.sh` (pinned FROM/TO commits) |
 | client / prodtest (a release) | a new release | `setup/update.sh` (switches with rollback) |
 
-Pages under `edge/static` need no restart at all (served from disk); the fleet
-agent restarts itself when its own code changes.
+Pages under `edge/static` need no restart at all (served from disk).
 
 ## Layout
 
-- `edge/` the FastAPI edge app (`ceravis.service`); `edge/fleet/` the fleet
-  agent (`ceravis-fleet-agent.service`, stdlib only). The agent's source of
-  truth is **this** repo now (`edge/fleet/VENDORED` holds its file hashes:
-  refresh them when you change the agent).
+- `edge/` the FastAPI edge app (`ceravis.service`).
 - `setup/` installers: `install.sh` (a release), `setup.sh` (a dev clone),
   `update.sh` (switch release, with rollback), `upgrade.sh` (dev clone pull),
   `make_release.sh --from <branch>`, `send_to_device.sh`, `seal.sh` (golden
@@ -75,81 +71,35 @@ agent restarts itself when its own code changes.
   `/opt/ceravis/current` as `ceravis-svc`, data in `/var/lib/ceravis`.
 - Secrets: root-only files in `/etc/ceravis/credstore/`, given to the app with
   systemd `LoadCredential`.
-- `/etc/ceravis/versions.json`: what is installed (release, agent, mediamtx,
+- `/etc/ceravis/versions.json`: what is installed (release, mediamtx,
   frpc, python, L4T), written by every installer (`setup/record_versions.sh`).
 
 ## Fleet / edge_id (decided)
 
-- **The fleet agent is OFF for now** (owner, 2026-11-19; `security_ceravis1.1` and
-  `bench_ceravis1.1`): `FLEET_AGENT_ENABLED=false` in `jetson.env`.
-  `setup/install_fleet_agent.sh` (so `setup.sh`, `upgrade.sh`, `install.sh`) and
-  `setup/update.sh` never install or start it. On a device that has it, they
-  stop it and remove its unit (`lib.sh` `fleet_agent_off`). Kept: its identity,
-  the credstore `edge_id` and the edge_id hand-over units, so the device keeps
-  the edge_id it was issued for everything. While it is off:
-  - no heartbeat reaches the FMS;
-  - `logs/health.jsonl`, `events.jsonl` and `fleet.jsonl` stop growing;
-  - the setup page doesn't ask for the agent.
-
-  To turn it back on, set it to `true` and run `bash setup/install_fleet_agent.sh`.
-- The **edge_id comes only from the FMS** (Java), at enrollment during install.
-  It is stored as the credential `/etc/ceravis/credstore/edge_id`
-  (`setup/sync_edge_id.sh`). Never read it from `account.json`; never hash it
-  (it is a routing address used in plain form in URLs and frpc).
-- The enroll API is final and documented in **`docs/fleet-enrollment-api.md`**
-  — the single source of truth (4 signed lines, no fingerprint, no nonce, no
-  `legacy_edge_id`, the Java FMS's final reply shape, test vector).
-- Nothing from `account.json` is sent to the FMS. A home installed before the
-  FMS routes on its old (app-server) edge_id only until it enrolls; then the
-  FMS issues a new one and the device switches to it by itself (identity.json
-  → `ceravis-edge-id.path` → `sync_edge_id.sh` → restart → frpc re-keyed,
-  MediaMTX paths, status beat to the app server).
-- The heartbeat (`POST /v1/device/heartbeat`) is signed exactly like the enroll
-  call plus the nonce after the timestamp — `POST`, path, timestamp, nonce,
-  sha256 of the raw body — with the per-device **heartbeat key** =
-  hex(HMAC-SHA256(fleet enrollment key, the enroll reply's `secret`)): the
-  Java FMS's `secret_hash` (owner + Java decision 2026-11-13). The device keeps
-  only the heartbeat key in `identity.json`, never the secret (an older identity
-  is upgraded once). The reply is signed over RESPONSE, timestamp, nonce, sha256
-  with the same key. It is specified in **`docs/fleet-heartbeat-api.md`** (version 2, agent 0.8.0): body =
-  `{status, results}`; `status` = `state`, `warning_count`, `hardware`,
-  `network`, `setup` (care recipient assigned / enrolled, cameras added),
-  `services` (16: `edge_application`, `mediamtx`,
-  `ai_detection`, `cloud_connection`, `frpc`, `edge_hotspot` …),
-  `cameras` (with `wifi_signal_dbm`). ONE state vocabulary everywhere:
-  `operational` / `degraded` / `outage` / `disabled` / `unknown`; every part has
-  `warnings` (empty = fine). It is a SHORT summary (~2 KB): the agent measures
-  every part each minute (`fms_agent/health.py`: hardware + systemd; the app
-  reports the rest from `GET /api/v1/system/health`, built from the SAME warning
-  rules as `/api/v1/system/status`, whose output must not change) and keeps the
-  full detail on the device. The Java side built it 2026-11-13 (`aebb3e4`) and
-  fixed it the same day: one device per device_id with a stable edge_id
-  (`99c09a7`), the reply signed over the nonce and the request checked against
-  the fixed path (`4223e35`). Verified on the bench 2026-11-13 18:25 IST: a
-  heartbeat every 60 s, accepted both ways.
-- **The agent NEVER enrolls again by itself** (bench flood 2026-11-13,
-  16:20–16:27: heartbeat 401 → enroll → 1 s → 401 …, 201 new edge_ids, app
-  restarted until systemd's start limit; the old agent's 401 path crashed and so
-  hid the loop until the heartbeat-v2 rewrite fixed that crash). A refused or
-  failed check-in is logged (journal, `events.jsonl`), carried in the next
-  heartbeat (`services.fleet_agent`) and retried with back-off up to 5 min. An
-  enrollment reply it cannot trust or use STOPS check-ins until a restart (the
-  FMS may have registered the device anyway). Enrolling again is a person's
-  decision at both ends: the FMS answers `409` to a device_id it already has
-  (so one copied fleet key cannot take over another device) until someone
-  clears that device there; then remove `identity.json`, restart the agent. The
-  agent's FMS address comes from root-only `enroll.env` (it overrides
-  `jetson.env`); stopping the agent needs `sudo systemctl stop ceravis-fleet-agent`.
-- Device logs: ONE folder `<data>/logs/` (`health.jsonl` each minute,
-  `events.jsonl` changes only, `fleet.jsonl`, `incoming.jsonl`), one writer
-  (`edge/common/logbook.py`), one rotation rule; the older app logs stay in the
-  data folder. Every file and field is explained in **`edge/LOGS.md`** (it ships
-  with releases; `docs/` does not). Orders `info` and `logs` `{"file": …}` read
-  them remotely; the wire and talk-back logs (personal data) never leave the device.
-- An update never enrolls again: `/var/lib/ceravis-fleet-agent/identity.json`
-  survives install, update and upgrade; only `seal.sh` removes it.
-- A test FMS on the LAN: `FMS_URL=http://<private IP>:<port>` plus
-  `FMS_ALLOW_HTTP_LAN=1` via `setup/install_fleet_agent.sh`.
+- **Our fleet agent is REMOVED** (owner, 2026-11-23; it was off since
+  2026-11-19): `edge/fleet/` (enroll + heartbeat), `setup/install_fleet_agent.sh`,
+  its unit, its `FLEET_AGENT_ENABLED` switch and its tests are gone. Another agent
+  comes from the devops team. On a device, `setup.sh`, `upgrade.sh`, `install.sh`,
+  `update.sh` and `seal.sh` remove a leftover one (`lib.sh` `remove_fleet_agent`:
+  unit, sudoers rule, the FMS enrollment key in `/etc/ceravis-fleet-agent`); its
+  identity (`/var/lib/ceravis-fleet-agent/identity.json`) stays, because the edge_id
+  came from it. A rollback (`update.sh`) does not bring the agent back.
+- **The edge_id** is the root-only credential `/etc/ceravis/credstore/edge_id`,
+  handed to the app by `setup/sync_edge_id.sh` (`lib.sh` `setup_edge_id` installs
+  its `ceravis-edge-id` units; it runs at every boot before ceravis). A device
+  keeps the edge_id it has; `sync_edge_id.sh` never clears one. Never read it from
+  `account.json`; never hash it (it is a routing address used in plain form in
+  URLs and frpc). `--migrate` still carries an old home's app-server edge_id over
+  once. The devops agent should deliver a new edge_id the same way (write the
+  credential, or run `sync_edge_id.sh`).
+- The Java FMS's enroll and heartbeat protocols stay documented in
+  `docs/fleet-enrollment-api.md` and `docs/fleet-heartbeat-api.md` (a record of
+  the FMS side; nothing on the edge implements them now). `GET
+  /api/v1/system/health` (loopback) remains, for a device agent to read.
+- Device logs: `<data>/logs/incoming.jsonl` (one writer, `edge/common/logbook.py`,
+  one rotation rule) and the app logs in the data folder; every file and field is
+  in **`edge/LOGS.md`** (it ships with releases; `docs/` does not). The wire and
+  talk-back logs (personal data) never leave the device.
 
 ## Every app-server call is signed (decided 2026-11-19, all calls 2026-11-20)
 

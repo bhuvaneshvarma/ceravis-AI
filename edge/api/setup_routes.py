@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import shutil
 import socket
-import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -92,15 +91,6 @@ def internet_problem() -> str | None:
     return f"{host} cannot be reached — check this device's internet connection."
 
 
-def _unit_active(unit: str) -> bool | None:
-    try:
-        out = subprocess.run(["systemctl", "is-active", unit], capture_output=True,
-                             text=True, timeout=3)
-        return out.stdout.strip() == "active"
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
 def _check(cid: str, label: str, ok: bool | None, level: str, detail: str = "") -> dict:
     return {"id": cid, "label": label, "ok": ok, "level": level, "detail": detail}
 
@@ -128,7 +118,6 @@ def _checks(request: Request, hs_ssid: str, hs_on: bool) -> list[dict]:
     port = wired_uplink()
     mon = getattr(st, "system_monitor", None)
     heat = mon.problems() if mon is not None and hasattr(mon, "problems") else []
-    fleet = _unit_active("ceravis-fleet-agent") if settings.fleet_agent_enabled else None
 
     checks = [
         _check("service", "CERAVIS service running", True, "required"),
@@ -150,12 +139,10 @@ def _checks(request: Request, hs_ssid: str, hs_on: bool) -> list[dict]:
                "recommended"),
         # The cameras join the device's own hotspot — without it they have no network.
         _check("hotspot", "Camera hotspot on", hs_on, "required", hs_ssid),
-        _check("fleet", "Fleet agent running", fleet, "recommended"),
         _check("temperature", "Temperature and power normal", not heat, "recommended",
                "; ".join(heat)),
     ]
-    # Switched off on purpose (FLEET_AGENT_ENABLED=false): not a missing step.
-    return [c for c in checks if c["id"] != "fleet" or settings.fleet_agent_enabled]
+    return checks
 
 
 @router.get("/state")
