@@ -101,6 +101,6 @@ Logs:        journalctl -u ceravis -f
 sudo bash /opt/ceravis/current/setup/update.sh ceravis-edge-<version>.tar.gz
 sudo bash /opt/ceravis/current/setup/update.sh --rollback      # back one version
 ```
-This is the PRODUCTION branch (prod_ceravis1.1). Development, tests, the test
-pages and the cloud-server files live on dev1_ceravis1.1 (1.1) and
-dev_ceravis2.0 (2.0).
+This is the PRODUCTION branch (prod_ceravis2.0). Development, tests, the test
+pages and the cloud-server files live on dev_ceravis2.0; the 1.1 code (ReID,
+face recognition, the fleet agent) on dev_ceravis1.1.
