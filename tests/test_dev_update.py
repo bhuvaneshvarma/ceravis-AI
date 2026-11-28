@@ -1,15 +1,16 @@
 """
-setup/dev_update.sh — pull the code, restart only what changed, never the edge_id, keys or units.
+setup/dev_update.sh — pull the code, restart only what changed, never the fleet side.
 
 Runs the real script with bash and git: a scratch "origin" and a clone of it (the
 bench), stand-ins for sudo and curl that record what they were asked to do.
 
 1. pages only (edge/static): pulled, nothing restarted
-2. app code: pulled, ceravis restarted — and nothing else (no edge_id, no
-   units, no apt)
-3. units / setup files: named for the full upgrade, not applied
-4. --dry-run changes nothing; already up to date says so
-5. it updates bench_ceravis1.1 only: on any other branch it does nothing
+2. app code: pulled, ceravis restarted — and nothing else (no fleet agent, no
+   enrollment, no units, no apt)
+3. fleet agent code: pulled, the agent is NOT restarted (it restarts itself)
+4. units / setup files: named for the full upgrade, not applied
+5. --dry-run changes nothing; already up to date says so
+6. it updates bench_ceravis1.1 only: on any other branch it does nothing
 
     python tests/test_dev_update.py
 """
@@ -86,6 +87,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
     write(dev / "setup" / "dev_update.sh", (ROOT / "setup" / "dev_update.sh").read_text(encoding="utf-8"))
     write(dev / "edge" / "main.py", "x = 1\n")
     write(dev / "edge" / "static" / "page.html", "<p>1</p>\n")
+    write(dev / "edge" / "fleet" / "fms_agent" / "agent.py", "a = 1\n")
     git("add", "-A", cwd=dev)
     git("commit", "-q", "-m", "start", cwd=dev)
     git("push", "-q", "origin", "bench_ceravis1.1", cwd=dev)
@@ -120,17 +122,23 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
           and did.strip().splitlines() == ["sudo systemctl restart ceravis"], did)
     check("...and it says the app answers again with its version and commit",
           'the app answers again: {"version":"1.3.0","code":{"commit":"abc1234"}}' in out, out)
-    check("never the edge_id, a unit or apt",
+    check("never the fleet side: no agent, enrollment, edge_id, unit or apt step",
           not any(w in did for w in ("fleet", "enroll", "edge_id", "daemon-reload", "apt", "install")), did)
 
+    print("\n3. fleet agent code")
+    publish("edge/fleet/fms_agent/agent.py", "a = 2\n")
+    out, did = update()
+    check("pulled; the agent is left to restart itself (no sudo at all)",
+          (bench / "edge/fleet/fms_agent/agent.py").read_text() == "a = 2\n" and did == ""
+          and "restarts itself" in out, out)
 
-    print("\n3. units and setup")
+    print("\n4. units and setup")
     publish("edge/infra/systemd/ceravis.service", "[Service]\n")
     out, did = update()
     check("named for the full upgrade, not applied (no daemon-reload, no install)",
           "edge/infra/systemd/ceravis.service" in out and "setup/upgrade.sh" in out and did == "", out)
 
-    print("\n4. dry run and up to date")
+    print("\n5. dry run and up to date")
     publish("edge/main.py", "x = 3\n")
     out, did = update("--dry-run")
     check("--dry-run: says it would restart ceravis, pulls nothing, runs nothing",
@@ -139,7 +147,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
     out, did = update()
     check("already up to date: says so, does nothing", "Already up to date" in out and did == "", out)
 
-    print("\n5. the bench runs bench_ceravis1.1 only")
+    print("\n6. the bench runs bench_ceravis1.1 only")
     git("switch", "-q", "-c", "dev_ceravis1.1", cwd=bench)
     publish("edge/main.py", "x = 4\n")
     out, did = update()

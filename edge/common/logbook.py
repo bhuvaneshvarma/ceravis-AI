@@ -1,15 +1,18 @@
 """The device's own logs: one JSON object per line, in one folder, one rule.
 
+    <data dir>/logs/health.jsonl     every part of the device, measured each minute
+    <data dir>/logs/events.jsonl     only what CHANGED (a part's state, a warning,
+                                     a restart, a hotspot device joining or leaving)
+    <data dir>/logs/fleet.jsonl      every check-in with the fleet server, every order
     <data dir>/logs/incoming.jsonl   every request INTO the device
 
-Every log here rotates the same way and never fills the disk: past
-`max_bytes` the file becomes `.1`, `.1` becomes `.2` … and the oldest beyond
-`backups` is deleted. What every field means: edge/LOGS.md. (health, events
-and fleet.jsonl were the fleet agent's, removed 2026-11-23; old copies on a
-device are left as they are.)
+The first three are written by the fleet agent, the last by the edge app; both
+use this class, so every log rotates the same way and never fills the disk:
+past `max_bytes` the file becomes `.1`, `.1` becomes `.2` … and the oldest
+beyond `backups` is deleted. What every field means: edge/LOGS.md.
 
-Standard library only. Writing never raises: a full or read-only disk must
-never cost the device its real work.
+Standard library only (the fleet agent imports it too). Writing never raises:
+a full or read-only disk must never cost the device its real work.
 """
 from __future__ import annotations
 

@@ -72,6 +72,37 @@
   .track-chip.fallen { border-color: rgba(248,113,113,.5);
                        background: rgba(248,113,113,.1); animation: blink 1.2s infinite; }
 
+  /* ---- device health (the first card of the dashboard) ---- */
+  .hc h2 { display: flex; align-items: center; gap: 9px; }
+  .hc h2 .faint { margin-left: auto; font-weight: 400; font-size: 11px; letter-spacing: .3px;
+                  text-transform: none; }
+  .hc-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 26px; }
+  @media (max-width: 900px) { .hc-cols { grid-template-columns: 1fr; } }
+  .hc-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+  .hc-m { background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 10px;
+          padding: 8px 10px; min-width: 0; }
+  .hc-m .k { font-size: 9.5px; letter-spacing: 1px; text-transform: uppercase; color: var(--faint); }
+  .hc-m .v { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums;
+             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hc-m .v small { font-size: 11px; color: var(--muted); font-weight: 500; }
+  .hc-sec { font-size: 9.5px; letter-spacing: 1.2px; text-transform: uppercase;
+            color: var(--faint); margin: 14px 0 7px; }
+  .hc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .hc-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px;
+             padding: 3px 9px; border-radius: 8px; background: var(--panel-2);
+             border: 1px solid var(--line-soft); cursor: default; }
+  .hc-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+  .st-operational i, i.st-operational { background: var(--ok); }
+  .st-degraded i, i.st-degraded { background: var(--warn); }
+  .st-outage i, i.st-outage { background: var(--bad); animation: blink 1.2s infinite; }
+  .st-disabled i, .st-unknown i { background: var(--faint); }
+  .hc-chip.st-degraded { border-color: rgba(251,191,36,.4); }
+  .hc-chip.st-outage { border-color: rgba(248,113,113,.5); }
+  .hc-warn { font-size: 11.5px; color: var(--warn); padding: 5px 8px; border-radius: 7px;
+             background: rgba(251,191,36,.06); border: 1px solid rgba(251,191,36,.22);
+             margin-top: 5px; word-break: break-word; }
+  .hc-warn b { color: var(--muted); font-weight: 600; }
+
   /* ---- logs dashboard ---- */
   .lg { margin-top: 22px; }
   .lg-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -178,7 +209,7 @@
   <div class="page-head">
     <h1>AI monitor</h1>
     <div class="sub">The camera the person is on, large, with every other camera beside it
-      (click one to watch it); below, every log by category — each
+      (click one to watch it); below, the device's health and every log by category — each
       call with its request and response.</div>
   </div>
 
@@ -220,6 +251,19 @@ moment you clicked.">📸 Snapshot</button>
         <span class="led"></span><span id="lg-live-txt">Live</span></span>
     </div>
     <div class="lg-grid" id="lg-grid">
+      <div class="card hc wide" data-cat="health" id="hc">
+        <h2><span id="hc-dot" class="cs-dot"></span> Device health
+          <span class="faint" id="hc-when"></span></h2>
+        <div id="hc-body" class="faint" style="font-size:12px">Waiting for the first minute's
+          record (logs/health.jsonl, written by the fleet agent).</div>
+      </div>
+      <div class="card" data-cat="fleet">
+        <h2 class="cs-head"><span id="fleet-dot" class="cs-dot"></span> Fleet server
+          <span class="faint" id="fleet-stats"></span></h2>
+        <div class="hint">Every check-in with the Fleet Management Server — heartbeat,
+          enrollment, the orders it sent — with the body as sent and its reply.</div>
+        <div class="cs-log" id="fleet-log"></div>
+      </div>
       <div class="card" data-cat="out">
         <h2 class="cs-head"><span id="out-dot" class="cs-dot"></span> App server · sent
           <span class="faint" id="out-stats"></span></h2>
@@ -250,6 +294,13 @@ moment you clicked.">📸 Snapshot</button>
         <div class="hint">Every talk-back socket: who connected to which camera, whether the
           edge said <b>open</b> or refused and why, how it closed, and what audio arrived.</div>
         <div class="cs-log" id="talk-log"></div>
+      </div>
+      <div class="card" data-cat="events">
+        <h2 class="cs-head"><span id="events-dot" class="cs-dot"></span> Device events
+          <span class="faint" id="events-stats"></span></h2>
+        <div class="hint">Only what changed: a part's state, a warning raised or cleared, a
+          device joining or leaving the hotspot, the fleet agent starting or stopping.</div>
+        <div class="cs-log" id="events-log"></div>
       </div>
       <div class="card" data-cat="video">
         <h2 class="cs-head"><span id="video-dot" class="cs-dot"></span> Video server (MediaMTX)
@@ -601,13 +652,14 @@ function row(e) {
 }
 
 const CATS = {
-  out: "App server · sent", in: "App server · received",
-  incoming: "Into the device", talk: "Talk-back", video: "Video server",
+  health: "Device health", fleet: "Fleet server", out: "App server · sent", in: "App server · received",
+  incoming: "Into the device", talk: "Talk-back", events: "Events", video: "Video server",
 };
 const EMPTY = {
+  fleet: "No check-ins yet (the fleet agent writes logs/fleet.jsonl).",
   out: "Nothing yet — trigger a test (fall, room change, stillness) and the detection plus each cloud call lands here.",
   in: "No calls received yet.", incoming: "No requests recorded yet.",
-  talk: "No talk-back connections yet.",
+  talk: "No talk-back connections yet.", events: "No changes recorded yet.",
   video: "The video server has not written its log yet.",
 };
 const SEEN = {}, TAB = {};
@@ -654,7 +706,6 @@ $("lg-tabs").onclick = ev => {
   applyView(); renderTabs();
 };
 function applyView() {
-  if (VIEW !== "all" && !(VIEW in CATS)) VIEW = "all";     // a view that no longer exists
   $("lg-grid").classList.toggle("single", VIEW !== "all");
   document.querySelectorAll("#lg-grid > .card").forEach(c => {
     c.hidden = VIEW !== "all" && c.dataset.cat !== VIEW;
@@ -686,6 +737,103 @@ async function deviceLog(name, limit) {
   if (r.unchanged) return null;
   VER[name] = r.version;
   return r.entries || [];
+}
+
+/* ---- device health: the newest minute of logs/health.jsonl ---- */
+const STATE_PILL = { operational: "pill-ok", degraded: "pill-warn", outage: "pill-bad" };
+const chip = (label, st, title) =>
+  `<span class="hc-chip st-${st || "unknown"}" title="${csEsc(title || st || "")}"><i></i>${csEsc(label)}</span>`;
+const metric = (k, v, unit) =>
+  `<div class="hc-m"><div class="k">${k}</div><div class="v">${v == null ? "—" : csEsc(v)}${
+    v != null && unit ? ` <small>${unit}</small>` : ""}</div></div>`;
+const uptime = s => s == null ? null : s >= 86400 ? `${Math.floor(s / 86400)} d ${Math.floor(s % 86400 / 3600)} h`
+  : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+
+async function pollHealth() {
+  const list = await deviceLog("health", 1);
+  if (!list) return;
+  const rec = list[0], s = rec && rec.summary;
+  if (!s) return;
+  const hw = s.hardware || {}, nw = s.network || {}, sv = s.services || {};
+  $("hc-dot").className = "cs-dot" + (s.state === "operational" ? " ok" : s.state ? " err" : "");
+  TAB.health = { n: s.warning_count || 0, bad: s.state === "outage" };
+  renderTabs();
+  $("hc-when").textContent = `as of ${hhmmss(rec.ts)}`;
+  const warnings = [["hardware", hw], ["network", nw], ...Object.entries(sv),
+                    ...(s.cameras || []).map(c => [c.camera_id, c])]
+    .flatMap(([part, p]) => (p.warnings || []).map(w => [part, w]));
+  $("hc-body").className = "";
+  $("hc-body").innerHTML = `
+    <div class="row" style="gap:8px;margin-bottom:12px">
+      <span class="pill ${STATE_PILL[s.state] || "pill-mute"}">${csEsc((s.state || "unknown").toUpperCase())}</span>
+      <span class="faint" style="font-size:12px">${s.warning_count || 0} warning${s.warning_count === 1 ? "" : "s"}</span>
+    </div>
+    <div class="hc-cols"><div>
+    <div class="hc-metrics">
+      ${metric("CPU", hw.cpu_pct, "%")}${metric("GPU", hw.gpu_pct, "%")}
+      ${metric("Temperature", hw.temperature_c, "°C")}
+      ${metric("Memory", hw.ram_used_gb != null ? `${hw.ram_used_gb} / ${hw.ram_total_gb}` : null, "GB")}
+      ${metric("Disk", hw.disk_used_gb != null
+        ? `${Math.round(hw.disk_used_gb)} / ${Math.round(hw.disk_total_gb)}` : null, "GB")}
+      ${metric("Power", hw.power_w, "W")}
+      ${metric("Fan", hw.fan_pct, "%")}${metric("Mode", hw.power_mode)}
+      ${metric("Up", uptime(hw.uptime_secs))}
+    </div>
+    ${warnings.length ? `<div class="hc-sec">Warnings</div>${warnings.map(([p, w]) =>
+      `<div class="hc-warn">${w.startsWith(p) ? "" : `<b>${csEsc(p)}</b> · `}${csEsc(w)}</div>`).join("")}` : ""}
+    </div><div>
+    <div class="hc-sec" style="margin-top:0">Network</div>
+    <div class="hc-chips">
+      ${chip(`Internet ${nw.internet || "unknown"}${nw.latency_ms != null ? ` · ${Math.round(nw.latency_ms)} ms` : ""}`,
+             nw.internet === "connected" ? "operational" : nw.internet === "disconnected" ? "outage" : "unknown")}
+      ${chip(`Hotspot ${nw.hotspot || "unknown"}${nw.hotspot_devices != null ? ` · ${nw.hotspot_devices} devices` : ""}`,
+             nw.hotspot === "on" ? "operational" : nw.hotspot === "off" ? "outage" : "unknown")}
+      ${chip(`Last start: ${(hw.last_boot || "unknown").replace(/_/g, " ")}`,
+             hw.last_boot === "unexpected_restart" ? "degraded" : "operational")}
+    </div>
+    <div class="hc-sec">Services</div>
+    <div class="hc-chips">${Object.entries(sv).map(([k, p]) =>
+      chip(k.replace(/_/g, " ") + (p.version ? ` ${p.version}` : ""), p.state,
+           [p.state, ...(p.warnings || [])].join(" — "))).join("")}</div>
+    ${(s.cameras || []).length ? `<div class="hc-sec">Cameras</div>
+    <div class="hc-chips">${s.cameras.map(c => chip(
+      `${c.room || c.camera_id}${c.fps != null ? ` · ${c.fps} fps` : ""}${
+        c.wifi_signal_dbm != null ? ` · ${c.wifi_signal_dbm} dBm` : ""}`,
+      c.state, [c.state, ...(c.warnings || [])].join(" — "))).join("")}</div>` : ""}
+    </div></div>`;
+}
+
+/* ---- fleet server: check-ins and orders (logs/fleet.jsonl) ---- */
+async function pollFleet() {
+  const list = await deviceLog("fleet", 60);
+  if (!list) return;
+  const bad = list.filter(x => !x.ok).length;
+  paint("fleet", list, x => `${x.ts}|${x.kind}|${x.id || ""}`, (x, fresh) => {
+    if (x.kind === "order") return row({
+      fresh, ts: x.ts, tone: x.ok ? "info" : "err",
+      tags: [["ORDER", "evt"], [String(x.order || "?").toUpperCase(), ""]],
+      status: x.ok ? ["✓ DONE", "cs-ok"] : ["✗ FAILED", "cs-bad"],
+      facts: [fact(x.id && `id ${csEsc(x.id)}`), fact(x.duration_ms != null && `${x.duration_ms} ms`),
+              fact(x.output_chars != null && `${x.output_chars} characters of output`)],
+      req: x.args ? { args: x.args } : null, io: ["ORDER", ""],
+    });
+    const beat = x.kind === "heartbeat";
+    return row({
+      fresh, ts: x.ts, tone: x.ok ? "" : "err",
+      tags: [[beat ? "HEARTBEAT" : String(x.kind || "?").toUpperCase(), beat ? "cam" : "snap"]],
+      status: x.ok ? [beat ? "✓ ACCEPTED" : "✓ ENROLLED", "cs-ok"]
+                   : [`✗ ${x.status ? "HTTP " + x.status : "FAILED"}`, "cs-bad"],
+      label: x.ok ? "" : x.error,
+      facts: [fact(x.rtt_ms != null && `${Math.round(x.rtt_ms)} ms`),
+              fact(x.state && `device ${csEsc(x.state)}`),
+              fact(x.warning_count != null && `${x.warning_count} warning${x.warning_count === 1 ? "" : "s"}`),
+              fact(x.orders && `${x.orders} order${x.orders > 1 ? "s" : ""}`),
+              fact(x.results_sent && `${x.results_sent} answer${x.results_sent > 1 ? "s" : ""} sent`),
+              fact(x.next_secs != null && `next in ${Math.round(x.next_secs)} s`),
+              fact(x.edge_id && `edge_id ${csEsc(x.edge_id)}`)],
+      req: x.request, res: x.reply, io: ["REQUEST BODY (as sent)", "REPLY"],
+    });
+  }, list.length ? `${list.length - bad} ✓ · ${bad} ✗` : "", list.length && !list[0].ok);
 }
 
 /* ---- app server: sent and received (the call log, two directions) ---- */
@@ -816,6 +964,42 @@ async function pollTalk() {
      list.length && refused(list[0]));
 }
 
+/* ---- device events: only what changed (logs/events.jsonl) ---- */
+const EVENT = {
+  state_changed: "STATE", warning_raised: "WARNING", warning_cleared: "CLEARED",
+  hotspot_device_joined: "HOTSPOT +", hotspot_device_left: "HOTSPOT −",
+  agent_started: "AGENT START", agent_stopped: "AGENT STOP",
+  fleet_check_in_ok: "CHECK-IN OK", fleet_check_in_failed: "CHECK-IN FAILED",
+  fleet_check_in_stopped: "CHECK-IN STOPPED",
+};
+function eventView(x) {
+  switch (x.event) {
+    case "state_changed":
+      return { tone: x.to === "outage" ? "err" : x.to === "degraded" ? "queued" : x.to === "operational" ? "" : "info",
+               label: `${x.part}: ${x.from || "—"} → ${x.to}`, cls: x.to === "outage" ? "alert" : "evt" };
+    case "warning_raised": return { tone: "queued", label: `${x.part}: ${x.warning}`, cls: "evt" };
+    case "warning_cleared": return { tone: "", label: `${x.part}: ${x.warning}`, cls: "cam" };
+    case "hotspot_device_joined": case "hotspot_device_left":
+      return { tone: "info", cls: "snap", label: [x.mac, x.ip, x.hostname,
+               x.signal_dbm != null ? `${x.signal_dbm} dBm` : ""].filter(Boolean).join(" · ") };
+    case "fleet_check_in_failed": case "fleet_check_in_stopped":
+      return { tone: "err", cls: "alert", label: x.reason || x.error || "" };
+    default: return { tone: "info", cls: "test", label: "" };
+  }
+}
+async function pollEvents() {
+  const list = await deviceLog("events", 80);
+  if (!list) return;
+  const isBad = x => (x.event === "state_changed" && x.to === "outage")
+    || x.event === "fleet_check_in_failed" || x.event === "fleet_check_in_stopped";
+  const bad = list.filter(isBad).length;
+  paint("events", list, x => `${x.ts}|${x.event}|${x.part || ""}|${x.warning || ""}`, (x, fresh) => {
+    const v = eventView(x);
+    return row({ fresh, ts: x.ts, tone: v.tone, tags: [[EVENT[x.event] || x.event, v.cls]],
+                 label: v.label, res: x, io: ["", "RECORD"] });
+  }, list.length ? `${list.length} recent` + (bad ? ` · ${bad} ✗` : "") : "", list.length && isBad(list[0]));
+}
+
 /* ---- the video server's own log (mediamtx.log) ---- */
 async function pollVideo() {
   const list = await deviceLog("mediamtx", 120);
@@ -858,15 +1042,18 @@ document.getElementById("rec-toggle").onclick = async () => {
 
 
 /* ---- start ---- */
-applyView();
 renderTabs();
+applyView();
 initCamNames();
 every(400, pollState, false);          // the AI overlay keeps up even while logs are paused
 every(5000, refreshRec, false);
+every(15000, pollHealth);
 every(2000, pollOut);
 every(3000, pollIn);
+every(3000, pollFleet);
 every(3000, pollIncoming);
 every(3000, pollTalk);
+every(3000, pollEvents);
 every(5000, pollVideo);
 </script>
 </body>

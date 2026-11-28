@@ -9,7 +9,7 @@
 #   [1/6] deps        — apt + pip stack, MediaMTX, hotspot
 #   [2/6] engines     — YOLO26m detect+pose AND the ReID engine -> FP16 TRT
 #   [3/6] tunnel      — frpc + the privileged apply-edge-id helper
-#   [4/6] services    — ceravis, the nightly reboot timer and the edge_id hand-over
+#   [4/6] services    — ceravis, the nightly reboot timer and the fleet agent
 #   [5/6] reboot pw   — password for the MANUAL reboot endpoint (optional)
 #   [6/6] doctor      — full verification gate
 #
@@ -62,10 +62,10 @@ stage "4/6" "systemd services"
 bash "$SCRIPTS_DIR/install_api_key.sh"
 bash "$SCRIPTS_DIR/install_service.sh"
 bash "$SCRIPTS_DIR/install_reboot_timer.sh"
-# The edge_id hand-over (setup/sync_edge_id.sh); a leftover fleet agent from
-# an older CERAVIS is removed (setup/lib.sh).
-remove_fleet_agent
-setup_edge_id
+# The fleet agent enrolls this device with the Fleet Management Server by
+# itself; it asks once for the fleet enrollment key (a secret, kept root-only
+# in /etc/ceravis-fleet-agent/enroll.env) — or pass FMS_ENROLL_KEY=<key>.
+bash "$SCRIPTS_DIR/install_fleet_agent.sh"
 sudo systemctl restart ceravis
 
 # ---- [5/6] reboot password --------------------------------------------

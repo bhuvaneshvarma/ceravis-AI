@@ -1,11 +1,11 @@
-# CERAVIS edge_id hand-over — keeps the root-only credstore edge_id (and
-# ceravis.service's credential list) right, from where systemd hands it to
-# ceravis.service (setup/sync_edge_id.sh). Runs at every boot BEFORE ceravis,
-# and when an old fleet agent's identity changes (ceravis-edge-id.path).
-# Installed by setup/lib.sh setup_edge_id, which substitutes the real repo
-# path; don't edit the /etc copy by hand.
+# CERAVIS edge_id hand-over — copies the edge_id the FMS issued (kept by the
+# fleet agent) into the root-only credstore, from where systemd hands it to
+# ceravis.service as a credential (setup/sync_edge_id.sh). Runs at every boot
+# BEFORE ceravis, and whenever the agent's identity changes
+# (ceravis-edge-id.path). Installed by setup/install_fleet_agent.sh, which
+# substitutes the real repo path; don't edit the /etc copy by hand.
 [Unit]
-Description=CERAVIS edge_id hand-over (credential -> edge app)
+Description=CERAVIS edge_id hand-over (fleet agent -> edge app)
 Before=ceravis.service
 
 [Service]

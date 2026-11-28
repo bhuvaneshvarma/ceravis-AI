@@ -6,7 +6,7 @@
 Description=CERAVIS first boot (device name, hotspot, keys)
 After=local-fs.target NetworkManager.service
 Wants=NetworkManager.service
-Before=ceravis.service frpc.service ssh.service
+Before=ceravis.service frpc.service ceravis-fleet-agent.service ssh.service
 ConditionPathExists=!/etc/ceravis/.firstboot-done
 
 [Service]

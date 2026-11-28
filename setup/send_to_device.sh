@@ -84,13 +84,9 @@ usb_link_advice() {
         </dev/null 2>/dev/null | tr -d '\r')" || return 0
     rndis="${found%%|*}"; ncm="${found#*|}"
     [ -n "$rndis" ] && [ -n "$ncm" ] || return 0
-    # By driver, not name, and once the link is there: while it is down,
-    # Windows lists neither adapter and a command by name finds nothing.
     echo "note: the USB-C link runs on Windows' RNDIS driver ('$rndis'), which drops every few"
     echo "      minutes. Steadier: its NCM adapter ('$ncm'). In PowerShell as Administrator:"
-    echo "        for (\$i = 0; \$i -lt 60 -and -not (Get-NetAdapter | Where-Object InterfaceDescription -like '*Remote NDIS*')); \$i++) { Start-Sleep 1 }"
-    echo "        Get-NetAdapter | Where-Object InterfaceDescription -like '*UsbNcm*' | Enable-NetAdapter -Confirm:\$false"
-    echo "        Get-NetAdapter | Where-Object InterfaceDescription -like '*Remote NDIS*' | Disable-NetAdapter -Confirm:\$false"
+    echo "        Enable-NetAdapter -Name '$ncm' -Confirm:\$false; Disable-NetAdapter -Name '$rndis' -Confirm:\$false"
     echo "      (the copy below resumes after any drop either way)"
 }
 

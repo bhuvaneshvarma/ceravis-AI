@@ -43,17 +43,24 @@ UTC_EXEMPT = {"edge/onvif/soap.py"}
 # (outbox.next_attempt REAL). That has to be wall-clock epoch: a monotonic value
 # is meaningless after the restart the queue exists to survive.
 #
+# The fleet agent SIGNS a wall-clock timestamp into each request (HMAC replay
+# window); the FMS validates it against ITS clock, so a monotonic value would be
+# unverifiable. `clock_offset` is the device's measured skew, applied on purpose
+# — it is a correction, not a deadline. The real duration beside it already uses
+# time.monotonic().
+#
 # The talk-back lock-out guard persists a camera's pause in a file that the
 # service AND the command line (a separate process) both honour, across
 # restarts. A monotonic deadline means nothing to another process — the same
 # reason as the outbox's next_attempt.
 #
-# The app-server calls are signed: a wall-clock
+# The app-server calls are signed exactly like the fleet agent's: a wall-clock
 # timestamp the app server checks against ITS clock, corrected by the gap
 # measured from the reply's Date header (ceravis_api._now) — a correction, not
 # a deadline. tests/test_signed_calls.py plays that server with a clock set
 # ahead on purpose.
 DEADLINE_EXEMPT = {"edge/integration/outbox_sender.py",
+                   "edge/fleet/fms_agent/transport.py",
                    "edge/talkback/guard.py",
                    "edge/integration/ceravis_api.py",
                    "tests/test_signed_calls.py"}

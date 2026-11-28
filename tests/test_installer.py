@@ -345,9 +345,9 @@ fn = re.search(r"^SECRET_KEYS=.*?^read_secrets\(\) \{.*?^\}\n", src, re.S | re.M
 sec = out / "s.env"
 sec.write_bytes(b'# comment\r\nCERAVIS_API_KEY = "k1"\r\nFRP_TOKEN=\'t 2\'\n'
                 b'FRP_SERVER_ADDR=1.2.3.4   \nNOT_A_KEY=x\n'
-                b'REBOOT_PASSWORD=p$(touch never)w\nHOTSPOT_PASSWORD=last-line-no-newline')
+                b'REBOOT_PASSWORD=p$(touch never)w\nFMS_ENROLL_KEY=last-line-no-newline')
 r = sh(fn + f'read_secrets "{posix(sec)}"; echo "$CERAVIS_API_KEY|$FRP_TOKEN|$FRP_SERVER_ADDR|'
-       '${NOT_A_KEY:-}|$REBOOT_PASSWORD|$HOTSPOT_PASSWORD"')
+       '${NOT_A_KEY:-}|$REBOOT_PASSWORD|$FMS_ENROLL_KEY"')
 got = r.stdout.strip().split("|")
 check("spaces around '=', quotes and CRLF handled", got[:3] == ["k1", "t 2", "1.2.3.4"], r.stdout)
 check("only the known keys are taken", len(got) > 3 and got[3] == "")

@@ -3,7 +3,7 @@ setup/upgrade.sh must run the steps its OWN pull brings.
 
 bash goes on reading the copy of a script it started with. When upgrade.sh
 pulled a new version of itself, the rest of that upgrade still ran the OLD
-steps — so a step added to it reached a device one
+steps — so a step added to it (the fleet agent's install) reached a device one
 upgrade late. It now starts again on the pulled copy, once.
 
 This runs the real upgrade.sh with bash and git in a scratch repository: a
@@ -76,9 +76,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         write(dev / "setup" / "upgrade.sh", upgrade)
         for name in called:
             # lib.sh is sourced, not run: its stand-in defines what upgrade.sh calls.
-            extra = ('write_layout() { echo "ran write_layout"; }\n'
-                     'remove_fleet_agent() { echo "ran remove_fleet_agent"; }\n'
-                     'setup_edge_id() { echo "ran setup_edge_id"; }\n') if name == "lib.sh" else ""
+            extra = 'write_layout() { echo "ran write_layout"; }\n' if name == "lib.sh" else ""
             write(dev / "setup" / name, f'#!/usr/bin/env bash\necho "ran {name}"\n{extra}')
         write(dev / "edge" / "README", "edge\n")
         git("add", "-A", cwd=dev)
@@ -104,9 +102,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
     check("the step its pull brought ran on THIS upgrade", "== a step the pull brought ==" in out)
     check("it pulled once (the new copy does not pull again)",
           out.count("== [1/6] latest code ==") == 1, f"{out.count('== [1/6] latest code ==')}x")
-    check("a leftover fleet agent is removed, the edge_id hand-over set up",
-          "ran remove_fleet_agent" in out and "ran setup_edge_id" in out
-          and "install_fleet_agent" not in out)
+    check("the fleet agent install ran", "ran install_fleet_agent.sh" in out)
 
 
 if failures:

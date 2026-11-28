@@ -49,46 +49,33 @@ CERAVIS_CREDSTORE="${CERAVIS_CREDSTORE-/etc/ceravis/credstore}"
 EDGE_DIR="$CERAVIS_ROOT/edge"
 
 # The secret files the app reads as systemd credentials (pydantic secrets_dir:
-# the file name is the setting name). edge_id: the device's routing address,
+# the file name is the setting name). edge_id: issued by the FMS at enrollment,
 # stored by setup/sync_edge_id.sh.
 CREDENTIALS=(ceravis_api_key edge_id)
 
-# The fleet agent this repository used to ship (enroll + heartbeat) is REMOVED
-# (owner, 2026-11-23; another agent comes from the devops team). A device that
-# still has it: stop it, and remove its unit, its sudoers rule and its FMS
-# enrollment key (a secret nothing reads any more). Its identity
-# (/var/lib/ceravis-fleet-agent) stays: it is where the device's edge_id came
-# from, and setup/sync_edge_id.sh still reads it. Idempotent; silent when
-# there is nothing left.
-remove_fleet_agent() {
-    local found=0 root="${CERAVIS_SYS_ROOT:-}"      # a test points this at a scratch folder
-    if [ -e "$root/etc/systemd/system/ceravis-fleet-agent.service" ]; then
-        sudo systemctl disable --now ceravis-fleet-agent >/dev/null 2>&1 || true
-        sudo rm -f "$root/etc/systemd/system/ceravis-fleet-agent.service"
-        sudo systemctl daemon-reload
-        found=1
-    fi
-    if [ -e "$root/etc/sudoers.d/ceravis-fleet" ] || [ -e "$root/etc/ceravis-fleet-agent" ]; then
-        sudo rm -rf "$root/etc/sudoers.d/ceravis-fleet" "$root/etc/ceravis-fleet-agent"
-        found=1
-    fi
-    if [ "$found" = 1 ]; then
-        echo "Fleet agent: removed (it is no longer part of CERAVIS) - the edge_id is kept."
-    fi
-    return 0
+# The fleet agent's switch: FLEET_AGENT_ENABLED in jetson.env (an environment
+# variable of the same name wins). On unless it says false / 0 / no / off.
+fleet_agent_enabled() {
+    local v="${FLEET_AGENT_ENABLED:-}"
+    [ -n "$v" ] || v="$(sed -n 's/^[[:space:]]*FLEET_AGENT_ENABLED[[:space:]]*=[[:space:]]*//p' \
+                          "$EDGE_DIR/infra/env/jetson.env" 2>/dev/null | tail -1 || true)"
+    v="$(printf '%s' "$v" | tr -d '\r"'"'"' ' | tr '[:upper:]' '[:lower:]' || true)"
+    case "$v" in false|0|no|off) return 1 ;; *) return 0 ;; esac
 }
 
-# The edge_id hand-over (setup/sync_edge_id.sh): the root-only credential the
-# app reads, kept in step with ceravis.service at every boot (and with the old
-# agent's identity, where one exists). Installs and enables its units, then
-# stores what there is to store. Never clears a stored edge_id.
-setup_edge_id() {
-    install_unit "$EDGE_DIR/infra/systemd/ceravis-edge-id.service"
-    install_unit "$EDGE_DIR/infra/systemd/ceravis-edge-id.path"
-    sudo systemctl daemon-reload
-    sudo systemctl enable ceravis-edge-id.service >/dev/null 2>&1 || true
-    sudo systemctl enable --now ceravis-edge-id.path >/dev/null 2>&1 || true
-    sudo bash "$CERAVIS_ROOT/setup/sync_edge_id.sh" --migrate         || echo "WARNING: the edge_id was not handed to the app - see the line above"
+# Switched off: stop the agent and remove its unit, so nothing — a boot, an
+# update's restart — can start it. Its identity (/var/lib/ceravis-fleet-agent)
+# and the edge_id it was issued stay, and so do the edge_id hand-over units:
+# the device keeps routing on that edge_id.
+fleet_agent_off() {
+    if [ -e /etc/systemd/system/ceravis-fleet-agent.service ]; then
+        sudo systemctl disable --now ceravis-fleet-agent >/dev/null 2>&1 || true
+        sudo rm -f /etc/systemd/system/ceravis-fleet-agent.service
+        sudo systemctl daemon-reload
+        echo "Fleet agent: OFF (FLEET_AGENT_ENABLED=false) - stopped and removed; its identity and the edge_id are kept."
+    else
+        echo "Fleet agent: OFF (FLEET_AGENT_ENABLED=false) - not installed."
+    fi
 }
 
 data_dir()   { if [ -n "$CERAVIS_DATA_DIR" ];   then echo "$CERAVIS_DATA_DIR";   else echo "$EDGE_DIR/data";   fi; }

@@ -4,6 +4,7 @@
 #   /etc/ceravis/versions.json      (world-readable: it holds no secret)
 #
 #   release        the edge release (edge/VERSION), its commit and branch
+#   fleet_agent    the fleet agent (edge/fleet/fms_agent) and its wire protocol
 #   mediamtx       the media server binary          frpc   the tunnel client
 #   python, l4t    the interpreter the services use, NVIDIA's L4T (JetPack) base
 #   recorded_at    when this was written
@@ -33,7 +34,7 @@ GIT_BRANCH="$(git -C "$CERAVIS_ROOT" branch --show-current 2>/dev/null || true)"
 
 JSON="$(MTX="$MTX" FRPC="$FRPC" GIT_COMMIT="$GIT_COMMIT" GIT_BRANCH="$GIT_BRANCH" \
         "$CERAVIS_PYTHON" -I - "$CERAVIS_ROOT" <<'PY'
-import json, os, platform, sys, time
+import json, os, platform, re, sys, time
 root = sys.argv[1]
 
 def read(path):
@@ -49,12 +50,21 @@ def manifest():          # a release names its commit and branch here
     except ValueError:
         return {}
 
+def agent():             # the agent's own version and protocol, read as text
+    ver = re.search(r'__version__\s*=\s*"([^"]+)"',
+                    read(os.path.join(root, "edge/fleet/fms_agent/__init__.py")))
+    proto = re.search(r"^VERSION\s*=\s*(\d+)",
+                      read(os.path.join(root, "edge/fleet/fms_protocol/__init__.py")), re.M)
+    return {"version": ver.group(1) if ver else "",
+            "protocol": int(proto.group(1)) if proto else None}
+
 m = manifest()
 l4t = read("/etc/nv_tegra_release").splitlines()
 print(json.dumps({
     "release": {"version": read(os.path.join(root, "edge/VERSION")).strip(),
                 "commit": m.get("commit") or os.environ.get("GIT_COMMIT", ""),
                 "branch": m.get("branch") or os.environ.get("GIT_BRANCH", "")},
+    "fleet_agent": agent(),
     "mediamtx": os.environ.get("MTX", ""),
     "frpc": os.environ.get("FRPC", ""),
     "python": platform.python_version(),

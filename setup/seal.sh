@@ -52,7 +52,7 @@ fi
 say() { echo "seal: $*"; }
 
 say "stopping the CERAVIS services"
-systemctl stop ceravis frpc ceravis-reboot.timer 2>/dev/null || true
+systemctl stop ceravis frpc ceravis-fleet-agent ceravis-reboot.timer 2>/dev/null || true
 
 say "customer and runtime data"
 for f in account.json ui_sessions.json hotspot.json cameras.json zones.json \
@@ -66,10 +66,9 @@ for d in events recordings recordings_proof outbox recipients certs .cache; do
     rm -rf "${DATA:?}/$d"
 done
 
-say "the edge_id (each copy gets its own) and what an old fleet agent left"
+say "fleet identity and the edge_id the FMS issued (each copy enrolls itself)"
+rm -rf /var/lib/ceravis-fleet-agent/* 2>/dev/null || true
 rm -f "$CERAVIS_CREDSTORE/edge_id"
-remove_fleet_agent
-rm -rf /var/lib/ceravis-fleet-agent 2>/dev/null || true
 # A bench's open testing consoles (UI_TESTING_OPEN, in a ceravis.service
 # drop-in) must not ship either: every copy keeps the sign-in. The reload below
 # applies it.
@@ -78,6 +77,11 @@ sed -i '/UI_TESTING_OPEN/d' /etc/systemd/system/ceravis.service.d/*.conf 2>/dev/
 # credential file is missing.
 if [ -f /etc/systemd/system/ceravis.service ]; then
     install_unit "$EDGE_DIR/infra/systemd/ceravis.service" && systemctl daemon-reload
+fi
+# The enrollment key stays (the same on every device); a TEST FMS this device
+# was pointed at does not — every copy reports to jetson.env's FMS.
+if [ -f /etc/ceravis-fleet-agent/enroll.env ]; then
+    sed -i '/^FMS_URL=/d;/^FMS_ALLOW_HTTP_LAN=/d' /etc/ceravis-fleet-agent/enroll.env
 fi
 
 if [ -f /etc/frp/frpc.toml ]; then

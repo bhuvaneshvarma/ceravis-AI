@@ -59,10 +59,11 @@ def effective_edge_id() -> str:
     first segment of every live link, the key frp routes on, and the value the
     control endpoints verify.
 
-    Like every other secret it lives in ONE root-only file, <credstore>/edge_id
-    (written by setup/sync_edge_id.sh), which systemd hands the service as the
-    credential `edge_id` -> settings.edge_id. A tool run by hand as root reads
-    that file itself. '' until the device has one. (EDGE_ID in jetson.env overrides
+    The FMS issues it when the fleet agent enrolls this device. Like every other
+    secret it then lives in ONE root-only file, <credstore>/edge_id (written by
+    setup/sync_edge_id.sh), which systemd hands the service as the credential
+    `edge_id` -> settings.edge_id. A tool run by hand as root reads that file
+    itself. '' until the device has enrolled. (EDGE_ID in jetson.env overrides
     it, for a bench without a fleet only.)"""
     from config.settings import settings
     return settings.edge_id.strip() or _edge_id_from_credstore()

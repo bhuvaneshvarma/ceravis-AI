@@ -51,6 +51,7 @@ edge/
   monitoring/     Pipeline metrics + board health (temperature, power, over-current)
   enrollment/     Per-recipient folder mgmt
   static/         /ui pages (welcome = first-run status, login, live, cameras, zones)
+  fleet/          The fleet agent (off: FLEET_AGENT_ENABLED=false, never run)
   VERSION         The release version — the one place it is written
   infra/env/jetson.env       Every tunable, documented; only overrides are active
   infra/systemd/             Unit templates (installed by setup/lib.sh)
