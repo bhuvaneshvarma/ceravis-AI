@@ -57,6 +57,7 @@ class STrack:
         self.start_frame = 0
         self.tracklet_len = 0
         self.last_seen = 0.0                 # monotonic time of the last match
+        self.weak_born = False               # born from a weak box that held its place
 
     # ---- id ----------------------------------------------------------
     @staticmethod
@@ -162,12 +163,42 @@ def _remove_duplicate(a: list[STrack], b: list[STrack]):
     return resa, resb
 
 
+class _Candidate:
+    """A weak box followed frame to frame: its latest box, how many frames it
+    was seen in, and when it was first and last seen (monotonic seconds)."""
+
+    __slots__ = ("box", "hits", "first", "seen")
+
+    def __init__(self, box: STrack, now: float) -> None:
+        self.box, self.hits, self.first, self.seen = box, 1, now, now
+
+    def saw(self, box: STrack, now: float) -> "_Candidate":
+        self.box, self.hits, self.seen = box, self.hits + 1, now
+        return self
+
+
+def _inside(box: STrack, others: list[STrack]) -> float:
+    """The largest share of `box`'s area that lies inside one of `others`."""
+    if not others:
+        return 0.0
+    x1, y1, x2, y2 = box.xyxy
+    area = max((x2 - x1) * (y2 - y1), 1e-6)
+    best = 0.0
+    for o in others:
+        ox1, oy1, ox2, oy2 = o.xyxy
+        w = min(x2, ox2) - max(x1, ox1)
+        h = min(y2, oy2) - max(y1, oy1)
+        if w > 0 and h > 0:
+            best = max(best, w * h / area)
+    return best
+
+
 class BoTSORT:
     """One tracker instance per camera."""
 
     def __init__(self, *, track_high_thresh: float, track_low_thresh: float,
                  new_track_thresh: float, match_thresh: float,
-                 lost_secs: float = 2.0) -> None:
+                 lost_secs: float = 2.0, persist_frames: int = 5) -> None:
         self.track_high_thresh = track_high_thresh
         self.track_low_thresh = track_low_thresh
         self.new_track_thresh = new_track_thresh
@@ -180,6 +211,11 @@ class BoTSORT:
         # A lost track expires after this much WALL time (see
         # settings.tracker_lost_secs) — the same at any detection rate.
         self.lost_secs = float(lost_secs)
+        # Weak boxes (below new_track_thresh) that no track took, followed
+        # frame to frame (_Candidate). One that holds its place starts a track:
+        # a person first seen lying (see _persistent).
+        self.persist_frames = max(1, int(persist_frames))
+        self._weak: list[_Candidate] = []
 
     def update(self, dets_xywh: np.ndarray, scores: np.ndarray) -> list[STrack]:
         """
@@ -228,7 +264,7 @@ class BoTSORT:
         r_tracked = [strack_pool[i] for i in u_track
                      if strack_pool[i].state == TrackState.TRACKED]
         dists = matching.iou_distance(r_tracked, detections_low)
-        matches, u_track2, _ = matching.linear_assignment(dists, 0.5)
+        matches, u_track2, u_low = matching.linear_assignment(dists, 0.5)
         for it, idet in matches:
             track, det = r_tracked[it], detections_low[idet]
             if track.state == TrackState.TRACKED:
@@ -255,15 +291,20 @@ class BoTSORT:
             removed.append(unconfirmed[it])
 
         # ---- init new tracks from strong leftover detections ----
+        weak = [detections_low[i] for i in u_low]
         for idet in u_det:
             det = detections[idet]
             if det.score < self.new_track_thresh:
+                weak.append(det)
                 continue
             det.activate(self.frame_id)
             activated.append(det)
+        now = time.monotonic()
+        activated.extend(self._persistent(
+            weak, [t for t in strack_pool + activated if t.state != TrackState.REMOVED],
+            now))
 
         # ---- expire lost tracks past their time ----
-        now = time.monotonic()
         for track in self.lost_stracks:
             if now - track.last_seen > self.lost_secs:
                 track.mark_removed()
@@ -284,3 +325,46 @@ class BoTSORT:
             self.removed_stracks = self.removed_stracks[-1000:]
 
         return [t for t in self.tracked_stracks if t.is_activated]
+
+    _INSIDE = 0.5        # share of a weak box inside a tracked person's box
+
+    def _persistent(self, weak: list[STrack], people: list[STrack],
+                    now: float) -> list[STrack]:
+        """Weak boxes no track took, followed frame to frame by overlap (IoU >=
+        0.5). One seen persist_frames times over at least lost_secs starts a
+        track at once, marked weak_born (see Track.weak_born).
+
+        lost_secs because that is how long a LOST track waits to be re-found: a
+        person missed for a moment whose next boxes are weak is re-found by their
+        OWN track when a strong box returns, never replaced by a new one (at 5
+        frames, replay showed six seated people split across 20 track ids). A
+        candidate survives a gap of up to lost_secs, so a box flickering about
+        the threshold still counts; one that moves (no overlap) starts again.
+
+        A box mostly inside a person already tracked or lost (`people`) is part
+        of that person — the upper body of someone seated behind a desk — and
+        never counts: as a second track it took that person's skeleton."""
+        weak = [w for w in weak if _inside(w, people) < self._INSIDE]
+        cands = [c for c in self._weak if now - c.seen <= self.lost_secs
+                 and _inside(c.box, people) < self._INSIDE]
+        pairs = []
+        if cands and weak:
+            cost = matching.iou_distance([c.box for c in cands], weak)
+            pairs, _, _ = matching.linear_assignment(cost, 0.5)
+        cand_of = {j: i for i, j in pairs}
+        kept: list[_Candidate] = []
+        born: list[STrack] = []
+        for j, det in enumerate(weak):
+            i = cand_of.get(j)
+            c = _Candidate(det, now) if i is None else cands[i].saw(det, now)
+            if c.hits >= self.persist_frames and now - c.first >= self.lost_secs:
+                det.activate(self.frame_id)
+                det.is_activated = True      # it has already held its place
+                det.weak_born = True
+                born.append(det)
+            else:
+                kept.append(c)
+        taken = {i for i, _ in pairs}
+        kept += [c for i, c in enumerate(cands) if i not in taken]   # missed now
+        self._weak = kept
+        return born

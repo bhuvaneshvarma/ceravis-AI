@@ -799,6 +799,10 @@ class PostureTracker:
             self._state.pop(key, None)
             self._last_fall.pop(key, None)
 
+    def seen(self, camera_id: str, track_id: int) -> bool:
+        """A skeleton has been filed under this track (in the last STALE_SECS)."""
+        return (camera_id, track_id) in self._state
+
     # Helpers for FallRule
     def fall_drop(self, camera_id: str, track_id: int) -> float | None:
         """How far below their standing hip height this person's hips were when

@@ -36,8 +36,9 @@ numbers night values are chosen from: every person box's detector confidence
 and every skeleton's torso keypoint confidence (shoulders + hips — what the
 fall test reads), as percentiles.
 
-Prints one line per second of video (people seen, their postures) and every
-event as it fires; writes report.json (timeline, events, pipeline speed) and
+Prints one line per second of video (people seen, their postures; "#7?" is a
+track born from a weak box that the rules do not count until a skeleton is
+found in it) and every event as it fires; writes report.json (timeline, events, pipeline speed) and
 keeps each event's snapshot in --out.
 """
 from __future__ import annotations
@@ -292,13 +293,15 @@ def main() -> int:
                 per = postures.get_all().get(cam, {})
                 seen[cam] = [{"track": t.track_id,
                               "posture": (per.get(t.track_id).posture.value
-                                          if per.get(t.track_id) else "—")}
+                                          if per.get(t.track_id) else "—"),
+                              # a weak-born track the rules do not count yet
+                              "person": ctx.is_person(cam, t)}
                              for t in res.tracks]
             ir = sorted(c.camera_id for c in cams if illumination.is_ir(c.camera_id))
             timeline.append({"video_s": second, "people": seen, "infrared": ir})
             summary = "  ".join(f"{cam}{' IR' if cam in ir else ''}: "
-                                + (", ".join(f"#{p['track']} {p['posture']}"
-                                             for p in ppl) or "nobody")
+                                + (", ".join(f"#{p['track']}{'' if p['person'] else '?'} "
+                                             f"{p['posture']}" for p in ppl) or "nobody")
                                 for cam, ppl in sorted(seen.items())) or "nobody"
             print(f"{second:5d}s  {summary}")
         if all(c.done.is_set() for c in cams):

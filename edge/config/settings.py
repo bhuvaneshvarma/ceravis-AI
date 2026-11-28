@@ -377,6 +377,15 @@ class Settings(BaseSettings):
     tracker_high_thresh: float = 0.5
     tracker_low_thresh: float = 0.1
     tracker_new_track_thresh: float = 0.6
+    # A box below tracker_new_track_thresh starts a track when it holds its
+    # place: seen this many frames, over at least tracker_lost_secs (longer
+    # than a lost track waits to be re-found, so a person missed for a moment
+    # keeps their own track). A person first seen ALREADY lying (fell out of
+    # view, the camera came back, the service restarted) scores 0.45-0.6 and
+    # could otherwise never get a track — no pose, no FALLEN, no no-motion.
+    # The rules count such a track as a person only once a skeleton is found
+    # in it, so a chair or a coat that scores the same never is.
+    tracker_persist_frames: int = 5
     # How long a LOST track (the person missed by the detector: turned, hidden
     # behind furniture or another person) survives to be re-found with its own
     # id. Seconds of wall time, not tracker updates: it was 10 updates, i.e. 1 s

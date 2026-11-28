@@ -63,6 +63,8 @@ class PersonMotionRule:
             for track in result.tracks:
                 key = (camera_id, track.track_id)
                 seen.add(key)
+                if not ctx.is_person(camera_id, track):
+                    continue
                 if not self._moving(key, track.bbox):
                     continue
                 if not self._big_enough(track.bbox, frame_area):

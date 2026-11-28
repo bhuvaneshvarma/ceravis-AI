@@ -109,7 +109,8 @@ class EventEnricher:
         result = fresh.get(event.camera_id)
         if result is None:
             return None
-        others = sum(1 for t in result.tracks if t.track_id != event.track_id)
+        others = sum(1 for t in result.tracks if t.track_id != event.track_id
+                     and ctx.is_person(event.camera_id, t))
         if others == 0:
             return None
         return f"{others} other {'person' if others == 1 else 'people'} in view"

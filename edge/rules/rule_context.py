@@ -42,12 +42,20 @@ class RuleContext:
         return {cam: res for cam, res in self.tracks.get_all().items()
                 if is_fresh(res.timestamp, now, max_age_secs)}
 
+    def is_person(self, camera_id: str, track: Track) -> bool:
+        """A track is a person — except one born from a weak box (a person
+        first seen lying, see Track.weak_born) in which no skeleton has been
+        found yet: until then it may be a chair or a coat."""
+        return not track.weak_born or self.posture_tracker.seen(camera_id, track.track_id)
+
     def people(self, now: datetime,
                max_age_secs: float = TRACK_FRESH_SECS) -> list[PersonSighting]:
         """Everyone seen right now, on every camera with a fresh track set."""
         out: list[PersonSighting] = []
         for camera_id, result in self.fresh_tracks(now, max_age_secs).items():
             for t in result.tracks:
+                if not self.is_person(camera_id, t):
+                    continue
                 rec = self.postures.get(camera_id, t.track_id)
                 out.append(PersonSighting(
                     camera_id=camera_id, track=t,

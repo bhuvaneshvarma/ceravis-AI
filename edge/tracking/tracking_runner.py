@@ -73,6 +73,7 @@ class TrackingRunner:
                 new_track_thresh=settings.tracker_new_track_thresh,
                 match_thresh=settings.tracker_match_thresh,
                 lost_secs=settings.tracker_lost_secs,
+                persist_frames=settings.tracker_persist_frames,
             )
         return self._trackers[camera_id]
 
@@ -122,7 +123,7 @@ class TrackingRunner:
                     frame_id=det_result.frame_id, timestamp=det_result.timestamp,
                     bbox=BoundingBox(x1=float(x1), y1=float(y1),
                                      x2=float(x2), y2=float(y2)),
-                    confidence=float(st.score)))
+                    confidence=float(st.score), weak_born=st.weak_born))
             self._tracks.update(TrackResult(
                 camera_id=camera_id, frame_id=det_result.frame_id,
                 timestamp=det_result.timestamp, tracks=out))
