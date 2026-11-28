@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
+from common import zone_roles
 from config.zone_config import ZoneConfig
 from schemas.zone import Zone
 
@@ -19,6 +20,16 @@ def list_zones(camera_id: str | None = None):
     if camera_id:
         return zone_config.get_for_camera(camera_id)
     return zone_config.get_all()
+
+
+@router.get("/roles")
+def zone_name_roles(name: list[str] = Query(default=[])):
+    """What each zone NAME means to the analytics (common/zone_roles.py):
+    ignored, floor, rest place or area, whether it is named in alert texts and
+    whether it is a height reference — plus every role with the words that give
+    it. The zones page shows it beside each zone and as a name is typed."""
+    return {"zones": [zone_roles.describe(n) for n in name[:64]],
+            "roles": zone_roles.legend(), "height_words": zone_roles.height_words()}
 
 
 @router.post("")

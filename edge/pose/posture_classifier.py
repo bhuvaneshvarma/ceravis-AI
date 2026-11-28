@@ -335,6 +335,9 @@ class _TrackState:
     fall_confirmed_pending: bool = False # a fall to emit (drained by confirm_fall)
     fall_last: datetime | None = None    # the streak's last horizontal frame
     fall_peak: tuple | None = None       # (highest hip y, torso px) frozen at the streak's start
+    fall_drop: float | None = None       # at the alert: hips below the standing height (torso lengths)
+    fall_deeper: bool = False            # this alert: from furniture height down to the floor
+    stand_hip: tuple | None = None       # (hip x, hip y, torso px) the last time seen standing
     born: datetime | None = None         # first pose seen for this track
 
 
@@ -495,6 +498,14 @@ class PostureTracker:
         # A horizontal frame the fall machine did not confirm is not FALLEN.
         stable = (st.stable if st.stable != Posture.UNKNOWN
                   else Posture.UNKNOWN if raw.posture == Posture.FALLEN else raw.posture)
+
+        # The person's own standing height, for telling a fall onto the floor
+        # from lying down on a bed or a sofa (fall_drop) — from frames that are
+        # upright themselves, never the first frames of a fall still labelled
+        # standing.
+        if (stable == Posture.STANDING and raw.posture == Posture.STANDING
+                and raw.hip_y > 0.0):
+            st.stand_hip = (raw.hip_x, raw.hip_y, raw.body_ref_px)
 
         # ---- walking: confirmed standing + sustained, scale-normalized motion
         if stable == Posture.STANDING:
@@ -715,9 +726,18 @@ class PostureTracker:
         near_ok = (near is True) or (near is None and not settings.fall_require_near_floor)
 
         # ---- immediate, prioritised trigger -------------------------
+        # fall_drop: how low the body lies, for telling the floor from a bed or
+        # a sofa (the enricher's rest-zone decision). A DOWN that was alerted at
+        # furniture height (lying ON the bed) and now lies at floor height is a
+        # new fall — rolled out of bed — and alerts again, once.
         if st.fall_down and near_ok:
-            if not st.fall_alerted:            # rising edge of a fall episode…
+            below = self._below_standing(st, raw)
+            deeper = (st.fall_alerted and st.fall_drop is not None and below is not None
+                      and st.fall_drop < settings.rest_lying_max_drop <= below)
+            if not st.fall_alerted or deeper:  # rising edge of a fall episode…
                 st.fall_alerted = True
+                st.fall_drop = below
+                st.fall_deeper = deeper
                 st.fall_confirmed_pending = True   # …alert NOW
         else:
             st.fall_alerted = False            # got up / only bending -> re-arm
@@ -730,6 +750,21 @@ class PostureTracker:
         slumping onto a desk pivots about hips that stay put."""
         top, ref = st.fall_peak or self._hip_peak(camera_id, track_id, st, raw, ts)
         return (raw.hip_y - top) / max(ref, raw.body_ref_px, 1.0)
+
+    @staticmethod
+    def _below_standing(st: _TrackState, raw: PostureResult) -> float | None:
+        """How far the hips now sit below where they were the last time this
+        person stood, in torso lengths — or None when that reference cannot be
+        trusted: never seen standing, or standing somewhere else in the room
+        (more than two torso lengths away sideways, where perspective alone
+        shifts the height). About 1.5 is the floor, under 1 a bed or a seat."""
+        if st.stand_hip is None:
+            return None
+        x, y, ref = st.stand_hip
+        ref = max(ref, 1.0)
+        if abs(raw.hip_x - x) > 2.0 * ref:
+            return None
+        return (raw.hip_y - y) / ref
 
     def _hip_peak(self, camera_id: str, track_id: int, st: _TrackState,
                   raw: PostureResult, ts: datetime) -> tuple[float, float]:
@@ -765,6 +800,13 @@ class PostureTracker:
             self._last_fall.pop(key, None)
 
     # Helpers for FallRule
+    def fall_drop(self, camera_id: str, track_id: int) -> float | None:
+        """How far below their standing hip height this person's hips were when
+        their fall alerted (torso lengths): about 1.5 on the floor, under 1 on a
+        bed or a sofa seat; None when that cannot be told."""
+        st = self._state.get((camera_id, track_id))
+        return st.fall_drop if st is not None else None
+
     def confirm_fall(self, camera_id: str, track_id: int) -> bool:
         """True once when the FSM confirms a fall and we're past cooldown."""
         key = (camera_id, track_id)
@@ -774,7 +816,10 @@ class PostureTracker:
         st.fall_confirmed_pending = False        # consume the one-shot
         now = clock.now()
         last = self._last_fall.get(key)
-        if last is not None and (now - last).total_seconds() < settings.fall_cooldown_secs:
+        # A fall from the bed to the floor is never held back by the cooldown
+        # the lying-down before it started.
+        if (last is not None and not st.fall_deeper
+                and (now - last).total_seconds() < settings.fall_cooldown_secs):
             return False
         self._last_fall[key] = now
         return True

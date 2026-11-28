@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 
 import cv2
@@ -20,7 +19,7 @@ logger = logging.getLogger("rules")
 # event_type -> (severity, human title)
 _ALERT_MAP: dict[str, tuple[str, str]] = {
     "fall": ("critical", "Fall detected"),
-    "lying_down": ("info", "Lying down"),
+    "lying_down": ("warning", "Lying down"),
     "standing_up": ("info", "Stood up"),
     "sitting_down": ("info", "Sat down"),
     "walking_started": ("info", "Started walking"),
@@ -39,9 +38,11 @@ class EventEnricher:
     Fills room/area, an annotated snapshot, and operator-facing alert fields
     (severity/title/message) on each event before it is published/stored.
 
-    Zone-aware fall: a 'fall' whose foot point lands in a rest zone (bed/couch/…)
-    is re-labelled 'lying_down' (info) instead of a critical fall — so resting
-    on the bed never raises an alarm, but lying on the floor does.
+    Zone-aware fall: a 'fall' whose foot point lands in a rest zone (bed, couch,
+    sofa, recliner) is 'lying_down' (a warning, sent as a snapshot) ONLY when the
+    body lies at furniture height — hips less than rest_lying_max_drop torso
+    lengths below the person's own standing height. On the floor, or when that
+    height is not known, it stays a critical fall: a fall out of bed alerts.
     """
 
     def __init__(
@@ -52,8 +53,6 @@ class EventEnricher:
         self._cams = camera_config or CameraConfig()
         self._zones = zone_resolver or ZoneResolver()
         self._events_root = event_snapshots.events_root()
-        self._rest_kw = [k.strip().lower()
-                         for k in settings.rest_zone_keywords.split(",") if k.strip()]
 
     # ---- public ------------------------------------------------------
     def enrich(self, event: Event, ctx: RuleContext) -> Event:
@@ -62,15 +61,18 @@ class EventEnricher:
             event.room_name = cam.room_name
 
         bbox = self._track_bbox(event, ctx)
-        area = None
+        area, rest = None, False
         if bbox is not None:
             foot_x = (bbox[0] + bbox[2]) / 2.0
             foot_y = bbox[3]
             area = self._zones.area_for(event.camera_id, foot_x, foot_y)
+            rest = self._zones.is_rest(event.camera_id, foot_x, foot_y)
             event.zone_name = area
 
-        # Zone-aware fall: resting in a bed/couch zone is not a fall.
-        if event.event_type == "fall" and self._is_rest_zone(area):
+        # Zone-aware fall: lying ON a bed / sofa is not a fall; the floor is.
+        if (event.event_type == "fall" and rest
+                and event.below_standing is not None
+                and event.below_standing < settings.rest_lying_max_drop):
             event.event_type = "lying_down"
 
         severity, title = _ALERT_MAP.get(
@@ -124,14 +126,6 @@ class EventEnricher:
             if t.track_id == event.track_id:
                 return (t.bbox.x1, t.bbox.y1, t.bbox.x2, t.bbox.y2)
         return None
-
-    def _is_rest_zone(self, area: str | None) -> bool:
-        # Whole-word match so "bedside floor" / "bedroom floor" (a fall spot) is
-        # NOT mistaken for a "bed" rest zone — only an actual bed/couch area is.
-        if not area:
-            return False
-        words = set(re.findall(r"[a-z]+", area.lower()))
-        return any(kw in words for kw in self._rest_kw)
 
     def _write_snapshot(self, event: Event, ctx: RuleContext, bbox, area) -> None:
         # Save a CLEAN frame (no overlay) — the alert message carries what,

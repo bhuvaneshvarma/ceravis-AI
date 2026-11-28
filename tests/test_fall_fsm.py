@@ -321,6 +321,106 @@ def test_torso_angle():
     print("[angle] PASS")
 
 
+# ---- how low the body lies: the floor, a bed, a roll out of bed -------------
+# Hips 1.27 torso lengths below standing (on the floor) / 0.61 (on a bed).
+FLOOR = {k: (x, y + 40) for k, (x, y) in FALLEN.items()}
+ON_BED = {k: (x, y - 60) for k, (x, y) in FALLEN.items()}
+no_zone = lambda x, y: None
+
+
+def _fall_drops(tr, cam, tid, coords, t, n):
+    drops = []
+    for _ in range(n):
+        f, t = _feed(tr, cam, tid, coords, t, 1, fq=no_zone)
+        if f:
+            drops.append(tr.fall_drop(cam, tid))
+    return drops, t
+
+
+def test_height_a_body_lies_at():
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 30, STANDING, clock.now(), 10, fq=no_zone)
+    floor, _ = _fall_drops(tr, "c", 30, FLOOR, t, 10)
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 31, STANDING, clock.now(), 10, fq=no_zone)
+    bed, _ = _fall_drops(tr, "c", 31, ON_BED, t, 10)
+    print(f"[height] floor={floor} bed={bed}")
+    assert len(floor) == 1 and floor[0] >= 1.0, "on the floor: >= 1 torso below standing"
+    assert len(bed) == 1 and bed[0] < 1.0, "on a bed: under 1 torso below standing"
+    print("[height] PASS")
+
+
+def test_rolling_out_of_bed_alerts_again():
+    # Lay down on the bed (alerted at furniture height), then rolled out onto
+    # the floor without ever sitting up: a fall, even inside the cooldown.
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 32, STANDING, clock.now(), 10, fq=no_zone)
+    bed, t = _fall_drops(tr, "c", 32, ON_BED, t, 10)
+    out, t = _fall_drops(tr, "c", 32, FLOOR, t, 30)
+    print(f"[out-of-bed] on the bed={bed} rolled out={out}")
+    assert len(bed) == 1 and bed[0] < 1.0
+    assert len(out) == 1 and out[0] >= 1.0, "a roll from the bed to the floor alerts once"
+    print("[out-of-bed] PASS")
+
+
+def test_standing_elsewhere_is_no_reference():
+    # Last seen standing far across the room: perspective alone shifts the
+    # height, so the reference is not used (the enricher then keeps a fall).
+    far = {k: (x + 400, y) for k, (x, y) in ON_BED.items()}
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 33, STANDING, clock.now(), 10, fq=no_zone)
+    drops, _ = _fall_drops(tr, "c", 33, far, t, 10)
+    print(f"[far-reference] drops={drops}")
+    assert drops == [None], "a standing height from elsewhere must not be trusted"
+    print("[far-reference] PASS")
+
+
+# ---- the rest-zone decision (events/event_enricher.py) ---------------------
+def test_rest_zone_decision():
+    from types import SimpleNamespace
+    from common.zone_resolver import ZoneResolver
+    from config.settings import settings
+    from events.event_enricher import EventEnricher
+    from schemas.event import Event
+
+    track = SimpleNamespace(track_id=7, bbox=SimpleNamespace(x1=0, y1=0, x2=10, y2=10))
+    ctx = SimpleNamespace(
+        tracks=SimpleNamespace(get=lambda cam: SimpleNamespace(tracks=[track])),
+        frames=SimpleNamespace(get=lambda cam: None),
+        fresh_tracks=lambda now: {}, is_person=lambda cam, t: True)
+    cams = SimpleNamespace(get_by_id=lambda cam: None)
+
+    def decide(zone, below):
+        drawn = [] if zone is None else [{"camera_id": "c", "zone_name": zone,
+                                          "polygon": [[0, 0], [99, 0], [99, 99], [0, 99]]}]
+        zones = SimpleNamespace(get_for_camera=lambda cam: drawn)
+        enricher = EventEnricher(camera_config=cams, zone_resolver=ZoneResolver(zones))
+        ev = Event(event_id="e", event_type="fall", camera_id="c", room_name="Bedroom",
+                   timestamp=clock.now().isoformat(), track_id=7, below_standing=below)
+        ev = enricher.enrich(ev, ctx)
+        return ev.event_type, ev.severity
+
+    cases = [
+        ("Bed", 0.6, ("lying_down", "warning")),     # lying ON the bed
+        ("Sofa", 0.8, ("lying_down", "warning")),
+        ("Bed", 1.4, ("fall", "critical")),          # out of bed, on the floor
+        ("Bed", None, ("fall", "critical")),         # height unknown: a fall
+        ("Bedroom floor", 0.6, ("fall", "critical")),  # not a rest place
+        ("Sofa floor", 0.6, ("fall", "critical")),   # named as a floor
+        ("Chair", 0.6, ("fall", "critical")),        # chair: no longer a rest place
+        ("Lounge", 0.6, ("fall", "critical")),       # a room name, not furniture
+        ("Bench", 0.6, ("fall", "critical")),
+        (None, 0.6, ("fall", "critical")),           # no zone
+    ]
+    for zone, below, want in cases:
+        got = decide(zone, below)
+        print(f"[rest-zone] {zone!r:16} below={below}: {got}")
+        assert got == want, f"{zone!r} at {below}: {got} != {want}"
+    snaps = {s.strip() for s in settings.cloud_snapshot_event_types.split(",")}
+    assert "lying_down" in snaps, "lying down is sent as a snapshot"
+    print("[rest-zone] PASS")
+
+
 if __name__ == "__main__":
     test_fall_fires_immediately()
     test_recovered_fall_still_fires()
@@ -339,4 +439,8 @@ if __name__ == "__main__":
     test_upright_frame_still_ends_the_streak()
     test_a_hold_expires()
     test_torso_angle()
+    test_height_a_body_lies_at()
+    test_rolling_out_of_bed_alerts_again()
+    test_standing_elsewhere_is_no_reference()
+    test_rest_zone_decision()
     print("ALL FALL-FSM TESTS PASSED")

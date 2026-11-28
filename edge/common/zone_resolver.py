@@ -6,7 +6,7 @@ import time
 import cv2
 import numpy as np
 
-from config.settings import settings
+from common import zone_roles
 from config.zone_config import ZoneConfig
 
 
@@ -56,24 +56,30 @@ class ZoneResolver:
         return cv2.pointPolygonTest(contour, (float(x), float(y)), False) >= 0
 
     def area_for(self, camera_id: str, x: float, y: float) -> str | None:
-        """Name of the first zone containing (x, y) on this camera, else None."""
+        """The place to name for a person whose feet are at (x, y): the first
+        zone containing it, in drawing order — a named area or a rest place
+        before a floor, which usually spans the room around them (on the bed
+        drawn over the bedroom floor is "Bed"). An ignored zone names nothing."""
+        floor = None
         for z in self._zones_for(camera_id):
-            if self._contains(z, x, y):
+            role = zone_roles.role(z.get("zone_name"))
+            if role == zone_roles.IGNORED or not self._contains(z, x, y):
+                continue
+            if role != zone_roles.FLOOR:
                 return z.get("zone_name")
-        return None
+            floor = floor or z.get("zone_name")
+        return floor
+
+    def is_rest(self, camera_id: str, x: float, y: float) -> bool:
+        """(x, y) is inside a rest place (a bed, a sofa — zone_roles.REST),
+        whatever other zone it is also in."""
+        return any(zone_roles.role(z.get("zone_name")) == zone_roles.REST
+                   and self._contains(z, x, y) for z in self._zones_for(camera_id))
 
     def is_excluded(self, camera_id: str, x: float, y: float) -> bool:
-        """True if (x, y) falls in an IGNORE zone — a drawn region the analytics
+        """True if (x, y) falls in an IGNORED zone — a drawn region the analytics
         must never treat as a person (a TV, a monitor wall, a framed photo, a
-        mirror, a chair that will not stop false-firing). Matched by keyword in
-        the zone's name (settings.ignore_zone_keywords), reusing the ordinary
-        zone-drawing UI with no new schema."""
-        kws = [k.strip().lower() for k in settings.ignore_zone_keywords.split(",")
-               if k.strip()]
-        if not kws:
-            return False
-        for z in self._zones_for(camera_id):
-            name = (z.get("zone_name") or "").lower()
-            if any(k in name for k in kws) and self._contains(z, x, y):
-                return True
-        return False
+        mirror). Read from the zone's name, as whole words (zone_roles): "TV
+        wall" is ignored, "Monitoring desk" is not."""
+        return any(zone_roles.role(z.get("zone_name")) == zone_roles.IGNORED
+                   and self._contains(z, x, y) for z in self._zones_for(camera_id))

@@ -27,7 +27,7 @@ import time
 import cv2
 import numpy as np
 
-from config.settings import settings
+from common import zone_roles
 from config.zone_config import ZoneConfig
 
 
@@ -39,9 +39,6 @@ _CACHE_TTL_SECS = 5.0       # floor polygons rarely change; re-read at most this
 class FloorReference:
     def __init__(self, zone_config: ZoneConfig | None = None) -> None:
         self._zones = zone_config or ZoneConfig()
-        self._kw = settings.floor_zone_keyword.strip().lower()
-        self._furn_kw = [k.strip().lower()
-                         for k in settings.furniture_zone_keywords.split(",") if k.strip()]
         # one small TTL cache of (floor_polys, furniture_polys) per camera
         self._cache: dict[str, tuple[list, list]] = {}
         self._cache_at: dict[str, float] = {}
@@ -59,14 +56,14 @@ class FloorReference:
             logger.exception("zone lookup failed camera=%s", camera_id)
             return self._cache.get(camera_id, ([], []))
         for z in zones:
-            name = str(z.get("zone_name", "")).lower()
+            name = str(z.get("zone_name", ""))
             poly = z.get("polygon") or []
             if len(poly) < 3:
                 continue
             arr = np.asarray(poly, dtype=np.int32).reshape(-1, 1, 2)
-            if self._kw in name:
+            if zone_roles.role(name) == zone_roles.FLOOR:     # whole words
                 floor.append(arr)
-            if any(k in name for k in self._furn_kw):
+            if zone_roles.is_furniture(name):
                 furn.append(arr)
         self._cache[camera_id] = (floor, furn)
         self._cache_at[camera_id] = now

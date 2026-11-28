@@ -212,11 +212,12 @@ class Settings(BaseSettings):
     # green box on a white chair says "false positive" instantly). Self-expires
     # on the recording retention window. Off = no proof stills are written.
     record_proof_frames: bool = True
-    # A recording is refused when the person's FOOT point falls inside a zone
-    # whose name contains one of these words — the drawn "ignore" regions for a
-    # TV, a monitor wall, a framed photo, a mirror, or a specific chair that will
-    # not stop firing. Foot-point, so a real person standing IN FRONT of a
-    # wall-mounted screen (feet on the floor, below it) is still recorded.
+    # A person box is dropped (no tracking, falls, no-motion or recording)
+    # when its FOOT point falls inside a zone named with one of these words —
+    # whole words (common/zone_roles.py): the drawn "ignore" regions for a TV,
+    # a monitor wall, a framed photo, a mirror. Foot-point, so a real person
+    # standing IN FRONT of a wall-mounted screen (feet on the floor, below it)
+    # is still seen. The zones page marks every such zone "Ignored".
     ignore_zone_keywords: str = "ignore,exclude,tv,television,screen,monitor,photo,poster,mirror"
     # Recordings carry AAC AUDIO (video + AAC = the one MP4 combo every player
     # and browser accepts). The cameras speak G.711/PCM, which MP4 can only
@@ -516,7 +517,7 @@ class Settings(BaseSettings):
     # to report whether or not they then lie still. The near-floor test is the
     # one discriminator that separates a fall (head drops to the floor) from
     # bending over (torso horizontal, head still high).
-    # Floor reference: a zone whose name contains this keyword marks the ground
+    # Floor reference: a zone named with this word (whole word) marks the ground
     # plane. A standing/bending person's head sits ABOVE (outside) it; a fallen
     # person's head drops INTO it — view-tolerant, no calibration.
     floor_zone_keyword: str = "floor"
@@ -537,7 +538,8 @@ class Settings(BaseSettings):
     fall_descent_window_secs: float = 4.0
     # Furniture zones give a height reference: a fall also counts when the body
     # drops BELOW the height of nearby furniture (table/chair/bed/counter) — the
-    # "whole body lower than a table/chair/bed" rule. Draw these as named zones.
+    # "whole body lower than a table/chair/bed" rule. Draw these as named zones
+    # (whole words, common/zone_roles.py).
     furniture_zone_keywords: str = ("bed,couch,sofa,recliner,chair,bench,lounge,"
                                     "table,counter,desk,dresser,stove")
 
@@ -550,8 +552,7 @@ class Settings(BaseSettings):
     # ---- Events / alerts -------------------------------------------
     # Event snapshots are saved S3-mirrored: <events_dir>/<device_id>/<date>/
     # <event_id>.jpg, so the cutover to the CERAVIS Health S3 bucket is a path
-    # swap. rest_zone_keywords: a fall whose foot point is inside a zone whose
-    # name contains one of these is treated as intentional lying (not an alarm).
+    # swap.
     events_dir: str = "data/events"
     event_snapshot_quality: int = 80
     # Longest side of an event snapshot, in pixels. These stills go to the cloud
@@ -577,7 +578,16 @@ class Settings(BaseSettings):
     # one a queued upload is still waiting on — and could not be anyway: the
     # outbox spools its own copy of the bytes. See EventStore.sweep_retention.
     event_retention_days: int = 14
-    rest_zone_keywords: str = "bed,couch,sofa,recliner,chair,bench,lounge"
+    # A fall whose foot point is in a zone named with one of these words (whole
+    # word; a zone also named with floor_zone_keyword never counts) is "lying
+    # down" instead of a fall ONLY when the hips lie less than
+    # rest_lying_max_drop torso lengths below the person's OWN standing hip
+    # height — lying ON the bed or the sofa. Lower, or when that height is not
+    # known, it is a fall: a fall out of bed onto the floor alerts. "chair",
+    # "bench" and "lounge" are not rest places (a fall from a chair ends on the
+    # floor; "Lounge floor" is a floor). Lying down is sent as a snapshot.
+    rest_zone_keywords: str = "bed,couch,sofa,recliner"
+    rest_lying_max_drop: float = 1.0
     # Room-to-room moves (LocationRule): after a person leaves view, the room
     # they left stays a possible origin for this long — the walk through an
     # uncovered hallway between two cameras. Nobody is recognised, so the move
@@ -639,7 +649,7 @@ class Settings(BaseSettings):
         "standing_up,sitting_down,walking_started,walking_stopped,"
         "no_motion_snapshot,no_transition_snapshot,"
         "area_transition,room_transition,"
-        "person_motion_snapshot")
+        "person_motion_snapshot,lying_down")
 
     # ---- Device status heartbeat (edge -> app server presence) ------
     # A tiny periodic POST telling the app server this device is ALIVE and which

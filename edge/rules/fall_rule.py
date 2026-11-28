@@ -46,6 +46,7 @@ class FallRule:
                         room_name="",   # filled by EventEnricher (camera config)
                         timestamp=now.isoformat(),
                         track_id=track_id,   # lets the enricher resolve area + box
+                        below_standing=ctx.posture_tracker.fall_drop(camera_id, track_id),
                     )
                 )
                 logger.warning(

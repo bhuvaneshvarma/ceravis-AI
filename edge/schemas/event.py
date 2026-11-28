@@ -22,6 +22,12 @@ class Event(BaseModel):
 
     video_path: str | None = None
 
+    # A fall only: how far the hips lay below the person's own standing hip
+    # height when the fall was confirmed, in torso lengths (about 1.5 on the
+    # floor, under 1 on a bed or a seat); None when that is not known. The
+    # enricher reads it to tell a fall from lying down on furniture. Transient.
+    below_standing: float | None = None
+
     # Which tracked person this event is about (lets the enricher draw the
     # right box and resolve the area). Set by the rules.
     track_id: int | None = None
