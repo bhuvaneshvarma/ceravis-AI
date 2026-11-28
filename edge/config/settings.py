@@ -980,6 +980,16 @@ class Settings(BaseSettings):
     # whose signature does not match is always refused. Sign-in calls are
     # always checked.
     ceravis_api_require_signed_replies: bool = False
+    # STOP-GAP (2026-11-28), off by default: the data calls (saveCamera …
+    # saveSnapshot) carry the API key in "X-API-Key", UNSIGNED, as release 1.4.0
+    # did, and need no device key. For a device the app server strands: after a
+    # re-sign-in it refuses the very key it confirmed ("Invalid signature" on
+    # every signed call), while it still takes the API key on data calls. The
+    # sign-in calls (sendOtp, verifyOtp, userDetails, unassignDevice) stay
+    # signed. A data reply cannot be checked then, so it is used only while
+    # ceravis_api_require_signed_replies is off. Turn it off once the app
+    # server keeps a renewed key: every call is signed again.
+    ceravis_api_data_calls_api_key: bool = False
     # READ timeout (connect stays ~3 s, so an unreachable server still fails
     # fast). 20 s, not 8: the app server took 7-8 s to create an alert on
     # 2026-09-23, so an 8 s read abandoned a FALL alert the server was still
