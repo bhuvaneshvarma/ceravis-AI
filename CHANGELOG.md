@@ -25,6 +25,37 @@ phase is listed here by its code as it lands.
   three steps. `/system/health` no longer reports `gallery_size`; setup says
   `assigned` / `not_assigned`.
 
+- **1A — replay test bench.** `edge/tools/replay.py` plays videos — or a
+  camera's recorded segments at their true times, every camera on one clock —
+  through the real pipeline into a throwaway folder; nothing is sent. Left-right
+  mirroring, rooms per camera, infrared clips run the night rule set, and the
+  report measures box and torso-keypoint confidence per camera and light.
+
+- **1B — rest places and zones.** A fall on a bed, couch, sofa or recliner is
+  "lying down" (a warning, sent as a snapshot) only when the body lies at bed
+  height: hips less than one torso length below the person's own standing hip
+  height. On the floor, or when that height is not known, it is a fall alert,
+  and a roll from the bed to the floor alerts again even inside the cooldown.
+  "chair", "bench" and "lounge" are not rest places. Zone names are read as
+  whole words in one place (`common/zone_roles.py`): ignored, floor, rest
+  place or area ("Monitoring desk" no longer hides its people); a text names
+  the zone the person is on before the floor around it. The zones page shows
+  each zone's role, the role of a name as it is typed and a legend, draws
+  ignored zones dashed red and asks before saving one.
+
+- **1C — fall machine.** Hidden hips (a duvet, a bed edge, a carer) and jitter
+  just under the angle threshold hold a fall streak instead of ending it
+  (`fall_hold_secs` 2 s, `fall_angle_hysteresis_deg` 15). The torso angle uses
+  same-side shoulder-hip pairs and its sign: a body lying head toward the
+  camera no longer reads upright. The pre-fall hip height is frozen when the
+  streak begins.
+
+- **1D — a person first seen lying is tracked.** A weak box (0.45–0.6) that
+  holds its place (seen 5 times over at least 2 s, the time a lost track waits
+  to be re-found) starts a track; it counts as a person once a skeleton is
+  found in it, so a chair or a coat never does. A weak box inside someone
+  already tracked (their upper body behind a desk) is that person.
+
 - **3F stop-gap (2026-11-28, temporary):** `CERAVIS_API_DATA_CALLS_API_KEY=true`
   in `jetson.env`. The data calls (saveCamera, saveAlert, saveSnapshot,
   recordings/event …) carry the API key in `X-API-Key`, unsigned, as 1.4.0 did,

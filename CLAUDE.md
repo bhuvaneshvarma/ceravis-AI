@@ -55,6 +55,10 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
 `dev_ceravis1.1`) — and every rule covers everyone it sees:
 
 - falls and no-motion: everyone, each person on their own clock; both alert;
+- a fall in a rest place (bed, couch, sofa, recliner) is "lying down" (a
+  warning snapshot) only at bed height — hips under one torso length below the
+  person's own standing hip height; on the floor or when unknown, a fall alert
+  (owner, 2026-11-29);
 - sit / stand / walk and the no-transition snapshot: only while exactly ONE
   person is seen (with several, whose posture changed cannot be told apart);
 - room / area moves and "person moving" snapshots: everyone, also with several
