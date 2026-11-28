@@ -9,12 +9,12 @@ again or undone.
   descriptions: no `Co-Authored-By:`, no `Claude-Session:`, no "Generated with
   Claude Code", no tool or co-author credit. This overrides any default.
 - **One work branch per change.** Start it from the latest `dev_ceravis2.0`
-  (a fix for a 1.1 device: from `dev1_ceravis1.1`, only when the owner asks).
+  (a fix for a 1.1 device: from `dev_ceravis1.1`, only when the owner asks).
   Merge into that branch (fast-forward) only when it works and the tests pass;
   then delete the work branch. Prefer keeping work branches local: the
   cloud session's git gateway refuses `git push --delete`, so a pushed work
   branch must be deleted by hand in the GitHub UI.
-- **Never change `prod_ceravis1.1`** unless the owner asks for that change.
+- **Never change `prod_ceravis2.0`** unless the owner asks for that change.
 - **Never print a secret value** (CERAVIS API key, enrollment key, device key,
   frp token, master key, passwords), not even in logs or examples.
 - Keep this repository and the FMS repository (`ceravis-FMS`) separate.
@@ -22,31 +22,31 @@ again or undone.
 
 ## Branches (decided 2026-11-28)
 
-Two lines live on GitHub, plus one archive. A work branch stays local and is
-deleted once merged.
+Four branches live on GitHub. A work branch stays local and is deleted once
+merged.
 
 | Branch | Line | Role |
 |---|---|---|
-| `dev_ceravis2.0` | 2.0 | development: every new change is made and tested here first. Everyone is "a person": no ReID, no face recognition, no enrolment |
+| `dev_ceravis2.0` | 2.0 | development: every new change is made and tested here first. Everyone is "a person": no ReID, no face recognition, no enrolment, no fleet agent |
 | `bench_ceravis2.0` | 2.0 | what the bench device runs (`bash setup/dev_update.sh` in `~/ceravis`); fast-forwarded from `dev_ceravis2.0` once a change is tested |
-| `dev1_ceravis1.1` | 1.1 | the 1.1 code WITH ReID + face recognition and all the security work (v1.5.0). Frozen: only an urgent fix for a 1.1 device, when the owner asks |
-| `prod_ceravis1.1` | 1.1 | production: releases are built from it (`make_release.sh --from prod_ceravis1.1`) for `prodtest` and clients; promoted from `dev1_ceravis1.1` (`setup/promote_to_prod.sh`); changed only when the owner asks. GitHub's default branch: the repository is public, so what anyone clones by default is production code |
-| `fleet_agent_ceravis1.1` | archive | our removed fleet agent (enroll + heartbeat, 0.8.1) with its installer, unit, tests and the FMS protocol documents (399ca4d); never merged anywhere |
+| `prod_ceravis2.0` | 2.0 | production: releases are built from it (`make_release.sh --from prod_ceravis2.0`) for `prodtest` and clients; promoted from `dev_ceravis2.0` (`setup/promote_to_prod.sh`) only when the owner asks. GitHub's default branch: the repository is public, so what anyone clones by default is production code. Until the first 2.0 promotion it still holds 1.5.0 (tag `v1.5.0`) |
+| `dev_ceravis1.1` | 1.1 | everything 1.1 had: ReID + face recognition, the fleet agent (off) and all the security work. Frozen: only an urgent fix for a 1.1 device, when the owner asks. A 1.1 package is built straight from it: `make_release.sh --from dev_ceravis1.1` |
 
-Tags: `v1.5.0` on `prod_ceravis1.1` (the last release with ReID + face), the
-older `v1.1`. Retired 2026-11-28 and never re-created: `dev_ceravis1.1`,
-`bench_ceravis1.1`, `security_ceravis1.1` (all contained in `dev1_ceravis1.1`).
+Tags: `v1.5.0` (the last 1.1 release: ReID + face, no fleet agent), the older
+`v1.1`. Retired 2026-11-28 and never re-created: `dev1_ceravis1.1`,
+`prod_ceravis1.1`, `fleet_agent_ceravis1.1`, `bench_ceravis1.1`,
+`security_ceravis1.1` (all contained in `dev_ceravis1.1`).
 
 The flow: work branch → `dev_ceravis2.0` → (tested) → `bench_ceravis2.0` →
-bench device. For 1.1 devices: (owner asks) `dev1_ceravis1.1` →
-`prod_ceravis1.1` → release package → `prodtest` / clients. `prod_ceravis2.0`
-is created at the first 2.0 release, when the owner asks. A small fix for an
-installed client can go out as a patch of a few files (`setup/patch_device.sh`,
-pinned FROM/TO commits) instead of a full release. `CHANGELOG.md` lists what
-each version holds; every 2.0 commit subject starts with its phase code
-(`P0: …`, `1G: …`). On `dev1_ceravis1.1`, `setup/dev_update.sh` and its test
-still name the retired `bench_ceravis1.1`: the bench runs 2.0, so they are not
-used on that line.
+bench device; (owner asks) → `prod_ceravis2.0` → release package →
+`prodtest` / clients. A 1.1 device gets a package built from `dev_ceravis1.1`.
+A small fix for an installed client can go out as a patch of a few files
+(`setup/patch_device.sh`, pinned FROM/TO commits) instead of a full release.
+`CHANGELOG.md` lists what each version holds; every 2.0 commit subject starts
+with its phase code (`P0: …`, `1G: …`). On `dev_ceravis1.1`,
+`setup/dev_update.sh` and its test still name the retired `bench_ceravis1.1`,
+and `setup/promote_to_prod.sh` has no 1.1 production branch to promote to:
+neither is used on that line.
 
 ## Devices
 
@@ -107,8 +107,8 @@ Pages under `edge/static` need no restart at all (served from disk).
   credential, or run `sync_edge_id.sh`).
 - The agent, its installer, unit and tests, and the Java FMS's enroll and
   heartbeat protocols (`docs/fleet-enrollment-api.md`,
-  `docs/fleet-heartbeat-api.md`) are kept on the branch `fleet_agent_ceravis1.1`
-  (399ca4d) only; nothing on the other branches implements them. `GET
+  `docs/fleet-heartbeat-api.md`) are kept on `dev_ceravis1.1` only (switched
+  off there); nothing on the 2.0 branches implements them. `GET
   /api/v1/system/health` (loopback) remains, for a device agent to read.
 - Device logs: `<data>/logs/incoming.jsonl` (one writer, `edge/common/logbook.py`,
   one rotation rule) and the app logs in the data folder; every file and field is

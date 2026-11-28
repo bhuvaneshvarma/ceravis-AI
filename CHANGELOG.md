@@ -6,13 +6,21 @@ branches are explained in `CLAUDE.md` ("Branches").
 ## 2.0.0 — in development (`dev_ceravis2.0`)
 
 Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
-no face recognition and no enrolment (they stay on `dev1_ceravis1.1`). Each
+no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
 phase is listed here by its code as it lands.
 
-## 1.5.0 — 2026-11-28 (`prod_ceravis1.1`, tag `v1.5.0`)
+## 1.5.1 — 2026-11-28 (`dev_ceravis1.1`)
+
+The one 1.1 branch keeps everything 1.1 had: the fleet agent's code, installer,
+unit, tests and FMS protocol documents are back, exactly as on 399ca4d, and
+the agent stays OFF (`FLEET_AGENT_ENABLED=false`): nothing installs or starts
+it. ReID, face recognition and all of 1.5.0 are unchanged. A 1.1 package is
+built from that branch (`make_release.sh --from dev_ceravis1.1`).
+
+## 1.5.0 — 2026-11-28 (tag `v1.5.0`)
 
 The last 1.1 release, and the last one with ReID and face recognition
-(`dev1_ceravis1.1`). Everything since 1.4.0:
+(`dev_ceravis1.1`). Everything since 1.4.0:
 
 - **Every app-server call is signed** (HMAC-SHA256 over a timestamp and the
   payload); no call carries the API key. The key signs only a device's very
@@ -31,8 +39,8 @@ The last 1.1 release, and the last one with ReID and face recognition
 - **Three doors closed**: no edge_id in refusals, RTSP on loopback only, limits
   on sign-in codes.
 - **The fleet agent is removed**; a device that has one loses it at its next
-  install or update, and keeps its edge_id. The agent is archived on
-  `fleet_agent_ceravis1.1`.
+  install or update, and keeps its edge_id. (1.5.1 brings its code
+  back on the 1.1 line, switched off.)
 - Camera reader: a capture is released only by the thread that reads it.
 
 Before installing it on a device: the new API key must be on the device, the

@@ -12,8 +12,9 @@
 # send_to_device.sh, setup/usb/). A path the merge added or changed there is
 # removed too, so nothing dev-only can ride along. Stops on a real conflict.
 #
-# DEV / PROD: dev_ceravis2.0 / prod_ceravis2.0 (override with DEV=… PROD=…);
-# the 1.1 line is promoted with DEV=dev1_ceravis1.1 PROD=prod_ceravis1.1.
+# DEV / PROD: dev_ceravis2.0 / prod_ceravis2.0 (override with DEV=… PROD=…).
+# The 1.1 line has no production branch: a 1.1 package is built straight from
+# dev_ceravis1.1 (make_release.sh --from dev_ceravis1.1).
 # =============================================================
 set -euo pipefail
 
@@ -24,7 +25,6 @@ PUSH=0
 KEEP='^(setup/make_release\.sh|setup/send_to_device\.sh|setup/usb/)'
 
 cd "$REPO"
-git rev-parse -q --verify "$PROD" >/dev/null || git rev-parse -q --verify "origin/$PROD" >/dev/null \n    || { echo "$PROD does not exist yet: it is created at the first 2.0 release, when the owner asks." >&2; exit 1; }
 # A branch checked out in another worktree (another session's) is never moved
 # under it — its files would no longer match its branch. Said plainly.
 BUSY="$(git worktree list --porcelain | awk -v b="branch refs/heads/$PROD" '/^worktree /{w=substr($0, 10)} $0 == b {print w}')"
