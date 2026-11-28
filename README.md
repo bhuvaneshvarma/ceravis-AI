@@ -102,4 +102,5 @@ sudo bash /opt/ceravis/current/setup/update.sh ceravis-edge-<version>.tar.gz
 sudo bash /opt/ceravis/current/setup/update.sh --rollback      # back one version
 ```
 This is the PRODUCTION branch (prod_ceravis1.1). Development, tests, the test
-pages and the cloud-server files live on dev_ceravis1.1.
+pages and the cloud-server files live on dev1_ceravis1.1 (1.1) and
+dev_ceravis2.0 (2.0).
