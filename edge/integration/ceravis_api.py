@@ -253,7 +253,7 @@ def api_key_problem() -> str | None:
         return ("app-server API key is the old revoked one (it was public) — the app "
                 "server refuses this device's sign-in; install the new key: "
                 "setup/install_api_key.sh --replace")
-    if not _edge_key():
+    if not _edge_key() and not settings.ceravis_api_data_calls_api_key:
         from config.account_config import signed_in
         if signed_in():
             return ("this device has no app-server key yet — sign in once with a code; "
@@ -271,7 +271,8 @@ _REVOKED_API_KEYS_SHA256 = frozenset({
 def _headers() -> dict[str, str]:
     # Only the status beat (send_status — another address, off unless
     # STATUS_HEARTBEAT_URL is set) still carries the API key, in "X-API-Key".
-    # Every /v1/ai call is signed instead (see "Signed calls").
+    # Every /v1/ai call is signed instead (see "Signed calls"), except the data
+    # calls while the CERAVIS_API_DATA_CALLS_API_KEY stop-gap is on.
     h = {"Content-Type": "application/json", "Accept": "application/json"}
     key = settings.ceravis_api_key.strip()
     if key:
@@ -311,6 +312,10 @@ def _headers() -> dict[str, str]:
 # clock. A device clock that is off (no NTP yet, a dead clock battery) is
 # measured from every reply's Date header and corrected, and a call refused
 # for it is signed again, once (_learn_clock).
+#
+# The stop-gap (CERAVIS_API_DATA_CALLS_API_KEY, off by default): the data calls
+# carry the API key in "X-API-Key", unsigned, as release 1.4.0 did — for a device
+# whose renewed key the app server does not keep (2026-11-28). Sign-in stays signed.
 # ---------------------------------------------------------------------------
 HDR_TIMESTAMP = "X-Ceravis-Timestamp"
 HDR_SIGNATURE = "X-Ceravis-Signature"
@@ -448,20 +453,24 @@ def _json_bytes(body: dict) -> bytes:
 def _signed_call(method: str, path: str, key: str, *, name: str, body: bytes = b"",
                  payload: bytes | None = None, form: dict | None = None,
                  files: dict | None = None, headers: dict | None = None,
-                 kind: str | None = None, label: str = "", log_request=None):
+                 kind: str | None = None, label: str = "", log_request=None,
+                 api_key: bool = False):
     """Send one signed call to {base}/v1/ai/<path>: `body` as sent (JSON bytes —
     or the multipart `form` and `files`), signed over `payload` (the body itself
     unless given). A call refused because this device's clock is off is signed
     again, once, with the server's time. Returns (reply, latency_ms, trusted) —
     `trusted` = the reply carries the server's signature over its exact bytes.
+    `api_key` (the stop-gap): `key` is the API key, sent in "X-API-Key" with no
+    timestamp and no signature; such a reply is never `trusted`.
     Raises CeravisApiError when the server cannot be reached."""
     url = settings.ceravis_api_base_url.rstrip("/") + "/v1/ai/" + path
     signed = body if payload is None else payload
     send = getattr(_session(), method.lower())
     for attempt in (1, 2):
         timestamp = _timestamp()
-        h = {"Accept": "application/json", **(headers or {}),
-             HDR_TIMESTAMP: timestamp, HDR_SIGNATURE: _signature(key, timestamp, signed)}
+        h = ({"Accept": "application/json", **(headers or {}), "X-API-Key": key} if api_key
+             else {"Accept": "application/json", **(headers or {}), HDR_TIMESTAMP: timestamp,
+                   HDR_SIGNATURE: _signature(key, timestamp, signed)})
         if body:
             h["Content-Type"] = "application/json"
         sent_at, t0 = time.time(), time.perf_counter()
@@ -475,9 +484,11 @@ def _signed_call(method: str, path: str, key: str, *, name: str, body: bytes = b
             _wire(name, method, url, log_request, error=str(exc), latency_ms=lat)
             raise CeravisApiError(f"cannot reach app server: {exc}") from exc
         lat = (time.perf_counter() - t0) * 1000
-        if not (_learn_clock(resp, sent_at) and resp.status_code == 401 and attempt == 1):
+        if not (_learn_clock(resp, sent_at) and resp.status_code == 401 and attempt == 1
+                and not api_key):
             break
-    trusted = _signed_by(key, timestamp, resp.content, resp.headers.get(HDR_SIGNATURE))
+    trusted = not api_key and _signed_by(key, timestamp, resp.content,
+                                         resp.headers.get(HDR_SIGNATURE))
     logger.info("%s <- HTTP %s%s", name, resp.status_code,
                 "" if trusted or resp.status_code >= 300
                 else " — reply not signed" if resp.headers.get(HDR_SIGNATURE) is None
@@ -497,6 +508,19 @@ def _signing_key() -> str:
     if not key:
         raise CeravisApiError("this device has no app-server key yet — sign in once with a code",
                               status=401)
+    return key
+
+
+def _data_api_key() -> str:
+    """The API key the data calls carry while the CERAVIS_API_DATA_CALLS_API_KEY
+    stop-gap is on. Raises when the device has none installed (an upload stays
+    queued)."""
+    if not is_configured():
+        raise CeravisApiError("CERAVIS app server not configured (set CERAVIS_API_BASE_URL)")
+    key = settings.ceravis_api_key.strip()
+    if not key:
+        raise CeravisApiError("this device has no app-server API key installed "
+                              "(setup/install_api_key.sh)", status=401)
     return key
 
 
@@ -538,8 +562,11 @@ def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
     signature over it matches — or, until CERAVIS_API_REQUIRE_SIGNED_REPLIES,
     when it carries no signature at all. Returns the reply's `data` (True when it has
     none), or `absent` for a 404 when given. Raises CeravisApiError on any
-    failure. `logged` / `report(result)` add fields to the call-log line."""
-    key = _signing_key()
+    failure. `logged` / `report(result)` add fields to the call-log line.
+    While the CERAVIS_API_DATA_CALLS_API_KEY stop-gap is on it carries the API
+    key instead, unsigned, and its reply is used as an unsigned one."""
+    by_api_key = settings.ceravis_api_data_calls_api_key
+    key = _data_api_key() if by_api_key else _signing_key()
     kind = kind or name
     device = {"deviceId": identity().name}
     if form is None:
@@ -551,16 +578,22 @@ def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
         log_request = {**form, **{k: f"<{k}: {len(f[1])} bytes>" for k, f in (files or {}).items()}}
     resp, lat, trusted = _signed_call(method, path, key, name=name, body=raw, payload=payload,
                                       form=form, files=files, headers=headers, kind=kind,
-                                      label=label, log_request=log_request)
+                                      label=label, log_request=log_request,
+                                      api_key=by_api_key)
     status = resp.status_code
-    if (not trusted and status < 400 and resp.headers.get(HDR_SIGNATURE) is None
-            and not settings.ceravis_api_require_signed_replies):
+    if (not trusted and status < 400 and not settings.ceravis_api_require_signed_replies
+            and (by_api_key or resp.headers.get(HDR_SIGNATURE) is None)):
         trusted = True                   # the app server does not sign data replies yet
         if kind not in _UNSIGNED_SEEN:
             _UNSIGNED_SEEN.add(kind)
-            logger.warning("%s: the app server's reply is not signed — used (it does not sign "
-                           "data replies yet; CERAVIS_API_REQUIRE_SIGNED_REPLIES=true once it "
-                           "does)", kind)
+            if by_api_key:
+                logger.warning("%s: sent with the API key, unsigned (the "
+                               "CERAVIS_API_DATA_CALLS_API_KEY stop-gap) — its reply is used "
+                               "unchecked", kind)
+            else:
+                logger.warning("%s: the app server's reply is not signed — used (it does not "
+                               "sign data replies yet; CERAVIS_API_REQUIRE_SIGNED_REPLIES=true "
+                               "once it does)", kind)
     if status == 404 and absent is not None:
         call_log.record(kind, True, label=label, status=status, latency_ms=lat, **(logged or {}))
         return absent
