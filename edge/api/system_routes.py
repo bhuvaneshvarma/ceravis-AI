@@ -602,8 +602,9 @@ def system_health(request: Request):
     has (network, hotspot, AI, Wi-Fi signal) add their own.
 
     For a device agent to report (our own fleet agent, which sent it as its
-    heartbeat, was removed 2026-11-23; docs/fleet-heartbeat-api.md has the
-    shape). Loopback read, like /system/status."""
+    heartbeat, was removed 2026-11-23; the branch fleet_agent_ceravis1.1 keeps
+    it and docs/fleet-heartbeat-api.md, which has the shape). Loopback read,
+    like /system/status."""
     g = _gather(request)
     rules = _warnings(g)
 

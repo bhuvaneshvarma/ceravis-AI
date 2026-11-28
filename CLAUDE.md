@@ -92,9 +92,10 @@ Pages under `edge/static` need no restart at all (served from disk).
   URLs and frpc). `--migrate` still carries an old home's app-server edge_id over
   once. The devops agent should deliver a new edge_id the same way (write the
   credential, or run `sync_edge_id.sh`).
-- The Java FMS's enroll and heartbeat protocols stay documented in
-  `docs/fleet-enrollment-api.md` and `docs/fleet-heartbeat-api.md` (a record of
-  the FMS side; nothing on the edge implements them now). `GET
+- The agent, its installer, unit and tests, and the Java FMS's enroll and
+  heartbeat protocols (`docs/fleet-enrollment-api.md`,
+  `docs/fleet-heartbeat-api.md`) are kept on the branch `fleet_agent_ceravis1.1`
+  (399ca4d) only; nothing on the other branches implements them. `GET
   /api/v1/system/health` (loopback) remains, for a device agent to read.
 - Device logs: `<data>/logs/incoming.jsonl` (one writer, `edge/common/logbook.py`,
   one rotation rule) and the app logs in the data folder; every file and field is
@@ -180,7 +181,6 @@ Pages under `edge/static` need no restart at all (served from disk).
 
 ```bash
 python tests/run_all.py          # every test; CI runs the same (Python 3.10)
-python tests/test_fleet_enroll.py
 ```
 
 Known failures not caused by recent work: `test_installer.py` (a test-helper
