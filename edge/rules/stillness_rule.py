@@ -1,22 +1,24 @@
 from __future__ import annotations
 
 """
-Long-dwell welfare checks on the care recipient (CR).
+Long-dwell welfare checks, for EVERY person seen.
 
 Each is a repeating **75-minute slot**: WINDOW minutes quiet, then one snapshot
 per minute for the next COUNT minutes, then the slot resets and repeats.
 
-  • NO MOTION — the CR's **whole skeleton is frozen**: not one pose keypoint has
-    moved for the full window. The serious case (possible collapse /
+  • NO MOTION — a person's **whole body is frozen**: nothing of them has moved
+    for the full window. The serious case (possible collapse /
     unconsciousness): a CRITICAL `no_motion` alert fires at the window mark, then
-    a `no_motion_snapshot` every minute to the end of the slot.
-  • NO TRANSITION — the CR is still moving/active but hasn't changed posture
+    a `no_motion_snapshot` every minute to the end of the slot. Checked for
+    everyone, each person on their own clock.
+  • NO TRANSITION — a person is still moving/active but hasn't changed posture
     (e.g. sitting on the couch knitting for hours) for the window. Snapshot-only
-    `no_transition_snapshot` burst; NO alert. Suppressed while NO MOTION is active,
-    so a frozen person only raises the emergency, not the routine check.
+    `no_transition_snapshot` burst; NO alert. Narrated only while exactly ONE
+    person is seen (like the posture transitions); suppressed while NO MOTION is
+    active, so a frozen person only raises the emergency, not the routine check.
 
 Definitions:
-  - "motion" = the verdict of rules/target_motion.py — a fixed-ROI pixel
+  - "motion" = the verdict of rules/person_motion.py — a fixed-ROI pixel
     signature (primary, sensitive) fused with a conservative pose-keypoint
     channel, behind M-of-N hysteresis. That module owns the whole signal and
     documents why the previous max-over-keypoints statistic made no_motion
@@ -27,6 +29,9 @@ Definitions:
     of it: a person knitting keeps resetting the clock with their hands, which
     the pixel channel sees at a 2.3x margin over sensor noise.
   - "transition" = the posture LABEL (sitting/standing/walking) changing.
+
+A person is followed by their track on one camera; a person no longer seen is
+forgotten, so their clocks start again when they are seen next.
 """
 
 import uuid
@@ -36,14 +41,13 @@ from common import clock
 from config.settings import settings
 from ingestion import illumination
 from pose.posture_classifier import Posture
-from rules.target_motion import TargetMotionDetector
+from rules.person_motion import PersonMotionDetector
 from schemas.event import Event
 from rules.rule_context import RuleContext
 
 
 # postures that count as a "held" state for the no-transition check
 _HELD = (Posture.SITTING, Posture.STANDING)
-
 
 
 class _Burst:
@@ -71,61 +75,99 @@ class _Burst:
         return True
 
 
+class _Person:
+    """One person's two clocks and the motion detector that runs one of them."""
+
+    def __init__(self) -> None:
+        self.motion = PersonMotionDetector()
+        self.still: float = 0.0                       # secs frozen, from the detector
+        self.posture: Posture | None = None
+        self.posture_since: datetime | None = None    # held since
+        self.nm = _Burst()                            # no-motion burst
+        self.nt = _Burst()                            # no-transition burst
+        self.verdict = None                           # observability (/ai/stillness)
+
+    def track_posture(self, posture: Posture, now: datetime) -> None:
+        if posture != self.posture:
+            self.posture = posture
+            self.posture_since = now
+            self.nt.reset()
+
+    def posture_held(self, now: datetime) -> float:
+        return (now - self.posture_since).total_seconds() if self.posture_since else 0.0
+
+    def restart_motion_and_posture(self, now: datetime) -> None:
+        self.motion.reset()           # restart the frozen clock at zero
+        self.still = 0.0
+        self.posture_since = now
+
+    def restart_posture(self, now: datetime) -> None:
+        self.posture_since = now
+
+
 class StillnessRule:
     FRESH_SECS = 5.0     # ignore stale per-camera track results (idle cameras)
 
     def __init__(self) -> None:
-        # ONE owner of "is the recipient moving" — pixels + pose, fused.
-        # See rules/target_motion.py for why the old max-over-keypoints
-        # statistic made no_motion unreachable.
-        self._motion = TargetMotionDetector()
-        self._motion_still: float = 0.0              # secs frozen, from the detector
-        self._posture: Posture | None = None
-        self._posture_since: datetime | None = None              # held since
-        self._nm = _Burst()                                      # no-motion burst
-        self._nt = _Burst()                                      # no-transition burst
-        self.last_verdict = None                     # observability (/ai/stillness)
+        # (camera_id, track_id) -> that person's clocks. Pruned every tick
+        # against who is seen, so it never grows with rising track ids.
+        self._people: dict[tuple[str, int], _Person] = {}
 
     def evaluate(self, ctx: RuleContext) -> list[Event]:
         now = clock.now()
-        s = ctx.find_recipient(now, self.FRESH_SECS)
-        if s is None:
-            self._reset()
-            return []
-        cam, tid = s.camera_id, s.track.track_id
-        rid, posture, kps = s.identity.recipient_id, s.posture, s.keypoints
-
-        frame = None
-        if ctx.frames is not None:
-            fd = ctx.frames.get(cam)
-            frame = fd.frame if fd is not None else None
-
-        verdict = self._motion.update(cam, kps, s.track.bbox, frame, now,
-                                      scene_epoch=illumination.epoch(cam))
-        self.last_verdict = verdict
-        if verdict.moving:
-            self._nm.reset()
-        self._motion_still = verdict.still_secs
-        self._track_posture(posture, now)
-
+        people = ctx.people(now, self.FRESH_SECS)
+        alone = len(people) == 1
+        events: list[Event] = []
+        seen: set[tuple[str, int]] = set()
         window = settings.stillness_window_secs
-        motion_still = self._motion_still
-        posture_hold = self._elapsed(self._posture_since, now)
 
-        # NO MOTION (frozen) takes priority — it's the emergency. Completing the
-        # slot restarts BOTH timers so a still-frozen CR keeps raising no_motion,
-        # never falling through to no_transition.
-        if motion_still >= window:
-            return self._burst(self._nm, now, cam, tid, rid,
-                               self._reset_motion_and_posture, held=motion_still)
-        # else NO TRANSITION (active/moving but posture unchanged)
-        if posture_hold >= window and posture in _HELD:
-            return self._burst(self._nt, now, cam, tid, rid, self._reset_posture,
-                               held=posture_hold, posture=posture)
-        return []
+        for s in people:
+            cam, tid = s.camera_id, s.track.track_id
+            key = (cam, tid)
+            seen.add(key)
+            p = self._people.get(key)
+            if p is None:
+                p = self._people[key] = _Person()
+
+            frame = None
+            if ctx.frames is not None:
+                fd = ctx.frames.get(cam)
+                frame = fd.frame if fd is not None else None
+            p.verdict = p.motion.update(cam, s.keypoints, s.track.bbox, frame, now,
+                                        scene_epoch=illumination.epoch(cam))
+            if p.verdict.moving:
+                p.nm.reset()
+            p.still = p.verdict.still_secs
+            p.track_posture(s.posture, now)
+
+            # NO MOTION (frozen) takes priority — it's the emergency, for anyone.
+            # Completing the slot restarts BOTH clocks, so a still-frozen person
+            # keeps raising no_motion, never falling through to no_transition.
+            if p.still >= window:
+                events += self._burst(p.nm, now, cam, tid, p.restart_motion_and_posture,
+                                      held=p.still)
+            # else NO TRANSITION (active but posture unchanged), one person only
+            elif alone and p.posture_held(now) >= window and s.posture in _HELD:
+                events += self._burst(p.nt, now, cam, tid, p.restart_posture,
+                                      held=p.posture_held(now), posture=s.posture)
+
+        for key in [k for k in self._people if k not in seen]:
+            del self._people[key]
+        return events
+
+    # ---- observability ----------------------------------------------
+    def status(self, now: datetime | None = None) -> list[dict]:
+        """Every person's two clocks, the stillest first (/ai/stillness)."""
+        now = now or clock.now()
+        out = [{"camera_id": cam, "track_id": tid, "still_secs": p.still,
+                "posture": p.posture.value if p.posture else None,
+                "posture_held_secs": p.posture_held(now), "verdict": p.verdict}
+               for (cam, tid), p in self._people.items()]
+        return sorted(out, key=lambda r: r["still_secs"], reverse=True)
 
     # ---- burst emission ---------------------------------------------
-    def _burst(self, burst: _Burst, now, cam, tid, rid, on_done, *, held: float,
+    @staticmethod
+    def _burst(burst: _Burst, now, cam, tid, on_done, *, held: float,
                posture: Posture | None = None) -> list[Event]:
         """One event per due minute. `held` = how long the condition has lasted
         (it rides on the event, so the text reads 'for 1 h 2 min'); `posture` is
@@ -139,37 +181,10 @@ class StillnessRule:
                 etype = "no_transition_snapshot"
             events.append(Event(
                 event_id=str(uuid.uuid4()), event_type=etype, camera_id=cam,
-                room_name="", recipient_id=rid, timestamp=now.isoformat(),
+                room_name="", timestamp=now.isoformat(),
                 track_id=tid, duration_secs=held,
                 detail=posture.value if posture is not None else None))
         if burst.done():
             on_done(now)          # restart the 60-min quiet period (repeat the slot)
             burst.reset()
         return events
-
-    # ---- state tracking ---------------------------------------------
-    def _track_posture(self, posture, now) -> None:
-        if posture != self._posture:
-            self._posture = posture
-            self._posture_since = now
-            self._nt.reset()
-
-    def _reset_motion_and_posture(self, now) -> None:
-        self._motion.reset()          # restart the frozen clock at zero
-        self._motion_still = 0.0
-        self._posture_since = now
-
-    def _reset_posture(self, now) -> None:
-        self._posture_since = now
-
-    @staticmethod
-    def _elapsed(since: datetime | None, now: datetime) -> float:
-        return (now - since).total_seconds() if since else 0.0
-
-    def _reset(self) -> None:
-        self._motion.reset()
-        self._motion_still = 0.0
-        self._posture = None
-        self._posture_since = None
-        self._nm.reset()
-        self._nt.reset()

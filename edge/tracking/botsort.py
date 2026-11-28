@@ -10,13 +10,12 @@ functionally equivalent:
   * Kalman filter on (cx, cy, w, h) — BoT-SORT's width/height state.
   * Two-stage ByteTrack association (high-score, then low-score) so weak/occluded
     detections still keep their IDs.
-  * Appearance fusion in the high-score stage: OSNet ReID embeddings (the SAME
-    model that feeds the FAISS gallery) disambiguate two boxes that overlap —
-    this is what stops the target's ID jumping to a person who crosses in front.
-  * Per-track EMA appearance feature ("smooth_feat") for noise-robust matching.
   * Lost-track buffer: a track that vanishes (full occlusion) is kept "lost" for
-    `track_buffer` frames and re-associated by appearance when it reappears — so
-    the original ID is restored once the occluder moves away.
+    `lost_secs` and re-associated by position when it reappears — so the
+    original ID is restored once the occluder moves away.
+
+Movement only: no appearance model (2.0 — everyone is "a person"; nothing is
+recognised).
 
 Camera-motion compensation (GMC) is intentionally omitted: the cameras are
 static wall units, so GMC would only add per-frame optical-flow cost.
@@ -45,8 +44,7 @@ class STrack:
     _count = 0
     shared_kalman = KalmanFilterWH()
 
-    def __init__(self, xywh: np.ndarray, score: float,
-                 feat: np.ndarray | None = None) -> None:
+    def __init__(self, xywh: np.ndarray, score: float) -> None:
         self._xywh = np.asarray(xywh, dtype=np.float32)
         self.score = float(score)
 
@@ -58,13 +56,7 @@ class STrack:
         self.frame_id = 0
         self.start_frame = 0
         self.tracklet_len = 0
-
-        self.smooth_feat: np.ndarray | None = None
-        self.curr_feat: np.ndarray | None = None
-        self.alpha = 0.9                     # EMA momentum for appearance
         self.last_seen = 0.0                 # monotonic time of the last match
-        if feat is not None:
-            self.update_features(feat)
 
     # ---- id ----------------------------------------------------------
     @staticmethod
@@ -84,17 +76,6 @@ class STrack:
         cx, cy, w, h = self.xywh
         return np.array([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2],
                         dtype=np.float32)
-
-    # ---- appearance --------------------------------------------------
-    def update_features(self, feat: np.ndarray) -> None:
-        n = np.linalg.norm(feat)
-        feat = feat / n if n > 0 else feat
-        self.curr_feat = feat
-        if self.smooth_feat is None:
-            self.smooth_feat = feat.copy()
-        else:
-            self.smooth_feat = self.alpha * self.smooth_feat + (1 - self.alpha) * feat
-            self.smooth_feat /= (np.linalg.norm(self.smooth_feat) + 1e-9)
 
     # ---- kalman ------------------------------------------------------
     def predict(self) -> None:
@@ -125,8 +106,6 @@ class STrack:
     def re_activate(self, det: "STrack", frame_id: int, new_id: bool = False) -> None:
         self.mean, self.covariance = self.shared_kalman.update(
             self.mean, self.covariance, det._xywh)
-        if det.curr_feat is not None:
-            self.update_features(det.curr_feat)
         self.tracklet_len = 0
         self.state = TrackState.TRACKED
         self.is_activated = True
@@ -142,8 +121,6 @@ class STrack:
         self.tracklet_len += 1
         self.mean, self.covariance = self.shared_kalman.update(
             self.mean, self.covariance, det._xywh)
-        if det.curr_feat is not None:
-            self.update_features(det.curr_feat)
         self.state = TrackState.TRACKED
         self.is_activated = True
         self.score = det.score
@@ -190,15 +167,11 @@ class BoTSORT:
 
     def __init__(self, *, track_high_thresh: float, track_low_thresh: float,
                  new_track_thresh: float, match_thresh: float,
-                 proximity_thresh: float, appearance_thresh: float,
-                 with_reid: bool, lost_secs: float = 2.0) -> None:
+                 lost_secs: float = 2.0) -> None:
         self.track_high_thresh = track_high_thresh
         self.track_low_thresh = track_low_thresh
         self.new_track_thresh = new_track_thresh
         self.match_thresh = match_thresh
-        self.proximity_thresh = proximity_thresh
-        self.appearance_thresh = appearance_thresh
-        self.with_reid = with_reid
 
         self.tracked_stracks: list[STrack] = []
         self.lost_stracks: list[STrack] = []
@@ -208,31 +181,9 @@ class BoTSORT:
         # settings.tracker_lost_secs) — the same at any detection rate.
         self.lost_secs = float(lost_secs)
 
-    def reset_appearance(self) -> None:
-        """Forget every track's appearance history; keep the motion state.
-
-        Called when the camera switches between colour and infrared: an EMA
-        feature learned in colour compared against infrared embeddings is a
-        comparison across two different pictures of the world, and would both
-        weaken association and hand ReID a blended look that belongs to neither
-        gallery. Kalman state is untouched, so no track is lost — each simply
-        re-seeds its appearance from its next embedding."""
-        for t in self.tracked_stracks + self.lost_stracks:
-            t.smooth_feat = None
-            t.curr_feat = None
-
-    def _get_dists(self, tracks: list[STrack], dets: list[STrack]) -> np.ndarray:
-        iou = matching.iou_distance(tracks, dets)
-        if self.with_reid:
-            emb = matching.embedding_distance(tracks, dets)
-            return matching.fuse_motion_appearance(
-                iou, emb, self.proximity_thresh, self.appearance_thresh)
-        return iou
-
-    def update(self, dets_xywh: np.ndarray, scores: np.ndarray,
-               feats: np.ndarray | None) -> list[STrack]:
+    def update(self, dets_xywh: np.ndarray, scores: np.ndarray) -> list[STrack]:
         """
-        dets_xywh: (N, 4) [cx, cy, w, h]; scores: (N,); feats: (N, D) or None.
+        dets_xywh: (N, 4) [cx, cy, w, h]; scores: (N,).
         Returns the currently active tracks.
         """
         self.frame_id += 1
@@ -249,8 +200,7 @@ class BoTSORT:
             out = []
             idxs = np.where(mask)[0]
             for i in idxs:
-                f = feats[i] if (self.with_reid and feats is not None) else None
-                out.append(STrack(dets_xywh[i], scores[i], f))
+                out.append(STrack(dets_xywh[i], scores[i]))
             return out
 
         detections = make(remain_high)
@@ -260,10 +210,10 @@ class BoTSORT:
         unconfirmed = [t for t in self.tracked_stracks if not t.is_activated]
         tracked = [t for t in self.tracked_stracks if t.is_activated]
 
-        # ---- stage 1: high-score dets vs (tracked + lost), IoU+appearance ----
+        # ---- stage 1: high-score dets vs (tracked + lost), IoU ----
         strack_pool = _join(tracked, self.lost_stracks)
         STrack.multi_predict(strack_pool)
-        dists = self._get_dists(strack_pool, detections)
+        dists = matching.iou_distance(strack_pool, detections)
         matches, u_track, u_det = matching.linear_assignment(dists, self.match_thresh)
         for it, idet in matches:
             track, det = strack_pool[it], detections[idet]
@@ -295,7 +245,7 @@ class BoTSORT:
 
         # ---- unconfirmed tracks (single-detection) vs remaining high dets ----
         detections = [detections[i] for i in u_det]
-        dists = self._get_dists(unconfirmed, detections)
+        dists = matching.iou_distance(unconfirmed, detections)
         matches, u_unconf, u_det = matching.linear_assignment(dists, 0.7)
         for it, idet in matches:
             unconfirmed[it].update(detections[idet], self.frame_id)

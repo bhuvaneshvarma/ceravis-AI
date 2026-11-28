@@ -20,7 +20,6 @@ CREATE TABLE IF NOT EXISTS events (
     camera_id     TEXT NOT NULL,
     room_name     TEXT NOT NULL,
     zone_name     TEXT,
-    recipient_id  TEXT,
     timestamp     TEXT NOT NULL,
     snapshot_path TEXT,
     video_path    TEXT,
@@ -74,12 +73,12 @@ class EventStore:
         self._store.execute(
             """INSERT OR REPLACE INTO events
                (event_id, event_type, camera_id, room_name, zone_name,
-                recipient_id, timestamp, snapshot_path, video_path,
+                timestamp, snapshot_path, video_path,
                 track_id, severity, title, message)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 event.event_id, event.event_type, event.camera_id,
-                event.room_name, event.zone_name, event.recipient_id,
+                event.room_name, event.zone_name,
                 event.timestamp, event.snapshot_path, event.video_path,
                 event.track_id, event.severity, event.title, event.message,
             ),
@@ -177,7 +176,7 @@ class EventStore:
 
     # ---- read --------------------------------------------------------
     _COLS = ("event_id", "event_type", "camera_id", "room_name", "zone_name",
-             "recipient_id", "timestamp", "snapshot_path", "track_id",
+             "timestamp", "snapshot_path", "track_id",
              "severity", "title", "message")
 
     def recent(self, limit: int = 50,

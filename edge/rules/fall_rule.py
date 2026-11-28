@@ -9,11 +9,9 @@ just drains confirmations:
   1. confirm_fall() returns True once per fall (one-shot) and enforces the
      per-track cooldown window.
   2. A confirmation fires even if the person has already gotten back up by
-     this 1 Hz tick — a fall the CR recovered from is still a fall.
+     this 1 Hz tick — a fall the person recovered from is still a fall.
 
-Scans ALL tracked persons deliberately (not just the recipient): visitor
-falls are detected and logged locally; the cloud publisher's recipient
-gate decides what is forwarded.
+Scans EVERY tracked person on every camera: a fall by anyone is an alert.
 """
 
 import logging
@@ -40,14 +38,12 @@ class FallRule:
                     continue
                 if not ctx.posture_tracker.confirm_fall(camera_id, track_id):
                     continue
-                identity = ctx.identities.get(camera_id, track_id)
                 events.append(
                     Event(
                         event_id=str(uuid.uuid4()),
                         event_type="fall",
                         camera_id=camera_id,
                         room_name="",   # filled by EventEnricher (camera config)
-                        recipient_id=identity.recipient_id if identity else None,
                         timestamp=now.isoformat(),
                         track_id=track_id,   # lets the enricher resolve area + box
                     )

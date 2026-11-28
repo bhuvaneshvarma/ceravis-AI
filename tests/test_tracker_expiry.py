@@ -4,7 +4,7 @@ BoT-SORT lost-track expiry is WALL TIME, and an empty frame is still a step.
   1. Missed for less than tracker_lost_secs (turned, hidden): the same id
      comes back when they are seen again at the same spot.
   2. Gone longer (the room stayed empty): the next person at that spot gets
-     a NEW id — the old one (and its appearance memory) is never inherited.
+     a NEW id — the old one is never inherited.
   3. The same holds at any detection rate: a slow (idle) rate does not keep a
      lost track alive longer.
 
@@ -30,18 +30,17 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 def tracker():
     return BoTSORT(track_high_thresh=0.5, track_low_thresh=0.1, new_track_thresh=0.6,
-                   match_thresh=0.8, proximity_thresh=0.5, appearance_thresh=0.25,
-                   with_reid=False, lost_secs=2.0)
+                   match_thresh=0.8, lost_secs=2.0)
 
 
 BOX = np.array([[300.0, 400.0, 120.0, 360.0]], np.float32)
 SCORE = np.array([0.9], np.float32)
-EMPTY = (np.zeros((0, 4), np.float32), np.zeros(0, np.float32), None)
+EMPTY = (np.zeros((0, 4), np.float32), np.zeros(0, np.float32))
 
 
 def seen(bt, dt=0.1):
     NOW[0] += dt
-    out = bt.update(BOX, SCORE, None)
+    out = bt.update(BOX, SCORE)
     return out[0].track_id if out else None
 
 

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 """
-Posture-transition events for the recipient — the rule-engine face of the
-posture stream the PostureTracker already maintains.
+Posture-transition events — the rule-engine face of the posture stream the
+PostureTracker already maintains — narrated only while exactly ONE person is
+seen (on all cameras together). With several people, whose posture changed
+cannot be told apart reliably, so nothing is narrated (owner, 2026-11-28);
+falls, stillness, moves and room changes still cover everyone.
 
 Emits one snapshot-only event per CONFIRMED posture change:
   'standing_up'     : SITTING -> STANDING
@@ -33,32 +36,36 @@ from rules.rule_context import RuleContext
 
 class PostureRule:
     def __init__(self) -> None:
-        # (camera_id, recipient_id) -> the last posture ANNOUNCED for them there.
-        # Keyed by the PERSON, not the tracker's id: an id switch in the middle
-        # of sitting down (the tracker re-detects someone who bends, turns or
-        # is briefly hidden) used to restart the history silently, so the
-        # sitting_down it was in the middle of was never announced.
-        self._state: dict[tuple[str, str], Posture] = {}
-        # (camera_id, recipient_id) -> (candidate posture, monotonic since)
-        self._pending: dict[tuple[str, str], tuple[Posture, float]] = {}
+        # camera_id -> the last posture ANNOUNCED for the one person there.
+        # Keyed by the camera, not the tracker's id: with one person in the
+        # home an id switch in the middle of sitting down (the tracker
+        # re-detects someone who bends, turns or is briefly hidden) must not
+        # restart the history, or the sitting_down it was in the middle of is
+        # never announced.
+        self._state: dict[str, Posture] = {}
+        # camera_id -> (candidate posture, monotonic since)
+        self._pending: dict[str, tuple[Posture, float]] = {}
 
     def evaluate(self, ctx: RuleContext) -> list[Event]:
         events: list[Event] = []
         now = clock.now()
 
-        # The shared resolver answers "where is the recipient" — recipient_id
-        # is set on each event so the cloud publisher's recipient gate passes.
-        s = ctx.find_recipient(now)
-        if s is None:
+        people = ctx.people(now)
+        if len(people) != 1:
+            # Nobody, or several people: forget the history, so the next lone
+            # sighting starts fresh instead of comparing two people's postures.
+            self._state.clear()
+            self._pending.clear()
             return []
+        s = people[0]
         if s.posture == Posture.UNKNOWN:
             return []                          # unreadable is not a change
         camera_id, track_id = s.camera_id, s.track.track_id
-        key = (camera_id, s.identity.recipient_id or "")
+        key = camera_id
         prev = self._state.get(key)
         if prev is None:
-            # First sight of the recipient on this camera: remember their
-            # posture, announce nothing. Only this one entry is kept.
+            # First sight of them on this camera: remember their posture,
+            # announce nothing. Only this one entry is kept.
             self._state = {key: s.posture}
             self._pending.clear()
             return []
@@ -74,8 +81,7 @@ class PostureRule:
             return []
         self._pending.pop(key, None)
         self._state[key] = s.posture
-        self._on_transition(events, camera_id, track_id, prev, s.posture,
-                            now, s.identity.recipient_id)
+        self._on_transition(events, camera_id, track_id, prev, s.posture, now)
         return events
 
     # ----------------------------------------------------------------
@@ -87,27 +93,25 @@ class PostureRule:
         old: Posture,
         new: Posture,
         now: datetime,
-        rid: str | None,
     ) -> None:
         # Each maps to a snapshot-only event; the publisher renders the arrow.
         if old == Posture.SITTING and new == Posture.STANDING:
-            events.append(self._make("standing_up", camera_id, now, track_id, rid))
+            events.append(self._make("standing_up", camera_id, now, track_id))
         elif old == Posture.STANDING and new == Posture.SITTING:
-            events.append(self._make("sitting_down", camera_id, now, track_id, rid))
+            events.append(self._make("sitting_down", camera_id, now, track_id))
         elif new == Posture.WALKING and old != Posture.WALKING:
-            events.append(self._make("walking_started", camera_id, now, track_id, rid))
+            events.append(self._make("walking_started", camera_id, now, track_id))
         elif old == Posture.WALKING and new == Posture.STANDING:
-            events.append(self._make("walking_stopped", camera_id, now, track_id, rid))
+            events.append(self._make("walking_stopped", camera_id, now, track_id))
 
     @staticmethod
     def _make(event_type: str, camera_id: str, now: datetime,
-              track_id: int | None = None, rid: str | None = None) -> Event:
+              track_id: int | None = None) -> Event:
         return Event(
             event_id=str(uuid.uuid4()),
             event_type=event_type,
             camera_id=camera_id,
             room_name="",
-            recipient_id=rid,
             timestamp=now.isoformat(),
             track_id=track_id,
         )

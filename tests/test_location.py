@@ -1,6 +1,7 @@
 """
-Local test for the LocationRule (no TRT needed) — one tracker, two depths:
-room (camera→camera) and area (zone inside the camera).
+Local test for the LocationRule (no TRT needed) — one mechanism, two depths,
+for everyone: room (a person who left one room settles in another) and area
+(zone inside the camera).
 
 Run:  PYTHONPATH=edge python tests/test_location.py
 """
@@ -11,12 +12,11 @@ from types import SimpleNamespace
 # the details carry a "→"; don't die on cp1252 Windows consoles
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+from config.settings import settings
 from detection.detection_schema import BoundingBox
 from pose.pose_buffer import PoseBuffer
 from pose.posture_buffer import PostureBuffer
 from pose.posture_classifier import PostureTracker
-from reid.identity_buffer import IdentityBuffer
-from reid.identity_schema import Identity
 from rules.location_rule import LocationRule
 from rules.rule_context import RuleContext
 from tracking.track_buffer import TrackBuffer
@@ -44,40 +44,42 @@ class _Zones:
 
 
 def _world():
-    tracks, idents = TrackBuffer(), IdentityBuffer()
+    tracks = TrackBuffer()
     ctx = RuleContext(frames=None, detections=None, tracks=tracks,
                       poses=PoseBuffer(), postures=PostureBuffer(),
-                      posture_tracker=PostureTracker(), identities=idents)
-    return ctx, tracks, idents
+                      posture_tracker=PostureTracker())
+    return ctx, tracks
 
 
-def _tick(bufs, cam: str, tid: int, conf: float = 0.9) -> None:
-    ctx, tracks, idents = bufs
+def _show(bufs, cam: str, *tids: int) -> None:
+    """What camera `cam` sees now: these people (none = an empty room)."""
+    _, tracks = bufs
     now = clock.now()
     fid = next(_FID)
     tracks.update(TrackResult(
         camera_id=cam, frame_id=fid, timestamp=now,
-        tracks=[Track(track_id=tid, camera_id=cam, frame_id=fid, timestamp=now,
-                      bbox=BoundingBox(x1=150, y1=80, x2=260, y2=480),
-                      confidence=0.9)]))
-    idents.update(Identity(track_id=tid, camera_id=cam, frame_id=fid,
-                           timestamp=now, recipient_id="ceravis-8",
-                           is_target=True, confidence=conf))
+        tracks=[Track(track_id=t, camera_id=cam, frame_id=fid, timestamp=now,
+                      bbox=BoundingBox(x1=150 + 300 * i, y1=80, x2=260 + 300 * i, y2=480),
+                      confidence=0.9) for i, t in enumerate(tids)]))
+
+
+def _run(rule, bufs, ticks: int, **seen) -> list:
+    """`ticks` rule ticks with each camera showing the given people."""
+    out = []
+    for _ in range(ticks):
+        for cam, tids in seen.items():
+            _show(bufs, cam, *tids)
+        out += rule.evaluate(bufs[0])
+    return [(e.event_type, e.detail) for e in out]
 
 
 def test_room_transition_fires_once():
     rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
     bufs = _world()
-    events = []
-    for _ in range(5):                       # settle in the Kitchen (camA)
-        _tick(bufs, "camA", 1)
-        events += rule.evaluate(bufs[0])
-    for _ in range(5):                       # walk to the Living room (camB)
-        _tick(bufs, "camB", 7, conf=0.95)    # re-lock wins on confidence
-        events += rule.evaluate(bufs[0])
-    kinds = [(e.event_type, e.detail) for e in events]
-    print(f"[room move] events={kinds}")
-    assert kinds == [("room_transition", "Kitchen → Living room")], \
+    events = _run(rule, bufs, 5, camA=[1])                 # settled in the Kitchen
+    events += _run(rule, bufs, 5, camA=[], camB=[7])       # walks to the Living room
+    print(f"[room move] events={events}")
+    assert events == [("room_transition", "Kitchen → Living room")], \
         "exactly one debounced room_transition with the arrow detail"
     print("[room move] PASS")
 
@@ -85,34 +87,62 @@ def test_room_transition_fires_once():
 def test_same_room_other_camera_is_silent():
     rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
     bufs = _world()
-    events = []
-    for _ in range(5):
-        _tick(bufs, "camA", 1)               # Kitchen
-        events += rule.evaluate(bufs[0])
-    for _ in range(5):
-        _tick(bufs, "camC", 9, conf=0.95)    # ALSO Kitchen
-        events += rule.evaluate(bufs[0])
-    print(f"[same room] events={[e.event_type for e in events]}")
+    events = _run(rule, bufs, 5, camA=[1])                 # Kitchen
+    events += _run(rule, bufs, 5, camA=[], camC=[9])       # ALSO Kitchen
+    print(f"[same room] events={events}")
     assert not events, "two cameras in the same room must not raise a move"
     print("[same room] PASS")
+
+
+def test_track_restart_is_not_a_move():
+    rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
+    bufs = _world()
+    events = _run(rule, bufs, 5, camA=[1])                 # Kitchen
+    events += _run(rule, bufs, 1, camA=[])                 # lost for a moment
+    events += _run(rule, bufs, 5, camA=[2])                # re-found with a new id
+    events += _run(rule, bufs, 5, camB=[4])                # someone else, Living room
+    print(f"[track restart] events={events}")
+    assert not events, ("a re-found track consumes its own departure: no move, and "
+                        "no later arrival elsewhere inherits it")
+    print("[track restart] PASS")
+
+
+def test_several_people():
+    rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
+    bufs = _world()
+    events = _run(rule, bufs, 5, camA=[1], camB=[5])       # one in each room
+    events += _run(rule, bufs, 5, camA=[], camB=[5, 8])    # the Kitchen one walks over
+    print(f"[several people] events={events}")
+    assert events == [("room_transition", "Kitchen → Living room")], \
+        "the arrival is the move; the person already there raises nothing"
+    print("[several people] PASS")
+
+
+def test_arrival_after_the_gap_is_not_a_move():
+    rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
+    bufs = _world()
+    saved = settings.room_transition_max_gap_secs
+    settings.room_transition_max_gap_secs = -1.0           # every departure too old
+    try:
+        events = _run(rule, bufs, 5, camA=[1])
+        events += _run(rule, bufs, 5, camA=[], camB=[7])
+    finally:
+        settings.room_transition_max_gap_secs = saved
+    print(f"[after the gap] events={events}")
+    assert not events, "someone arriving long after another left did not move from there"
+    print("[after the gap] PASS")
 
 
 def test_area_transition_within_camera():
     zones = _Zones()
     rule = LocationRule(camera_config=_Cams(), zone_resolver=zones)
     bufs = _world()
-    events = []
     zones.current = "stove"
-    for _ in range(4):                       # baseline area — no event
-        _tick(bufs, "camA", 1)
-        events += rule.evaluate(bufs[0])
+    events = _run(rule, bufs, 4, camA=[1])                 # baseline area — no event
     zones.current = "dining"
-    for _ in range(4):                       # settled area change — one event
-        _tick(bufs, "camA", 1)
-        events += rule.evaluate(bufs[0])
-    kinds = [(e.event_type, e.detail) for e in events]
-    print(f"[area move] events={kinds}")
-    assert kinds == [("area_transition", "stove → dining")], \
+    events += _run(rule, bufs, 4, camA=[1])                # settled area change — one event
+    print(f"[area move] events={events}")
+    assert events == [("area_transition", "stove → dining")], \
         "exactly one debounced area_transition with the arrow detail"
     print("[area move] PASS")
 
@@ -120,5 +150,8 @@ def test_area_transition_within_camera():
 if __name__ == "__main__":
     test_room_transition_fires_once()
     test_same_room_other_camera_is_silent()
+    test_track_restart_is_not_a_move()
+    test_several_people()
+    test_arrival_after_the_gap_is_not_a_move()
     test_area_transition_within_camera()
     print("ALL LOCATION TESTS PASSED")

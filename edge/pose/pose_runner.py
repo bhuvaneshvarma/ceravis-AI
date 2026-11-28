@@ -4,16 +4,14 @@ import logging
 import threading
 import time
 
-from common.crops import crop_person
 from common.floor_reference import FloorReference
 from config.settings import settings
 from ingestion.frame_buffer import FrameBuffer
 from pose.pose_buffer import PoseBuffer
-from pose.pose_schema import Keypoint, PoseEstimation
+from pose.pose_schema import PoseEstimation
 from pose.posture_buffer import PostureBuffer, PostureRecord
 from pose.posture_classifier import PostureTracker
 from pose.yolo_pose import YOLOPose
-from reid.target_registry import TargetRegistry
 from tracking.track_buffer import TrackBuffer
 
 
@@ -40,25 +38,14 @@ def _iou(a, b) -> float:
 
 class PoseRunner:
     """
-    Pose estimation @ settings.pose_fps with two efficiency wins:
+    Pose estimation @ settings.pose_fps for EVERY person on every camera.
 
-      1. Idle gating — pose inference only runs for a camera that currently
-         has tracked people. An empty room costs nothing.
-      2. Target focus — once ReID locks the target (settings.target_only_pose),
-         pose runs on the TARGET'S padded crop only and maps keypoints back
-         to frame space. Sharper pose, and other people are skipped.
-
-    Until a target is locked (or when ReID is disabled) it falls back to
-    full-frame pose + IoU association, so posture works for everyone.
-
-    Target crop: padded by pose_crop_padding_frac (raised arms, a foot mid-
-    stride, a body tipping over all leave the tracker's box) and letterboxed by
-    the model, so the skeleton is not squashed. Anyone else inside that padded
-    crop is a risk — a neighbour's skeleton can be the most confident one — so
-    the target's skeleton is the one that FITS the target's box; a skeleton
-    that fits a neighbour as well is skipped for that frame rather than read.
-    Once locked, the target's pose runs at pose_locked_fps: posture changes far
-    slower than the frame rate, and every decision is made over a time window.
+    Idle gating: pose inference runs only for a camera that currently has
+    tracked people, so an empty room costs nothing. Each frame is posed whole
+    and every skeleton is matched to the track it fits best (one skeleton per
+    person, one person per skeleton); the skeleton is then filed under that
+    track, so each person's posture, fall machine and stillness read their
+    own body points.
     """
 
     def __init__(
@@ -68,13 +55,11 @@ class PoseRunner:
         track_buffer: TrackBuffer,
         posture_buffer: PostureBuffer,
         metrics_registry=None,
-        target_registry: TargetRegistry | None = None,
     ) -> None:
         self._frames = frame_buffer
         self._poses = pose_buffer
         self._tracks = track_buffer
         self._postures = posture_buffer
-        self._targets = target_registry or TargetRegistry()
         self._tracker = PostureTracker()
         self._floor = FloorReference()         # scene-aware fall: ground reference
         self._metrics = (
@@ -84,7 +69,6 @@ class PoseRunner:
         self._running = False
         self._thread: threading.Thread | None = None
         self._last_seen: dict[str, int] = {}
-        self._last_target_pose: dict[str, float] = {}
 
     @property
     def is_running(self) -> bool:
@@ -139,76 +123,9 @@ class PoseRunner:
             if track_result is None or not track_result.tracks:
                 continue   # idle gate — nobody here, skip pose inference
             self._last_seen[camera_id] = fd.frame_id
+            self._pose_frame(camera_id, fd, track_result)
 
-            target_tid = self._targets.get(camera_id)
-            if settings.target_only_pose and target_tid is not None:
-                tgt = next((t for t in track_result.tracks
-                            if t.track_id == target_tid), None)
-                if tgt is not None:
-                    now = time.monotonic()
-                    if (now - self._last_target_pose.get(camera_id, 0.0)
-                            < 1.0 / max(settings.pose_locked_fps, 0.1)):
-                        continue   # locked: the target's pose is sampled, not every frame
-                    if self._pose_target(camera_id, fd, tgt, track_result.tracks):
-                        self._last_target_pose[camera_id] = now
-                        continue   # handled target-only; done with this camera
-
-            # Fallback: full-frame pose for everyone (pre-lock / ReID off).
-            self._pose_full_frame(camera_id, fd, track_result)
-
-    # ---- target-only crop path --------------------------------------
-    def _pose_target(self, camera_id: str, fd, track, tracks=()) -> bool:
-        crop, ox, oy = crop_person(
-            fd.image, track.bbox.x1, track.bbox.y1,
-            track.bbox.x2, track.bbox.y2, settings.pose_crop_padding_frac,
-        )
-        if crop.size == 0:
-            return False
-
-        t = time.perf_counter()
-        result = self._estimator.estimate(
-            frame=crop, camera_id=camera_id,
-            frame_id=fd.frame_id, timestamp=fd.timestamp,
-        )
-        if self._metrics:
-            self._metrics.record(time.perf_counter() - t)
-        if not result.poses:
-            return True   # ran inference, no pose — still "handled"
-
-        # The TARGET's skeleton: the one that fits the target's box best —
-        # not the most confident one, which may belong to a neighbour inside
-        # the padded crop. Keypoints shifted back to frame space first.
-        tbox = (track.bbox.x1, track.bbox.y1, track.bbox.x2, track.bbox.y2)
-        others = [(t.bbox.x1, t.bbox.y1, t.bbox.x2, t.bbox.y2)
-                  for t in tracks if t.track_id != track.track_id]
-        best, best_fit = None, 0.0
-        for p in result.poses:
-            q = self._shift(p, ox, oy, camera_id, fd.frame_id, fd.timestamp)
-            kb = _kp_box(q)
-            fit = _iou(kb, tbox) if kb else 0.0
-            if fit > best_fit:
-                best, best_fit = (q, kb), fit
-        if best is None or best_fit < settings.pose_target_min_iou:
-            return True   # no skeleton of theirs this frame — hold the posture
-        shifted, kb = best
-        if any(_iou(kb, o) >= best_fit - settings.pose_target_margin_iou for o in others):
-            return True   # fits a neighbour as well: ambiguous, not read
-        self._poses.update(
-            result.model_copy(update={"poses": [shifted]})
-        )
-        self._classify(camera_id, track.track_id, shifted, frame_h=fd.height)
-        return True
-
-    @staticmethod
-    def _shift(pose: PoseEstimation, ox: int, oy: int,
-               camera_id: str, frame_id: int, ts) -> PoseEstimation:
-        kps = [Keypoint(x=k.x + ox, y=k.y + oy, confidence=k.confidence)
-               for k in pose.keypoints]
-        return PoseEstimation(track_id=None, camera_id=camera_id,
-                              frame_id=frame_id, timestamp=ts, keypoints=kps)
-
-    # ---- full-frame path --------------------------------------------
-    def _pose_full_frame(self, camera_id: str, fd, track_result) -> None:
+    def _pose_frame(self, camera_id: str, fd, track_result) -> None:
         t = time.perf_counter()
         result = self._estimator.estimate(
             frame=fd.image, camera_id=camera_id,
@@ -216,7 +133,6 @@ class PoseRunner:
         )
         if self._metrics:
             self._metrics.record(time.perf_counter() - t)
-        self._poses.update(result)
 
         # One skeleton per person and one person per skeleton: the best-
         # fitting pairs first. Two skeletons used to be able to land on the
@@ -231,12 +147,18 @@ class PoseRunner:
                 if iou >= 0.2:
                     pairs.append((iou, i, tr.track_id))
         used_p, used_t = set(), set()
+        matched: list[PoseEstimation] = []
         for iou, i, tid in sorted(pairs, reverse=True):
             if i in used_p or tid in used_t:
                 continue
             used_p.add(i)
             used_t.add(tid)
-            self._classify(camera_id, tid, result.poses[i], frame_h=fd.height)
+            pose = result.poses[i].model_copy(update={"track_id": tid})
+            matched.append(pose)
+            self._classify(camera_id, tid, pose, frame_h=fd.height)
+        # The buffer holds the skeletons that belong to someone, each filed
+        # under its person (RuleContext.keypoints reads them by track).
+        self._poses.update(result.model_copy(update={"poses": matched}))
 
     # ---- shared posture write ---------------------------------------
     def _classify(self, camera_id: str, track_id: int,

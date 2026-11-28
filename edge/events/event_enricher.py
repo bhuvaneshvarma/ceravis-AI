@@ -18,11 +18,6 @@ from schemas.event import Event
 logger = logging.getLogger("rules")
 
 # event_type -> (severity, human title)
-# Events that are ABOUT somebody who is not the care recipient. Defined here,
-# beside the event vocabulary, and imported by the cloud publisher — two lists
-# of the same thing drift the moment one is edited.
-NON_RECIPIENT_TYPES = {"visitor_motion_snapshot"}
-
 _ALERT_MAP: dict[str, tuple[str, str]] = {
     "fall": ("critical", "Fall detected"),
     "lying_down": ("info", "Lying down"),
@@ -33,7 +28,7 @@ _ALERT_MAP: dict[str, tuple[str, str]] = {
     "no_motion": ("critical", "No motion"),
     "no_motion_snapshot": ("info", "No motion"),
     "no_transition_snapshot": ("info", "No transition"),
-    "visitor_motion_snapshot": ("info", "Visitor moving"),
+    "person_motion_snapshot": ("info", "Person moving"),
     "area_transition": ("info", "Moved area"),
     "room_transition": ("info", "Changed room"),
 }
@@ -90,22 +85,20 @@ class EventEnricher:
         return event
 
     def _co_present(self, event, ctx) -> str | None:
-        """Who ELSE was in this frame, as a phrase — or None when alone.
+        """How many OTHER people this camera sees at this instant, as a phrase
+        ("1 other person in view", "2 other people in view") — or None when
+        the subject is alone in view.
 
-        A visitor walking past while the recipient stands up produces two
-        events about ONE frame, and describing them separately reads as two
-        unrelated things happening. Naming the co-presence on each turns them
-        into one legible fact: "Stood up in Lounge · with a visitor".
-
-        Never a name: the recipient is "the care recipient" — this phrase is
-        sent to the cloud, and the recipient's name is never sent.
+        Someone walking past while someone else stands up produces events about
+        ONE frame; counting the others on each says plainly that they were not
+        alone. Never a name or a role: everyone is "a person" (2.0), and "in
+        view" means this camera — another room may hold more.
 
         Counts fresh tracks only. An idle camera keeps its last TrackResult
-        forever, so an unchecked read would report a visitor who left an hour
-        ago as standing in the room."""
+        forever, so an unchecked read would count someone who left an hour ago
+        as standing in the room."""
         tracks = getattr(ctx, "tracks", None)
-        idents = getattr(ctx, "identities", None)
-        if tracks is None or idents is None:
+        if tracks is None:
             return None
         try:
             fresh = ctx.fresh_tracks(clock.now())
@@ -114,25 +107,10 @@ class EventEnricher:
         result = fresh.get(event.camera_id)
         if result is None:
             return None
-
-        visitors, recipient = 0, False
-        for t in result.tracks:
-            if t.track_id == event.track_id:
-                continue                      # the subject is not their own company
-            ident = idents.get(event.camera_id, t.track_id)
-            if ident is not None and ident.is_target:
-                recipient = True
-            else:
-                visitors += 1
-
-        parts = []
-        if recipient:
-            parts.append("the care recipient")
-        if visitors == 1:
-            parts.append("a visitor")
-        elif visitors > 1:
-            parts.append(f"{visitors} visitors")
-        return ("with " + " and ".join(parts)) if parts else None
+        others = sum(1 for t in result.tracks if t.track_id != event.track_id)
+        if others == 0:
+            return None
+        return f"{others} other {'person' if others == 1 else 'people'} in view"
 
 
     # ---- helpers -----------------------------------------------------

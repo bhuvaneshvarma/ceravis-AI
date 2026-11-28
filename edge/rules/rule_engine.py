@@ -8,13 +8,17 @@ from events.event_bus import EventBus
 from integration import call_log
 from rules.fall_rule import FallRule
 from rules.location_rule import LocationRule
+from rules.person_motion_rule import PersonMotionRule
 from rules.posture_rule import PostureRule
 from rules.rule_context import RuleContext
 from rules.stillness_rule import StillnessRule
-from rules.visitor_rule import VisitorRule
 
 
 logger = logging.getLogger("rules")
+
+# Ambient snapshots that give way when the SAME camera produced another event
+# in the same tick: that event's picture already shows the moment.
+_GIVES_WAY = {"person_motion_snapshot"}
 
 
 class RuleEngine:
@@ -34,7 +38,7 @@ class RuleEngine:
         self._enricher = enricher          # EventEnricher | None
         self.stillness = StillnessRule()      # held by name for /ai/stillness
         self._rules = [FallRule(), PostureRule(), self.stillness,
-                       LocationRule(), VisitorRule()]
+                       LocationRule(), PersonMotionRule()]
         self._running = False
         self._thread: threading.Thread | None = None
 
@@ -56,26 +60,21 @@ class RuleEngine:
 
     @staticmethod
     def _merge_same_frame(batch: list) -> list:
-        """Drop a visitor snapshot when the SAME frame already produced a
-        recipient event.
+        """Drop a person-moving snapshot when the SAME camera produced another
+        event in the same tick.
 
-        A visitor walking past while the recipient stands up fires two rules in
+        Someone walking past while someone else stands up fires two rules in
         one tick, and both snapshot the identical frame. Sending both means two
         near-identical images competing for the outbox's sliding window, and a
-        reader seeing two entries for one moment.
-
-        Only the visitor event is dropped, never the recipient's: the recipient
-        event is the one that can be an ALERT, and its snapshot already contains
-        the visitor — who is now named in its annotation by the enricher's
-        co-presence phrase. One frame, one snapshot, one line naming both."""
-        from events.event_enricher import NON_RECIPIENT_TYPES
-        cams = {e.camera_id for e in batch
-                if e.event_type not in NON_RECIPIENT_TYPES}
+        reader seeing two entries for one moment. Only the ambient snapshot
+        gives way: the other event may be an ALERT, and its picture already
+        shows everyone there — counted in its text by the enricher. One moment,
+        one picture."""
+        cams = {e.camera_id for e in batch if e.event_type not in _GIVES_WAY}
         if not cams:
             return batch
         return [e for e in batch
-                if e.event_type not in NON_RECIPIENT_TYPES
-                or e.camera_id not in cams]
+                if e.event_type not in _GIVES_WAY or e.camera_id not in cams]
 
     def _run(self) -> None:
         interval = 1.0 / self.TICK_HZ

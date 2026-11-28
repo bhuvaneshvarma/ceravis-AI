@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 """
-THE answer to "is the recipient moving right now" — one owner, two channels.
+THE answer to "is this person moving right now" — one owner, two channels.
 
 This replaces the single max-over-keypoints statistic that made no_motion
 unreachable. That estimator took the MAX displacement over every keypoint above
@@ -85,8 +85,9 @@ class MotionVerdict:
     pixel_ready: bool = False
 
 
-class TargetMotionDetector:
-    """Per-recipient (single-target system); re-anchors on a camera change."""
+class PersonMotionDetector:
+    """One per person (StillnessRule keeps one for each); re-anchors on a
+    camera change."""
 
     def __init__(self) -> None:
         self._cam: str | None = None

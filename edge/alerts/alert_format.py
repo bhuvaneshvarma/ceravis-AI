@@ -13,13 +13,13 @@ Two lines — what happened and where, then when:
     No motion for 1 h 2 min in Lounge (Sofa)
     8:35 AM, 9 Sep 2026
 
-    Moved from Kitchen to Lounge · with a visitor
+    Moved from Kitchen to Lounge · 1 other person in view
     8:40 AM, 9 Sep 2026
 
 Rules, each one a complaint about the old single line
 ('No motion 2/15 min · LOUNGE · Care · 8:33 AM, 09 Sep 2026'):
-  * NEVER the care recipient's name. The account IS the recipient, so a name
-    adds nothing, and on a visitor snapshot it claimed the frame showed them.
+  * NEVER a name or a role. Everyone is "a person": a fall by anyone is an
+    alert, and the text never claims whom a frame shows.
   * NOTHING TWICE. No severity prefix (the AlertType carries it), no camera
     number (saveSnapshot carries cameraNumber), and a move names its rooms once.
   * REAL DURATIONS. A stillness snapshot says how long it has lasted
@@ -68,7 +68,7 @@ def stamp(when: datetime | str) -> str:
 
 
 def headline(event) -> str:
-    """Line 1: what happened, where, and who else was there."""
+    """Line 1: what happened, where, and how many others were in view."""
     et = (event.event_type or "").lower()
     title = event.title or et.replace("_", " ").capitalize()
     room, zone = place(event.room_name), place(event.zone_name)

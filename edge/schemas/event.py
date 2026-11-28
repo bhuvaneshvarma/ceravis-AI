@@ -11,8 +11,6 @@ class Event(BaseModel):
 
     zone_name: str | None = None
 
-    recipient_id: str | None = None
-
     timestamp: str
 
     snapshot_path: str | None = None

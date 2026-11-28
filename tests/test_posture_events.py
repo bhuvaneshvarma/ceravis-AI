@@ -11,7 +11,8 @@ Covered:
   a flip that comes back inside the hold time is never announced;
   a posture that holds is announced once, with the right event type;
   sit/stand transitions still fire after the hold;
-  memory is bounded to the recipient's current track.
+  memory is bounded to the one person seen, whatever the tracker's id;
+  with several people seen nothing is narrated, and the history is forgotten.
 
 Pure python; no TensorRT. Runs on the dev box:
 
@@ -47,16 +48,17 @@ posture_rule.time.monotonic = lambda: NOW[0]      # a clock the test drives
 class Ctx:
     def __init__(self) -> None:
         self.sighting = None
+        self.others: list = []          # more people seen at the same time
 
-    def find_recipient(self, _now):
-        return self.sighting
+    def people(self, _now):
+        return ([self.sighting] if self.sighting is not None else []) + self.others
 
 
 def see(ctx: Ctx, rule: PostureRule, posture: Posture, track: int = 1,
         advance: float = 0.5) -> list[str]:
     NOW[0] += advance
     ctx.sighting = NS(camera_id="LIVING_ROOM", track=NS(track_id=track),
-                      posture=posture, identity=NS(recipient_id="76"))
+                      posture=posture)
     return [e.event_type for e in rule.evaluate(ctx)]
 
 
@@ -106,7 +108,21 @@ for _ in range(8):
 check("an unreadable posture is not a change (sitting -> unknown -> standing = one standing_up)",
       out == ["standing_up"])
 ctx.sighting = None
-check("no recipient located -> nothing", rule.evaluate(ctx) == [])
+check("nobody seen -> nothing", rule.evaluate(ctx) == [])
+
+print("\n5. several people: nothing narrated, history forgotten")
+see(ctx, rule, Posture.STANDING)                            # one person again
+ctx.others = [NS(camera_id="KITCHEN", track=NS(track_id=7), posture=Posture.SITTING)]
+out = []
+for _ in range(8):
+    out += see(ctx, rule, Posture.SITTING)                  # sits while another is seen
+check("two people seen: their sitting down is not narrated", out == [])
+check("…and nothing is remembered", rule._state == {} and rule._pending == {})
+ctx.others = []
+out = []
+for _ in range(8):
+    out += see(ctx, rule, Posture.STANDING)
+check("alone again: the first posture is only remembered, not announced", out == [])
 
 print()
 if FAILURES:

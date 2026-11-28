@@ -1,6 +1,7 @@
 """
 Local test for the StillnessRule (no TRT needed) — fused pixel+pose no-motion vs
-posture-label no-transition, plus the stale-camera freshness guard.
+posture-label no-transition, plus the stale-camera freshness guard, and two
+people each on their own clock.
 
 The harness renders a REAL frame consistent with the keypoints and adds sensor
 NOISE to both. Both of those matter: the previous version fed pixel-identical
@@ -36,8 +37,6 @@ from pose.pose_buffer import PoseBuffer                       # noqa: E402
 from pose.pose_schema import Keypoint, PoseEstimation, PoseResult  # noqa: E402
 from pose.posture_buffer import PostureBuffer, PostureRecord  # noqa: E402
 from pose.posture_classifier import Posture, PostureTracker   # noqa: E402
-from reid.identity_buffer import IdentityBuffer               # noqa: E402
-from reid.identity_schema import Identity                     # noqa: E402
 from rules.rule_context import RuleContext                    # noqa: E402
 from rules.stillness_rule import StillnessRule                # noqa: E402
 from tracking.track_buffer import TrackBuffer                 # noqa: E402
@@ -59,7 +58,7 @@ BASE = {0: (200, 100), 5: (190, 150), 6: (210, 150), 7: (185, 220), 8: (215, 220
 _CONF = {0: .92, 5: .90, 6: .90, 7: .72, 8: .71, 9: .44, 10: .42,
          11: .88, 12: .87, 13: .55, 14: .54, 15: .28, 16: .27}
 _RNG = np.random.default_rng(4)
-_FRAME_W, _FRAME_H = 320, 520
+_FRAME_W, _FRAME_H = 640, 520
 
 
 def _kp17(coords: dict, jitter: bool = True) -> list[Keypoint]:
@@ -80,19 +79,21 @@ def _kp17(coords: dict, jitter: bool = True) -> list[Keypoint]:
     return out
 
 
-def _render(coords: dict) -> np.ndarray:
-    """A frame consistent with those keypoints, plus sensor noise. Without a real
-    frame the pixel channel cannot run, and no_motion is (correctly) HELD."""
+def _render(*bodies: dict) -> np.ndarray:
+    """A frame consistent with those keypoints (one dict per person), plus
+    sensor noise. Without a real frame the pixel channel cannot run, and
+    no_motion is (correctly) HELD."""
     img = np.full((_FRAME_H, _FRAME_W), 40, np.float32)
-    if 5 in coords and 11 in coords:
-        cx = int((coords[5][0] + coords[6][0]) / 2)
-        cy = int((coords[5][1] + coords[11][1]) / 2)
-        cv2.ellipse(img, (cx, cy), (46, 82), 0, 0, 360, 150, -1)
-    if 0 in coords:
-        cv2.circle(img, (int(coords[0][0]), int(coords[0][1])), 28, 175, -1)
-    for i in (9, 10, 13, 14, 15, 16):                 # limbs incl. the hands
-        if i in coords:
-            cv2.circle(img, (int(coords[i][0]), int(coords[i][1])), 13, 200, -1)
+    for coords in bodies:
+        if 5 in coords and 11 in coords:
+            cx = int((coords[5][0] + coords[6][0]) / 2)
+            cy = int((coords[5][1] + coords[11][1]) / 2)
+            cv2.ellipse(img, (cx, cy), (46, 82), 0, 0, 360, 150, -1)
+        if 0 in coords:
+            cv2.circle(img, (int(coords[0][0]), int(coords[0][1])), 28, 175, -1)
+        for i in (9, 10, 13, 14, 15, 16):             # limbs incl. the hands
+            if i in coords:
+                cv2.circle(img, (int(coords[i][0]), int(coords[i][1])), 13, 200, -1)
     img += _RNG.normal(0, 3.0, img.shape)
     return np.clip(img, 0, 255).astype(np.uint8)
 
@@ -100,38 +101,47 @@ def _render(coords: dict) -> np.ndarray:
 def _world(with_frames: bool = True):
     """Fresh buffers + context. `with_frames=False` simulates a device where the
     pixel channel cannot run."""
-    tracks, idents = TrackBuffer(), IdentityBuffer()
+    tracks = TrackBuffer()
     poses, postures = PoseBuffer(), PostureBuffer()
     frames = FrameBuffer() if with_frames else None
     ctx = RuleContext(frames=frames, detections=None, tracks=tracks, poses=poses,
-                      postures=postures, posture_tracker=PostureTracker(),
-                      identities=idents)
-    return ctx, tracks, idents, poses, postures, frames
+                      postures=postures, posture_tracker=PostureTracker())
+    return ctx, tracks, poses, postures, frames
+
+
+def _shift(coords: dict, dx: int) -> dict:
+    return {i: (x + dx, y) for i, (x, y) in coords.items()}
 
 
 def _tick(bufs, cam: str, tid: int, coords: dict,
-          posture: Posture = Posture.SITTING, conf: float = 0.9) -> None:
-    """One fresh sighting of the target on `cam` (all buffers stamped now)."""
-    _, tracks, idents, poses, postures, frames = bufs
+          posture: Posture = Posture.SITTING) -> None:
+    """One fresh sighting of one person on `cam` (all buffers stamped now)."""
+    _tick_people(bufs, cam, [(tid, coords, posture)])
+
+
+def _tick_people(bufs, cam: str, people: list) -> None:
+    """One fresh frame on `cam` showing these people: (track_id, coords,
+    posture) each, the i-th shifted 320 px right of the one before."""
+    _, tracks, poses, postures, frames = bufs
     now = clock.now()
     fid = next(_FID)
+    placed = [(tid, _shift(c, 320 * i), pos) for i, (tid, c, pos) in enumerate(people)]
     if frames is not None:
-        frames.update(cam, _render(coords), fid, now, 15.0)
+        frames.update(cam, _render(*(c for _, c, _ in placed)), fid, now, 15.0)
     tracks.update(TrackResult(
         camera_id=cam, frame_id=fid, timestamp=now,
         tracks=[Track(track_id=tid, camera_id=cam, frame_id=fid, timestamp=now,
-                      bbox=BoundingBox(x1=150, y1=80, x2=260, y2=480),
-                      confidence=0.9)]))
-    idents.update(Identity(track_id=tid, camera_id=cam, frame_id=fid,
-                           timestamp=now, recipient_id="ceravis-8",
-                           is_target=True, confidence=conf))
-    postures.update(PostureRecord(camera_id=cam, track_id=tid, posture=posture,
-                                  confidence=0.9, timestamp=now,
-                                  torso_angle_deg=30.0, knee_angle_deg=120.0))
+                      bbox=BoundingBox(x1=150 + 320 * i, y1=80, x2=260 + 320 * i, y2=480),
+                      confidence=0.9) for i, (tid, _, _) in enumerate(placed)]))
+    for tid, _, pos in placed:
+        postures.update(PostureRecord(camera_id=cam, track_id=tid, posture=pos,
+                                      confidence=0.9, timestamp=now,
+                                      torso_angle_deg=30.0, knee_angle_deg=120.0))
     poses.update(PoseResult(camera_id=cam, frame_id=fid, timestamp=now,
-                            poses=[PoseEstimation(track_id=None, camera_id=cam,
+                            poses=[PoseEstimation(track_id=tid, camera_id=cam,
                                                   frame_id=fid, timestamp=now,
-                                                  keypoints=_kp17(coords))]))
+                                                  keypoints=_kp17(c))
+                                   for tid, c, _ in placed]))
 
 
 def _run(rule, bufs, secs: float, frame, dt: float = 0.05) -> list:
@@ -208,10 +218,10 @@ def test_posture_changes_fire_nothing():
 
 
 def test_stale_camera_never_false_alarms():
-    # The recipient leaves camera A (its buffers freeze — active-camera-only
-    # never rewrites them) and stays ACTIVE on camera B. The rule must follow
-    # the fresh camera; acting on A's frozen snapshot would accumulate into a
-    # false CRITICAL no_motion.
+    # A person leaves camera A (its buffers freeze — an idle camera never
+    # rewrites them) and stays ACTIVE on camera B. The rule must follow the
+    # fresh camera; acting on A's frozen snapshot would accumulate into a false
+    # CRITICAL no_motion.
     rule = StillnessRule()
     rule.FRESH_SECS = 0.3                       # stale horizon on test scale
     bufs = _world()
@@ -222,7 +232,7 @@ def test_stale_camera_never_false_alarms():
         events += rule.evaluate(ctx)
         time.sleep(0.05)
     for k in range(24):                         # 1.2s ACTIVE on camera B only
-        _tick(bufs, "camB", 7, _wiggled(k), conf=0.95)
+        _tick(bufs, "camB", 7, _wiggled(k))
         events += rule.evaluate(ctx)
         time.sleep(0.05)
     kinds = [e.event_type for e in events]
@@ -261,9 +271,33 @@ def test_no_pixel_channel_holds_instead_of_false_alarming():
     events = _run(rule, bufs, 1.5, lambda k: (BASE, Posture.SITTING))
     kinds = [e.event_type for e in events]
     assert "no_motion" not in kinds and "no_motion_snapshot" not in kinds,         "no_motion must never fire on the pose channel alone"
-    v = rule.last_verdict
+    v = rule.status()[0]["verdict"]
     assert v is not None and not v.pixel_ready, "expected the pixel channel down"
     print(f"[no pixels] held, reason={v.reason!r}  PASS")
+
+
+def test_two_people_each_on_their_own_clock():
+    """Everyone is watched: of two people on one camera, the one who freezes
+    raises no_motion and the one who keeps moving does not. And with two people
+    seen, the routine no_transition is not narrated for either."""
+    rule = StillnessRule()
+    bufs = _world()
+    events = []
+    for k in range(int(1.5 / 0.05)):
+        _tick_people(bufs, "camA", [(1, BASE, Posture.SITTING),
+                                    (2, _wiggled(k), Posture.SITTING)])
+        events += rule.evaluate(bufs[0])
+        time.sleep(0.05)
+    by = [(e.event_type, e.track_id) for e in events]
+    print(f"[two people] events={by}")
+    assert ("no_motion", 1) in by, "the frozen person must raise no_motion"
+    assert all(tid == 1 for et, tid in by if et.startswith("no_motion")), (
+        "the moving person must never raise no_motion")
+    assert not any(et == "no_transition_snapshot" for et, _ in by), (
+        "with two people seen, no_transition is not narrated")
+    people = {(r["camera_id"], r["track_id"]) for r in rule.status()}
+    assert people == {("camA", 1), ("camA", 2)}, people
+    print("[two people] PASS")
 
 
 if __name__ == "__main__":
@@ -273,4 +307,5 @@ if __name__ == "__main__":
     test_stale_camera_never_false_alarms()
     test_pose_jitter_alone_never_blocks_no_motion()
     test_no_pixel_channel_holds_instead_of_false_alarming()
+    test_two_people_each_on_their_own_clock()
     print("ALL STILLNESS TESTS PASSED")

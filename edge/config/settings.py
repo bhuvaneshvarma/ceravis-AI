@@ -459,33 +459,24 @@ class Settings(BaseSettings):
     reid_negative_pool_max: int = 200
     reid_negative_veto_score: float = 0.70   # looks like a known non-target
 
-    # ---- Visitor motion snapshots (rules/visitor_rule.py) -----------
-    # A snapshot of anyone who is NOT the recipient, while they are MOVING.
-    # v1 fired on a fixed time cadence, so a visitor asleep on the sofa
-    # produced the same burst as one walking around; motion is the trigger now.
-    # A visitor is ANY fresh non-target track INCLUDING an unidentified one —
-    # v1 required an identity record, which made the people it most needed to
-    # capture invisible to it.
-    visitor_snapshots_enabled: bool = True
+    # ---- Person-moving snapshots (rules/person_motion_rule.py) --------
+    # A snapshot of anyone who is MOVING — everyone is "a person" (2.0).
+    # Motion is the trigger, not the clock: someone asleep on the sofa sends
+    # nothing, someone walking around is seen.
+    person_motion_snapshots_enabled: bool = True
     # Box-centre displacement as a fraction of box HEIGHT. Normalising by
     # height is what lets one threshold work at both ends of a room.
-    visitor_motion_frac: float = 0.04
+    person_motion_frac: float = 0.04
     # M-of-N, not N-consecutive: real movement is intermittent (someone pauses
     # mid-stride) while box jitter is independent tick to tick and cancels.
-    visitor_motion_window: int = 5
-    visitor_motion_hits: int = 2
-    # At most ONE visitor snapshot per this many seconds PER CAMERA, however
-    # many people are moving in that room (the least-recently-captured visitor
-    # takes the slot). Per camera, not per track: a busy room or one tracker ID
+    person_motion_window: int = 5
+    person_motion_hits: int = 2
+    # At most ONE snapshot per this many seconds PER CAMERA, however many
+    # people are moving in that room (the least-recently-captured person takes
+    # the slot). Per camera, not per track: a busy room or one tracker ID
     # switch would otherwise restart a per-track clock. Also caps outbox load.
-    # Override on a device with VISITOR_SNAPSHOT_INTERVAL_SECS in jetson.env.
-    visitor_snapshot_interval_secs: float = 60.0
-    # While the recipient is being re-found across cameras (a transition), a
-    # freshly-appeared unidentified person could be the recipient walking in.
-    # Hold their FIRST visitor snapshot this long to let ReID claim them, so the
-    # care recipient is never mislabelled a visitor during a handoff. Only
-    # applies during an active search; ordinary visitors are unaffected.
-    visitor_identity_grace_secs: float = 2.0
+    # Override on a device with PERSON_MOTION_INTERVAL_SECS in jetson.env.
+    person_motion_interval_secs: float = 60.0
 
     # ---- Crop quality gate (reid/crop_quality.py) -------------------
     # Refuse to embed a crop that cannot support a decision. Most catastrophic
@@ -954,11 +945,13 @@ class Settings(BaseSettings):
     # outbox spools its own copy of the bytes. See EventStore.sweep_retention.
     event_retention_days: int = 14
     rest_zone_keywords: str = "bed,couch,sofa,recliner,chair,bench,lounge"
-    # Room-to-room moves (LocationRule): after the recipient leaves view,
-    # the previous room stays valid as the transition origin for this long (an
-    # uncovered hallway between two cameras) — beyond it the trail is dropped
-    # and the next sighting starts fresh with no transition event.
-    room_transition_max_gap_secs: float = 600.0
+    # Room-to-room moves (LocationRule): after a person leaves view, the room
+    # they left stays a possible origin for this long — the walk through an
+    # uncovered hallway between two cameras. Nobody is recognised, so the move
+    # is read from timing: someone settling in another room within this gap
+    # moved from there. Kept short (a walk between rooms, not a visit), so a
+    # different person arriving much later is not taken for the one who left.
+    room_transition_max_gap_secs: float = 120.0
 
     # ---- CERAVIS application server (cloud) ------------------------
     # The Spring app that owns user accounts. Setup verifies the operator's email
@@ -1002,19 +995,18 @@ class Settings(BaseSettings):
     # port. Blank = LAN-direct: auto-derive from the host the browser used and hit
     # MediaMTX's WebRTC port on the device. Fleet mode requires edge_id set too.
     device_stream_base: str = ""
-    # ALERT + snapshot event types (recipient-gated). Falls + the CRITICAL
+    # ALERT + snapshot event types, for everyone. Falls + the CRITICAL
     # no-motion welfare alert.
     cloud_alert_event_types: str = "fall,no_motion"
-    cloud_alert_recipient_only: bool = True
     cloud_alert_severities: str = "critical,warning"   # fallback if event_types is blank
     # Snapshot-ONLY event types (no saveAlert): posture transitions, the two
     # long-dwell bursts (no_motion_snapshot / no_transition_snapshot), and the
-    # recipient's zone/room moves (area_transition / room_transition).
+    # zone/room moves (area_transition / room_transition), and person-moving.
     cloud_snapshot_event_types: str = (
         "standing_up,sitting_down,walking_started,walking_stopped,"
         "no_motion_snapshot,no_transition_snapshot,"
         "area_transition,room_transition,"
-        "visitor_motion_snapshot")
+        "person_motion_snapshot")
 
     # ---- Device status heartbeat (edge -> app server presence) ------
     # A tiny periodic POST telling the app server this device is ALIVE and which
@@ -1140,7 +1132,7 @@ class Settings(BaseSettings):
     stillness_burst_count: int = 15              # for 15 minutes (-> 75-min slot)
     pose_move_frac: float = 0.15                 # keypoint drift (×torso length) = MOTION
 
-    # ---- Target motion detector (rules/target_motion.py) -------------
+    # ---- Person motion detector (rules/person_motion.py) -------------
     # Replaces the old max-over-keypoints statistic, which called 72.9% of ticks
     # "motion" on a genuinely motionless person and made no_motion unreachable.
     # POSE channel — gross body movement only. Pose cannot resolve a seated

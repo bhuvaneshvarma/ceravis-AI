@@ -381,14 +381,6 @@ def _warnings(g: dict) -> list[tuple[str, str | None, str]]:
     monitor = getattr(st, "system_monitor", None)
     if monitor is not None:
         out.extend(("hardware", None, p) for p in monitor.problems())
-    # The whole chain below detection (tracking, ReID, pose, falls, no-motion)
-    # is gated on an enrolled gallery. It can be empty on purpose — removing the
-    # recipient's embeddings is how the AI is switched off today — but either way
-    # the device is not watching for falls, and status must say so plainly.
-    gallery = getattr(st, "gallery", None)
-    if gallery is not None and gallery.size == 0 and account_recipient():
-        out.append(("ai", None, "AI chain off — no enrolled embeddings, so tracking, "
-                                "fall and no-motion detection are not running"))
     cloud = g["cloud"]
     # Before the upload symptoms below: a missing key is their cause, and with
     # the old revoked key only sign-in fails at first — this line says why.
@@ -533,9 +525,9 @@ def _network_part(internet_warnings: list[str]) -> dict:
 
 def _ai_part(st, cameras_running: bool, rule_warnings: list[str]) -> dict:
     """Is the device really watching: the detector running and analysing frames,
-    and the chain behind it (tracking, pose, falls, no-motion) switched on."""
+    and the chain behind it (tracking, pose, falls, no-motion) running — for
+    everyone it sees."""
     runner = getattr(st, "detection_runner", None)
-    gallery = getattr(st, "gallery", None)
     metrics = getattr(st, "metrics_registry", None)
     last = getattr(runner, "last_inference_time", None)
     age = (clock.now() - last).total_seconds() if last else None
@@ -548,30 +540,21 @@ def _ai_part(st, cameras_running: bool, rule_warnings: list[str]) -> dict:
     elif stale:
         warnings.insert(0, f"AI detection has analysed no frame for "
                            f"{(age or AI_STALE_SECS) / 60:.0f} min although cameras deliver video")
-    size = getattr(gallery, "size", None)
     return {
         "state": OUTAGE if stopped or stale else _judged(warnings),
         "detector_running": not stopped,
         "last_analysis_age_secs": _rounded(age),
-        "gallery_size": size,
-        "fall_detection": bool(getattr(st, "rule_engine", None) is not None and size),
+        "fall_detection": getattr(st, "rule_engine", None) is not None,
         "pipelines": metrics.snapshot_all() if metrics is not None else [],
         "warnings": warnings,
     }
 
 
 def _setup_part(st, cameras: list[dict]) -> dict:
-    """Is this device set up to watch over someone? A care recipient assigned
-    (and their pictures enrolled — the AI part warns when not), and cameras
-    added. Says so in a line, so a fleet shows at once which devices run but
-    serve nobody yet. Never names the person."""
-    gallery = getattr(st, "gallery", None)
-    if account_recipient() is None:
-        recipient = "not_assigned"
-    elif not getattr(gallery, "size", 0):
-        recipient = "not_enrolled"
-    else:
-        recipient = "assigned"
+    """Is this device set up to watch over someone? A care recipient assigned,
+    and cameras added. Says so in a line, so a fleet shows at once which devices
+    run but serve nobody yet. Never names the person."""
+    recipient = "not_assigned" if account_recipient() is None else "assigned"
     warnings = []
     if recipient == "not_assigned":
         warnings.append("no care recipient assigned yet — sign in on this device and assign one")
