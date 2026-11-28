@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
     out, did = update()
     check("pulled; ceravis restarted and NOTHING else asked of sudo",
           (bench / "edge/main.py").read_text() == "x = 2\n"
-          and did.strip().splitlines() == ["sudo systemctl restart ceravis"], did)
+          and did.strip().splitlines() == ["sudo systemctl restart ceravis.service"], did)
     check("...and it says the app answers again with its version and commit",
           'the app answers again: {"version":"1.3.0","code":{"commit":"abc1234"}}' in out, out)
     check("never the edge_id, a unit or apt",

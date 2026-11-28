@@ -77,7 +77,7 @@ find edge -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 echo
 if [ "$RESTART_APP" = 1 ]; then
     echo "Restarting the app (ceravis)..."
-    sudo systemctl restart ceravis
+    sudo systemctl restart ceravis.service    # the bench's sudoers rule allows exactly this
     HEALTH=""
     for _ in $(seq 1 90); do
         HEALTH="$(curl -fsS -m 2 http://127.0.0.1:8000/health 2>/dev/null || true)"
