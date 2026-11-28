@@ -9,6 +9,14 @@ Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
 no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
 phase is listed here by its code as it lands.
 
+- **3F stop-gap (2026-11-28, temporary):** `CERAVIS_API_DATA_CALLS_API_KEY=true`
+  in `jetson.env`. The data calls (saveCamera, saveAlert, saveSnapshot,
+  recordings/event …) carry the API key in `X-API-Key`, unsigned, as 1.4.0 did,
+  because after a re-sign-in the app server refuses the device key it has just
+  confirmed. Sign-in stays signed, so a stranded device cannot sign in until the
+  app server resets its key. Set it back to `false` once the app server keeps
+  a renewed key.
+
 ## 1.5.1 — 2026-11-28 (`dev_ceravis1.1`)
 
 The one 1.1 branch keeps everything 1.1 had: the fleet agent's code, installer,

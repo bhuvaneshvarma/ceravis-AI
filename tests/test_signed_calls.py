@@ -24,7 +24,10 @@ the edge's own code:
      from the reply's Date header, signed again and accepted; small gaps are
      left alone;
   7. the wire log holds the request as sent (deviceId in it) and no key;
-  8. posture images are fetched only from https links on Amazon S3.
+  8. posture images are fetched only from https links on Amazon S3;
+  9. the stop-gap (CERAVIS_API_DATA_CALLS_API_KEY): the data calls carry the API
+     key in X-API-Key, unsigned, and need no device key; sign-in stays signed;
+     a wrong key is refused; off again = signed again.
 
     python tests/test_signed_calls.py
 """
@@ -64,6 +67,7 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 DEVICE = identity().name
 DEVICE_KEY = "3c9f" * 16                       # a dummy device key, 64 hex
+API_KEY = "test-api-key-not-a-real-one"       # the key the stand-in server issued
 PATIENT = 5012
 WINDOW = 5.0                                   # the server's timestamp window, seconds
 
@@ -95,13 +99,25 @@ class AppServer:
         self.tamper = self.unsigned = False
         self.zoning_stored = False
         self.assigned = True                   # the device's patient is PATIENT
+        # The live app server's data calls, 2026-11-28: an UNSIGNED request
+        # carrying the right API key in X-API-Key is taken too (a wrong one: 401).
+        self.legacy = False
 
     def handle(self, method, path, headers, raw):
         ts = headers.get(ceravis_api.HDR_TIMESTAMP) or ""
         sig = headers.get(ceravis_api.HDR_SIGNATURE) or ""
         seen = {"path": path, "method": method, "api_key": headers.get("X-API-Key"),
-                "idem": headers.get("Idempotency-Key"), "sig": sig}
+                "idem": headers.get("Idempotency-Key"), "sig": sig, "ts": ts}
         self.seen.append(seen)
+        if self.legacy and headers.get("X-API-Key") and not ts and not sig:
+            body, _ = self._body(headers, raw, seen)
+            if headers.get("X-API-Key") != API_KEY:
+                return 401, None, {"code": 0, "data": None, "message": "Invalid signature"}
+            if body.get("deviceId") != DEVICE:
+                return 401, None, {"code": 0, "data": None, "message": "Device not registered"}
+            data = ({"alertId": self.alerts.setdefault(seen["idem"], 9000 + len(self.alerts))}
+                    if path == "saveAlert" else None)
+            return 200, None, {"code": 1, "data": data, "message": "OK"}
         try:
             fresh = abs(time.time() + self.skew - float(ts)) <= WINDOW
         except ValueError:
@@ -110,6 +126,11 @@ class AppServer:
             return 401, None, {"code": 0, "data": None, "message": "Invalid or expired timestamp"}
         if headers.get("X-API-Key") or headers.get("X-Ceravis-Device"):
             return 400, None, {"code": 0, "data": None, "message": "no API key, no device header"}
+        body, payload = self._body(headers, raw, seen)
+        return self._checked(path, body, payload, ts, sig, seen)
+
+    @staticmethod
+    def _body(headers, raw, seen):
         ctype = headers.get("Content-Type") or ""
         if ctype.startswith("multipart/form-data"):
             msg = BytesParser(policy=HTTP).parsebytes(
@@ -126,6 +147,9 @@ class AppServer:
             body, payload = json.loads(raw), raw
             seen["body"] = body
             seen["first_key"] = next(iter(body), None)
+        return body, payload
+
+    def _checked(self, path, body, payload, ts, sig, seen):
         if body.get("deviceId") != DEVICE:
             return 401, None, {"code": 0, "data": None, "message": "Device not registered"}
         if not ceravis_api._signed_by(DEVICE_KEY, ts, payload, sig):
@@ -185,7 +209,9 @@ class _Handler(BaseHTTPRequestHandler):
 SERVER = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
 threading.Thread(target=SERVER.serve_forever, daemon=True).start()
 settings.ceravis_api_base_url = f"http://127.0.0.1:{SERVER.server_address[1]}/ch"
-settings.ceravis_api_key = "test-api-key-not-a-real-one"
+settings.ceravis_api_key = API_KEY
+# jetson.env may have the stop-gap on; sections 1-8 are the signed path, 9 the stop-gap.
+settings.ceravis_api_data_calls_api_key = False
 KEY_FILE = _TMP / ceravis_api.EDGE_KEY_FILE
 
 
@@ -355,6 +381,57 @@ for url, want in (("https://ceravis-media.s3.amazonaws.com/p/77.jpg?X-Amz-Signat
                   ("https://169.254.169.254/latest/meta-data", False),
                   ("file:///etc/passwd", False), ("", False)):
     check(f"{url or '(empty)'} -> {'fetched' if want else 'refused'}", _cloud_storage_link(url) is want)
+
+# --------------------------------------------------------------------------
+print("\n9. the stop-gap: data calls with the API key, unsigned; sign-in stays signed")
+APP.legacy = True
+settings.ceravis_api_data_calls_api_key = True
+stranded = KEY_FILE.read_text(encoding="utf-8")
+KEY_FILE.unlink()                       # as good as a key the server no longer holds
+before = len(APP.seen)
+results = {
+    "saveCamera": raises(lambda: ceravis_api.save_cameras([CAM])),
+    "saveAlert": raises(lambda: ceravis_api.save_alert("FALL", "Fall detected", idempotency_key="job-9")),
+    "recordings/event": raises(lambda: ceravis_api.send_recording_event(SEGMENT)),
+    "saveSnapshot": raises(lambda: ceravis_api.save_snapshot("Fall detected", "CAM_01", image=b"\xff\xd8s",
+                                                             category="FALL", idempotency_key="job-10")),
+}
+sent = APP.seen[before:]
+check("four data calls with no device key at all: each accepted",
+      not any(results.values()) and [s["path"] for s in sent] == list(results), str(results))
+check("...each carried the API key in X-API-Key, and no timestamp, no signature",
+      all(s["api_key"] == settings.ceravis_api_key and not s["ts"] and not s["sig"] for s in sent))
+check("...still naming the device by deviceId (body, and the snapshot's form field)",
+      all(s["body"]["deviceId"] == DEVICE for s in sent[:3]) and sent[3]["fields"]["deviceId"] == DEVICE)
+KEY_FILE.write_text(stranded, encoding="utf-8")
+ceravis_api.send_otp("carer@example.com")
+check("sign-in (sendOtp) stays signed with the device key: no API key on it",
+      APP.seen[-1]["path"] == "sendOtp" and not APP.seen[-1]["api_key"] and APP.seen[-1]["sig"]
+      and APP.seen[-1]["ts"])
+real = settings.ceravis_api_key
+settings.ceravis_api_key = "a-wrong-api-key"
+exc = raises(lambda: ceravis_api.save_alert("FALL", "x", idempotency_key="job-11"))
+settings.ceravis_api_key = real
+check("a wrong API key: the server's 401 is an error (the outbox keeps the alert)",
+      exc is not None and exc.status == 401, str(exc))
+settings.ceravis_api_key = ""
+exc = raises(lambda: ceravis_api.save_alert("FALL", "x"))
+settings.ceravis_api_key = real
+check("no API key installed: refused on the device, nothing sent",
+      exc is not None and exc.status == 401 and "install_api_key" in str(exc))
+settings.ceravis_api_require_signed_replies = True
+exc = raises(lambda: ceravis_api.save_cameras([CAM]))
+settings.ceravis_api_require_signed_replies = False
+check("a reply to an unsigned call cannot be checked: refused once signed replies are required",
+      exc is not None and str(exc) == ceravis_api._UNVERIFIED)
+settings.ceravis_api_data_calls_api_key = False
+exc = raises(lambda: ceravis_api.save_cameras([CAM]))
+check("the stop-gap off again: the next data call is signed with the device key, no API key",
+      exc is None and not APP.seen[-1]["api_key"] and APP.seen[-1]["sig"], str(exc))
+APP.legacy = False
+wire = (_TMP / ceravis_api._WIRE_FILE).read_text(encoding="utf-8")
+check("the wire log still holds no API key and no device key",
+      settings.ceravis_api_key not in wire and DEVICE_KEY not in wire)
 
 SERVER.shutdown()
 print()
