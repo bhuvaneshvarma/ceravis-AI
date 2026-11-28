@@ -239,6 +239,88 @@ def test_departed_tracks_are_forgotten():
     print("[forget] PASS")
 
 
+# ---- hidden hips, jitter and the torso angle ------------------------------
+# The fall pose with the hips hidden (a duvet, a bed edge, a carer in front).
+HIDDEN = {k: v for k, v in FALLEN.items() if k not in (11, 12)}
+# The fall pose with the torso at 50 deg: a jittery read just under the 60 deg
+# threshold (same shoulders and head, hips swung up).
+JITTER = {**FALLEN, 11: (276.6, 514.3), 12: (286.6, 516.3)}
+
+
+def _feed_seq(tracker, cam, tid, seq, t0, dt=0.1, fq=floor_q):
+    """Feed one pose per entry; True if a fall fired on any of them."""
+    t, fired = t0, False
+    for coords in seq:
+        f, t = _feed(tracker, cam, tid, coords, t, 1, dt=dt, fq=fq)
+        fired = fired or f
+    return fired, t
+
+
+def test_hidden_hips_hold_the_streak():
+    # One frame without hips used to END the horizontal streak, so a fall with
+    # the hips hidden every other frame never confirmed.
+    tr = PostureTracker()
+    _, t1 = _feed(tr, "c", 20, STANDING, clock.now(), 10)
+    fired, _ = _feed_seq(tr, "c", 20, [FALLEN, HIDDEN] * 4, t1)
+    print(f"[hidden-hips] confirmed={fired}")
+    assert fired, "hidden-hip frames must hold the streak, not end it"
+    print("[hidden-hips] PASS")
+
+
+def test_jitter_frame_holds_the_streak():
+    tr = PostureTracker()
+    _, t1 = _feed(tr, "c", 21, STANDING, clock.now(), 10)
+    fired, _ = _feed_seq(tr, "c", 21, [FALLEN, JITTER] * 4, t1)
+    print(f"[jitter] confirmed={fired}")
+    assert fired, "a 50 deg jitter frame must hold the streak, not end it"
+    print("[jitter] PASS")
+
+
+def test_upright_frame_still_ends_the_streak():
+    # Only a CLEAR upright frame ends a streak — and it still does.
+    tr = PostureTracker()
+    _, t1 = _feed(tr, "c", 22, STANDING, clock.now(), 10)
+    fired, _ = _feed_seq(tr, "c", 22, [FALLEN, FALLEN, STANDING] * 3, t1)
+    print(f"[upright-ends] confirmed={fired}")
+    assert not fired, "an upright frame between must end the streak"
+    print("[upright-ends] PASS")
+
+
+def test_a_hold_expires():
+    # Hidden for longer than fall_hold_secs: the unconfirmed streak is stale.
+    from config.settings import settings
+    tr = PostureTracker()
+    _, t1 = _feed(tr, "c", 23, STANDING, clock.now(), 10)
+    n = int(settings.fall_hold_secs / 0.1) + 5
+    fired, _ = _feed_seq(tr, "c", 23, [FALLEN, FALLEN] + [HIDDEN] * n + [FALLEN], t1)
+    print(f"[hold-expires] confirmed={fired}")
+    assert not fired, "a streak held past fall_hold_secs must start again"
+    print("[hold-expires] PASS")
+
+
+def _angle(coords):
+    from pose.posture_classifier import classify_frame
+    pose = PoseEstimation(track_id=1, camera_id="c", frame_id=0,
+                          timestamp=clock.now(), keypoints=_kp(coords))
+    return classify_frame(pose).torso_angle_deg
+
+
+def test_torso_angle():
+    # Lying across the view with the right shoulder and the left hip hidden:
+    # the old midpoint torso ran from one shoulder to the middle of the hips.
+    across = {5: (200, 400), 11: (300, 400), 12: (300, 450), 0: (150, 400)}
+    # Lying head toward the camera: the shoulders BELOW the hips in the image.
+    toward = {0: (220, 500), 5: (200, 450), 6: (240, 450), 11: (200, 300), 12: (240, 300)}
+    # Upright but foreshortened (a high camera): shoulders a little below hips.
+    short = {0: (220, 290), 5: (200, 305), 6: (240, 305), 11: (200, 300), 12: (240, 300)}
+    a, b, c = _angle(across), _angle(toward), _angle(short)
+    print(f"[angle] across={a:.1f} head-toward-camera={b:.1f} foreshortened={c:.1f}")
+    assert a >= 85.0, "a body lying across the view must read horizontal"
+    assert b >= 90.0, "shoulders below the hips must not read upright"
+    assert c <= 30.0, "a small upward hip offset is a foreshortened upright torso"
+    print("[angle] PASS")
+
+
 if __name__ == "__main__":
     test_fall_fires_immediately()
     test_recovered_fall_still_fires()
@@ -252,4 +334,9 @@ if __name__ == "__main__":
     test_rolling_off_a_bed_fires()
     test_hip_drop_off_restores_any_horizontal()
     test_departed_tracks_are_forgotten()
+    test_hidden_hips_hold_the_streak()
+    test_jitter_frame_holds_the_streak()
+    test_upright_frame_still_ends_the_streak()
+    test_a_hold_expires()
+    test_torso_angle()
     print("ALL FALL-FSM TESTS PASSED")

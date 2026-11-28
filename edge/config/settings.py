@@ -500,6 +500,15 @@ class Settings(BaseSettings):
     # single frame or a burst of them) — together with the hip drop below.
     fall_confirm_secs: float = 0.4
     fall_cooldown_secs: float = 30.0
+    # A frame with no torso (hips or shoulders hidden by a duvet, a bed edge, a
+    # carer) or a torso in the jitter band just under fall_torso_angle_deg
+    # (within this many degrees) is no evidence either way: it HOLDS a fall
+    # streak instead of ending it. One 10 px hip jitter on a 40 px torso moves
+    # the angle 7-14 deg, and a single such frame used to restart the streak.
+    fall_angle_hysteresis_deg: float = 15.0
+    # ...for at most this long since the streak's last horizontal frame. A
+    # confirmed fall stays FALLEN until the person is seen upright.
+    fall_hold_secs: float = 2.0
     # ---- Fall: detection IS the alert (prioritised, no wait) ---------
     # A confirmed FALLEN label (fall_confirmation_frames of ~horizontal torso)
     # whose head is at/near the ground raises the fall alert the instant it is

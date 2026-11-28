@@ -130,6 +130,35 @@ def _angle_from_vertical(top: tuple[float, float],
     return abs(math.degrees(math.atan2(abs(dx), abs(dy))))
 
 
+def _torso_angle(kps, shoulder, hip, span: float) -> float:
+    """The torso's angle from UPRIGHT: 0 = shoulders straight above the hips,
+    90 = horizontal, up to 180 = inverted (shoulders below the hips).
+
+    Built from SAME-SIDE vectors (left shoulder -> left hip, right -> right),
+    averaged: averaging the two shoulders and the two hips separately turns a
+    left-shoulder / right-hip pair into a diagonal "torso" (a body lying across
+    the view at 90 deg read 70.7 deg). Only when no same-side pair is confident
+    are the midpoints used.
+
+    Direction counts: a body lying head-toward-the-camera shows its shoulders
+    BELOW its hips in the image, which the unsigned angle read as upright. A
+    small upward hip offset (under 0.3 shoulder widths) is a foreshortened,
+    near-vertical torso, not an inverted one, and keeps its unsigned reading."""
+    vecs = [(kps[h][0] - kps[sh][0], kps[h][1] - kps[sh][1])
+            for sh, h in ((LEFT_SHOULDER, LEFT_HIP), (RIGHT_SHOULDER, RIGHT_HIP))
+            if kps[sh][2] >= _MIN_KP_CONF and kps[h][2] >= _MIN_KP_CONF]
+    if vecs:
+        vx = sum(v[0] for v in vecs) / len(vecs)
+        vy = sum(v[1] for v in vecs) / len(vecs)
+    else:
+        vx, vy = hip[0] - shoulder[0], hip[1] - shoulder[1]
+    if vx == 0 and vy == 0:
+        return 0.0
+    if vy < 0 and -vy < 0.3 * span:
+        vy = -vy                       # foreshortened, not inverted
+    return math.degrees(math.atan2(abs(vx), vy))
+
+
 # =====================================================================
 # Per-frame classification (stateless)
 # =====================================================================
@@ -147,7 +176,6 @@ def classify_frame(pose: PoseEstimation, frame_h: int = 0) -> PostureResult:
 
     sx, sy, _ = shoulder
     hx, hy, _ = hip
-    torso_ang = _angle_from_vertical((sx, sy), (hx, hy))
 
     # Head reference (top of the body): nose/eyes/ears, fallback to shoulders.
     head = _avg_point([kps[NOSE], kps[LEFT_EYE], kps[RIGHT_EYE],
@@ -180,6 +208,7 @@ def classify_frame(pose: PoseEstimation, frame_h: int = 0) -> PostureResult:
     if span < 1.0:
         span = body_ref
     span = max(span, 1.0)
+    torso_ang = _torso_angle(kps, shoulder, hip, span)
 
     # Knee angle (hip-knee-ankle) — a JOINT angle, so it is view-invariant: it
     # reads the same whether the camera is level or ceiling-mounted at a tilt.
@@ -304,6 +333,8 @@ class _TrackState:
     fall_down: bool = False              # DOWN: streak-confirmed horizontal (label)
     fall_alerted: bool = False           # latch: one alert per fall episode
     fall_confirmed_pending: bool = False # a fall to emit (drained by confirm_fall)
+    fall_last: datetime | None = None    # the streak's last horizontal frame
+    fall_peak: tuple | None = None       # (highest hip y, torso px) frozen at the streak's start
     born: datetime | None = None         # first pose seen for this track
 
 
@@ -647,19 +678,38 @@ class PostureTracker:
         The near-floor check is the ONE discriminator kept, to separate a fall
         (head drops to the ground) from bending over (torso horizontal but head
         still high) — draw a floor zone so that check has teeth. With no floor
-        zone drawn a confirmed horizontal is taken as a fall (fail loud)."""
+        zone drawn a confirmed horizontal is taken as a fall (fail loud).
+
+        Only a CLEAR upright frame ends a streak. A frame with no torso (hips
+        or shoulders hidden by a duvet, a bed edge, a carer) and a frame in the
+        jitter band just under the angle threshold are no evidence either way:
+        they HOLD the streak — a streak not yet confirmed for at most
+        fall_hold_secs since its last horizontal frame, a confirmed DOWN until
+        the person is seen upright. The pre-fall hip height is frozen when the
+        streak begins, so hidden frames cannot let it slide out of the
+        fall_descent_window_secs window."""
         # ---- DOWN: the label-level state ----------------------------
+        no_torso = raw.hip_y <= 0.0
         if raw.posture == Posture.FALLEN:      # torso ~horizontal this frame
             if st.fall_streak == 0:
                 st.fall_since = ts
+                st.fall_peak = self._hip_peak(camera_id, track_id, st, raw, ts)
             st.fall_streak += 1
-        else:
-            st.fall_streak = 0
+            st.fall_last = ts
+        elif no_torso or raw.torso_angle_deg >= (settings.fall_torso_angle_deg
+                                                 - settings.fall_angle_hysteresis_deg):
+            if (st.fall_streak and not st.fall_down and st.fall_last is not None
+                    and (ts - st.fall_last).total_seconds() > settings.fall_hold_secs):
+                st.fall_streak, st.fall_peak = 0, None      # a stale, unconfirmed streak
+        else:                                  # clearly upright: the streak ends
+            st.fall_streak, st.fall_peak = 0, None
             st.fall_down = False
         if (_held(st.fall_streak, st.fall_since, ts, settings.fall_confirmation_frames,
-                  settings.fall_confirm_secs) and not st.fall_down):
+                  settings.fall_confirm_secs) and not st.fall_down and not no_torso):
             need = settings.fall_min_hip_drop
             st.fall_down = need <= 0 or self._hip_drop(camera_id, track_id, st, raw, ts) >= need
+        if no_torso:
+            return                             # no head/hip to judge: change nothing
 
         near = floor_query(raw.head_x, raw.head_y) if floor_query is not None else None
         near_ok = (near is True) or (near is None and not settings.fall_require_near_floor)
@@ -674,14 +724,21 @@ class PostureTracker:
 
     def _hip_drop(self, camera_id: str, track_id: int, st: _TrackState,
                   raw: PostureResult, ts: datetime) -> float:
-        """How far the hips now sit below their highest point in the last
-        fall_descent_window_secs, in torso lengths. A fall carries the hips to
-        the ground; bending over or slumping onto a desk pivots about hips that
-        stay put. A track younger than the window — a fall is exactly when a
-        tracker tends to swap ids — also reads the tracks it may have replaced:
-        this camera's tracks last seen before it appeared, with hips within
-        reach of this spot. Someone still in view beside them is another person
-        and never lends their height."""
+        """How far the hips now sit below their highest point before the fall
+        (frozen when the horizontal streak began — see _hip_peak), in torso
+        lengths. A fall carries the hips to the ground; bending over or
+        slumping onto a desk pivots about hips that stay put."""
+        top, ref = st.fall_peak or self._hip_peak(camera_id, track_id, st, raw, ts)
+        return (raw.hip_y - top) / max(ref, raw.body_ref_px, 1.0)
+
+    def _hip_peak(self, camera_id: str, track_id: int, st: _TrackState,
+                  raw: PostureResult, ts: datetime) -> tuple[float, float]:
+        """(highest hip y, torso px) over the last fall_descent_window_secs. A
+        track younger than the window — a fall is exactly when a tracker tends
+        to swap ids — also reads the tracks it may have replaced: this camera's
+        tracks last seen before it appeared, with hips within reach of this
+        spot. Someone still in view beside them is another person and never
+        lends their height."""
         horizon = ts - timedelta(seconds=settings.fall_descent_window_secs)
         young = st.born is None or st.born > horizon
         born = st.born or ts
@@ -695,7 +752,7 @@ class PostureTracker:
             for t, x, y, r in other.last_hips:
                 if t >= horizon and (tid == track_id or abs(x - raw.hip_x) <= reach):
                     top, ref = min(top, y), max(ref, r)
-        return (raw.hip_y - top) / max(ref, 1.0)
+        return top, ref
 
     def _forget_stale(self, now: datetime) -> None:
         """Drop tracks unseen for STALE_SECS. Track ids only grow (hundreds a
