@@ -12,12 +12,12 @@
 # send_to_device.sh, setup/usb/). A path the merge added or changed there is
 # removed too, so nothing dev-only can ride along. Stops on a real conflict.
 #
-# DEV / PROD: dev_ceravis1.1 / prod_ceravis1.1 (override with DEV=… PROD=…).
+# DEV / PROD: dev1_ceravis1.1 / prod_ceravis1.1 (override with DEV=… PROD=…).
 # =============================================================
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEV="${DEV:-dev_ceravis1.1}"; PROD="${PROD:-prod_ceravis1.1}"
+DEV="${DEV:-dev1_ceravis1.1}"; PROD="${PROD:-prod_ceravis1.1}"
 PUSH=0
 [ "${1:-}" = "--push" ] && PUSH=1
 KEEP='^(setup/make_release\.sh|setup/send_to_device\.sh|setup/usb/)'

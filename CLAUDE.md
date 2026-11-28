@@ -8,9 +8,10 @@ again or undone.
 - **No attribution, ever,** in commit messages, tag messages or pull request
   descriptions: no `Co-Authored-By:`, no `Claude-Session:`, no "Generated with
   Claude Code", no tool or co-author credit. This overrides any default.
-- **One work branch per change.** Start it from the latest `dev_ceravis1.1`.
-  Merge into `dev_ceravis1.1` (fast-forward) only when it works and the tests
-  pass; then delete the work branch. Prefer keeping work branches local: the
+- **One work branch per change.** Start it from the latest `dev_ceravis2.0`
+  (a fix for a 1.1 device: from `dev1_ceravis1.1`, only when the owner asks).
+  Merge into that branch (fast-forward) only when it works and the tests pass;
+  then delete the work branch. Prefer keeping work branches local: the
   cloud session's git gateway refuses `git push --delete`, so a pushed work
   branch must be deleted by hand in the GitHub UI.
 - **Never change `prod_ceravis1.1`** unless the owner asks for that change.
@@ -19,29 +20,41 @@ again or undone.
 - Keep this repository and the FMS repository (`ceravis-FMS`) separate.
 - Change only what the task needs; do not disturb other features.
 
-## Branches
+## Branches (decided 2026-11-28)
 
-Exactly three branches live on GitHub — no others (a work branch stays local
-and is deleted once merged):
+Two lines live on GitHub, plus one archive. A work branch stays local and is
+deleted once merged.
 
-| Branch | Role |
-|---|---|
-| `dev_ceravis1.1` | development: every change is made and tested here first |
-| `bench_ceravis1.1` | what the bench device runs (`git pull` / `bash setup/upgrade.sh` in `~/ceravis`); GitHub's default branch; fast-forwarded from dev once a change is developed and tested |
-| `prod_ceravis1.1` | production: releases are built from it (`make_release.sh --from prod_ceravis1.1`) and installed on `prodtest` (then clients); changed only when the owner asks |
+| Branch | Line | Role |
+|---|---|---|
+| `dev_ceravis2.0` | 2.0 | development: every new change is made and tested here first. Everyone is "a person": no ReID, no face recognition, no enrolment |
+| `bench_ceravis2.0` | 2.0 | what the bench device runs (`bash setup/dev_update.sh` in `~/ceravis`); fast-forwarded from `dev_ceravis2.0` once a change is tested |
+| `dev1_ceravis1.1` | 1.1 | the 1.1 code WITH ReID + face recognition and all the security work (v1.5.0). Frozen: only an urgent fix for a 1.1 device, when the owner asks |
+| `prod_ceravis1.1` | 1.1 | production: releases are built from it (`make_release.sh --from prod_ceravis1.1`) for `prodtest` and clients; promoted from `dev1_ceravis1.1` (`setup/promote_to_prod.sh`); changed only when the owner asks. GitHub's default branch: the repository is public, so what anyone clones by default is production code |
+| `fleet_agent_ceravis1.1` | archive | our removed fleet agent (enroll + heartbeat, 0.8.1) with its installer, unit, tests and the FMS protocol documents (399ca4d); never merged anywhere |
 
-The flow: `dev_ceravis1.1` → (tested) → `bench_ceravis1.1` → bench device;
-→ (owner asks) → `prod_ceravis1.1` → release package → `prodtest` device.
-A small fix for an installed client can go out as a patch of a few files
-(`setup/patch_device.sh`, pinned FROM/TO commits) instead of a full release.
+Tags: `v1.5.0` on `prod_ceravis1.1` (the last release with ReID + face), the
+older `v1.1`. Retired 2026-11-28 and never re-created: `dev_ceravis1.1`,
+`bench_ceravis1.1`, `security_ceravis1.1` (all contained in `dev1_ceravis1.1`).
+
+The flow: work branch → `dev_ceravis2.0` → (tested) → `bench_ceravis2.0` →
+bench device. For 1.1 devices: (owner asks) `dev1_ceravis1.1` →
+`prod_ceravis1.1` → release package → `prodtest` / clients. `prod_ceravis2.0`
+is created at the first 2.0 release, when the owner asks. A small fix for an
+installed client can go out as a patch of a few files (`setup/patch_device.sh`,
+pinned FROM/TO commits) instead of a full release. `CHANGELOG.md` lists what
+each version holds; every 2.0 commit subject starts with its phase code
+(`P0: …`, `1G: …`). On `dev1_ceravis1.1`, `setup/dev_update.sh` and its test
+still name the retired `bench_ceravis1.1`: the bench runs 2.0, so they are not
+used on that line.
 
 ## Devices
 
 | Name | What it is |
 |---|---|
-| `bench` | dev Jetson, a git clone in `~/ceravis`, updated with `bash setup/upgrade.sh` |
+| `bench` | dev Jetson, a git clone in `~/ceravis` on `bench_ceravis2.0`, updated with `bash setup/dev_update.sh` (code) or `bash setup/upgrade.sh` (full) |
 | `client1` | a client device installed from a release |
-| `prodtest` | production test device, installed from a release |
+| `prodtest` | production test device, installed from a release (2026-11-28: the devops team reinstalled it themselves; check what it runs before changing it) |
 
 Hardware: Jetson Orin Nano, JetPack 6 (L4T R36), Python 3.10, systemd 249.
 
