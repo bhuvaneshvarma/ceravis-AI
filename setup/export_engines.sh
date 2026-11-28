@@ -4,7 +4,7 @@
 # =============================================================
 # torch is ONLY needed to turn the downloaded weights into ONNX; inference runs
 # pure TensorRT. So the export tools live in a DISPOSABLE venv (CPU-only torch,
-# ultralytics, torchreid — never in the app's own environment), and the engines
+# ultralytics — never in the app's own environment), and the engines
 # are then built with JetPack's own trtexec in a fresh, torch-free process.
 #
 #   bash setup/export_engines.sh              on the device: ONNX (when missing)
@@ -39,10 +39,10 @@ fi
 echo "== export tools (CPU-only torch; inference never uses torch) =="
 vpy -c "import torch" 2>/dev/null \
     || vpy -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-# ultralytics for YOLO26; torchreid (+ what it imports) for the ReID model;
+# ultralytics for YOLO26 (the only models: nothing is recognised in 2.0);
 # pydantic-settings so export_models.py reads the app's own settings.
 vpy -m pip install "ultralytics>=8.4,<9" onnx onnxslim pydantic-settings \
-    "torchreid==0.2.5" gdown tensorboard matplotlib "scipy>=1.10" opencv-python-headless
+    "scipy>=1.10" opencv-python-headless
 
 # Model settings from the app's config, so the script and the app agree.
 set -a
@@ -64,4 +64,3 @@ echo "== pass 2: TensorRT engines (fresh torch-free process) =="
 
 echo
 echo "Engines in $(models_dir)/. Optional cleanup: rm -rf $VENV"
-echo "A new ReID engine: restart ceravis, then re-enroll (or re-queue) a recipient."

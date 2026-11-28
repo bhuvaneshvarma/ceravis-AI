@@ -1,13 +1,13 @@
 """
-Process-wide settings that must be in place BEFORE numpy, faiss or scipy are
+Process-wide settings that must be in place BEFORE numpy or scipy are
 imported — so every entry point (serve.py, main.py, a tool) calls
 cap_math_threads() as its very first statement. This module imports nothing
 heavy itself.
 
 Math-library worker pools: ONE thread each. Each bundled OpenBLAS (pip numpy,
-faiss-cpu, apt scipy) and each OpenMP runtime otherwise sizes itself to every
-core and BUSY-WAITS between the tiny matrix jobs that tracking / ReID / FAISS
-issue dozens of times a second. Measured on the bench (2026-09-23): 5 spinning
+apt scipy) and each OpenMP runtime otherwise sizes itself to every core and
+BUSY-WAITS between the tiny matrix jobs that tracking and the rules issue
+dozens of times a second. Measured on the bench (2026-09-23): 5 spinning
 pool threads ≈ 2.9 of the 6 cores, for work that takes microseconds. Our
 concurrency comes from our own runner threads, not from splitting a
 100-vector search across cores. setdefault: the unit/env can still override

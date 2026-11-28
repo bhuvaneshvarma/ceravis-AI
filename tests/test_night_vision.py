@@ -102,9 +102,6 @@ check("a barely-coloured frame lands in the dead band",
 dark = np.full((360, 640, 3), 4, np.uint8)
 check("a black frame cannot be judged (None, not a guess)",
       illumination.measure(dark)[0] is None)
-m = illumination.monochrome(colour_frame())
-check("monochrome() yields three identical channels",
-      np.array_equal(m[..., 0], m[..., 1]) and np.array_equal(m[..., 1], m[..., 2]))
 
 grey = np.full((720, 1280, 3), 128, np.uint8)             # decoder concealment
 check("a flat decoder-grey frame has no modality (not infrared)",

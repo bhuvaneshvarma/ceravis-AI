@@ -11,8 +11,8 @@ EVERY call is SIGNED (see "Signed calls" below); none carries the API key:
     POST {base}/v1/ai/verifyOtp        no body: the code is only inside the signature
     POST {base}/v1/ai/userDetails      {"email", "deviceId"}
     POST {base}/v1/ai/unassignDevice   {"email", "deviceId"}
-    PUT  saveCamera, cameras/delete, deletePatientZoningFile, uploadEmbeddingFile,
-         getPatientPostures, saveAlert; POST recordings/event — JSON, deviceId first
+    PUT  saveCamera, cameras/delete, deletePatientZoningFile, uploadEmbeddingFile
+         (the zones file), saveAlert; POST recordings/event — JSON, deviceId first
     POST saveSnapshot                  multipart, with a deviceId field
     deviceId is THIS device's name (common/device_identity). It is the ONLY
     identity the edge sends: the app server finds the patient from the device's
@@ -1098,30 +1098,13 @@ def save_snapshot(text: str, camera_number: str, *,
                       report=lambda result: {"link": call_log.find_link(result)})
 
 
-def get_patient_postures() -> list[dict]:
-    """
-    PUT /v1/ai/getPatientPostures — the enrollment posture images of this
-    device's patient (captured in the main CERAVIS app). Body: { "deviceId" }.
-
-    Returns the `data` list: one entry per postureType (STANDING, SITTING, …),
-    each with up to four views — frontView / backView / leftView / rightView —
-    and every view carries a signed `downloadUrl`. Views the patient never
-    uploaded are null. Returns [] when the patient has none (or isn't found), so
-    the enrollment step degrades to on-device capture instead of failing.
-    """
-    logger.info("getPatientPostures ->")
-    data = _send_data("PUT", "getPatientPostures", name="getPatientPostures",
-                      label="postures", body={}, absent=[])
-    return data if isinstance(data, list) else []
-
-
 def upload_embedding_file(file_category: str, file_name: str, file_bytes: bytes):
     """
     PUT /v1/ai/uploadEmbeddingFile — store one generated artifact against the
     patient in the cloud so it survives a device reflash / follows the account.
     Body: { deviceId, fileCategory, fileName, fileBytes }.
-      fileCategory : "EMBEDDING" (a recipient's .npy of ReID vectors) or
-                     "ZONING" (the room zones.json)
+      fileCategory : "ZONING" (the room zones.json) — the only one the edge
+                     sends in 2.0 ("EMBEDDING" went with recognition)
       fileBytes    : the raw file, base64-encoded (no data-URI prefix)
     Returns the server payload; raises CeravisApiError on failure.
     """

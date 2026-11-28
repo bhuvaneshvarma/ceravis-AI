@@ -82,10 +82,9 @@ def _edge_id_from_credstore() -> str:
         return ""
 
 
-# The ONE care recipient's local key: the folder of their enrollment media and
-# embeddings (data/recipients/<id>) and the id the face/body gallery matches. A
-# device serves one care recipient at a time, so it is a constant — never the
-# app server's user id.
+# The ONE care recipient's local key (and the name of a 1.1 device's enrollment
+# folder, data/recipients/<id>). A device serves one care recipient at a time,
+# so it is a constant — never the app server's user id.
 RECIPIENT_ID = "recipient"
 # What account.json no longer keeps (older versions did).
 _RETIRED_KEYS = ("ceravisUserId",)
@@ -111,8 +110,8 @@ def account_recipient() -> dict | None:
 def migrate_legacy_account() -> None:
     """Once, at service start on a device signed in by an older version, before
     any component opens a file: account.json loses the app-server user id, and
-    the recipient's enrollment folder, named after that id, becomes
-    RECIPIENT_ID (the gallery is built from the folder names)."""
+    the recipient's 1.1 enrollment folder, named after that id, becomes
+    RECIPIENT_ID (so the reset finds it)."""
     store = AccountConfig()
     acct = store.get()
     old = acct.get("ceravisUserId")

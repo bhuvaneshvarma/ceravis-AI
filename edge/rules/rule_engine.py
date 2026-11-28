@@ -26,7 +26,7 @@ class RuleEngine:
     Periodic rule evaluation loop.
 
     Runs at 1 Hz — rules are O(persons) and cheap. The expensive
-    inference upstream (detection/pose/reid) sets its own cadence.
+    inference upstream (detection/pose) sets its own cadence.
     """
 
     TICK_HZ = 1.0

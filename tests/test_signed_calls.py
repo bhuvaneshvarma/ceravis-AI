@@ -6,12 +6,12 @@ Checked over REAL HTTP against a stand-in app server that follows the rules the
 Java side is held to — its saveSnapshot manifest built here independently of
 the edge's own code:
   1. before its first sign-in a device sends nothing (it has no key);
-  2. all eight calls — saveCamera, cameras/delete, deletePatientZoningFile,
-     uploadEmbeddingFile, getPatientPostures, saveAlert, saveSnapshot,
-     recordings/event — name the device (deviceId) and NOTHING else of who it
+  2. all seven calls — saveCamera, cameras/delete, deletePatientZoningFile,
+     uploadEmbeddingFile, saveAlert, saveSnapshot, recordings/event — name the
+     device (deviceId) and NOTHING else of who it
      serves: no user id, no edge_id. The app server finds the patient from the
      device's assignment. They carry no API key, are signed with the device key
-     and accepted; their answers come back as before (alertId, the posture list,
+     and accepted; their answers come back as before (alertId,
      404 = nothing there);
   3. saveSnapshot is signed over its manifest: fields and files, any mix;
   4. saveAlert / saveSnapshot keep one Idempotency-Key across retries, each
@@ -24,8 +24,7 @@ the edge's own code:
      from the reply's Date header, signed again and accepted; small gaps are
      left alone;
   7. the wire log holds the request as sent (deviceId in it) and no key;
-  8. posture images are fetched only from https links on Amazon S3;
-  9. the stop-gap (CERAVIS_API_DATA_CALLS_API_KEY): the data calls carry the API
+  8. the stop-gap (CERAVIS_API_DATA_CALLS_API_KEY): the data calls carry the API
      key in X-API-Key, unsigned, and need no device key; sign-in stays signed;
      a wrong key is refused; off again = signed again.
 
@@ -169,9 +168,6 @@ class AppServer:
         data: object = None
         if path == "saveAlert":
             data = {"alertId": self.alerts.setdefault(seen["idem"], 9000 + len(self.alerts))}
-        elif path == "getPatientPostures":
-            data = [{"postureType": "STANDING", "frontView": {
-                "postureImageId": 77, "downloadUrl": "https://ceravis-media.s3.amazonaws.com/p/77.jpg"}}]
         elif path == "deletePatientZoningFile" and not self.zoning_stored:
             return 404, None, {"code": 0, "data": None, "message": "No zoning file"}
         return 200, DEVICE_KEY, {"code": 1, "data": data, "message": "OK"}
@@ -232,7 +228,7 @@ check("no device key: refused on the device (401, so the outbox keeps it and fla
 KEY_FILE.write_text(DEVICE_KEY, encoding="utf-8")
 
 # --------------------------------------------------------------------------
-print("\n2. all eight calls: deviceId first, no API key, signed with the device key")
+print("\n2. all seven calls: deviceId first, no API key, signed with the device key")
 CAM = {"device": "CAM_01", "model": "C220", "supplier": "SN1", "room": "LIVING_ROOM",
        "ptzSupported": True, "isEnabled": True}
 SEGMENT = {"camera_id": "LIVING_ROOM", "status": "started",
@@ -243,7 +239,6 @@ results = {
     "deletePatientZoningFile": ceravis_api.delete_patient_zoning_file(),
     "uploadEmbeddingFile": ceravis_api.upload_embedding_file("ZONING", "zones.json",
                                                               b'{"LIVING_ROOM": []}'),
-    "getPatientPostures": ceravis_api.get_patient_postures(),
     "saveAlert": ceravis_api.save_alert("FALL", "Fall detected in LIVING_ROOM",
                                         idempotency_key="job-1"),
     "recordings/event": ceravis_api.send_recording_event(SEGMENT),
@@ -252,24 +247,22 @@ results = {
                                               category="FALL", idempotency_key="job-2"),
 }
 json_calls = [s for s in APP.seen if "body" in s]
-check("eight calls reached the server, each accepted",
+check("seven calls reached the server, each accepted",
       [s["path"] for s in APP.seen] == list(results), str([s["path"] for s in APP.seen]))
 check("...every JSON body names the device FIRST",
-      len(json_calls) == 7 and all(s["first_key"] == "deviceId" and s["body"]["deviceId"] == DEVICE
+      len(json_calls) == 6 and all(s["first_key"] == "deviceId" and s["body"]["deviceId"] == DEVICE
                                    for s in json_calls))
 check("...the multipart upload names it in a deviceId field",
       APP.seen[-1]["fields"].get("deviceId") == DEVICE)
 check("...no call carries an API key", not any(s["api_key"] for s in APP.seen))
-check("...answers as before: saveAlert's alertId, the posture list, a 404 zoning delete = done",
+check("...answers as before: saveAlert's alertId, a 404 zoning delete = done",
       ceravis_api.alert_id_of(results["saveAlert"]) == 9000
-      and results["getPatientPostures"][0]["postureType"] == "STANDING"
       and results["deletePatientZoningFile"] is True and results["recordings/event"] is None)
 check("...the bodies are the ones the server expects, values unchanged",
       APP.seen[0]["body"] == {"deviceId": DEVICE, "cameras": [CAM]}
       and APP.seen[1]["body"] == {"deviceId": DEVICE, "room": "LIVING_ROOM"}
       and APP.seen[2]["body"] == {"deviceId": DEVICE}
-      and APP.seen[4]["body"] == {"deviceId": DEVICE}
-      and APP.seen[6]["body"] == {"deviceId": DEVICE, **SEGMENT})
+      and APP.seen[5]["body"] == {"deviceId": DEVICE, **SEGMENT})
 check("...and none carries a user id or an edge_id (body or snapshot form field)",
       all(not s.get("ids") for s in APP.seen)
       and not {"patientUserId", "userId", "patientId", "edgeId"}
@@ -371,19 +364,7 @@ check("no key and no API key anywhere in it",
       DEVICE_KEY not in wire and settings.ceravis_api_key not in wire)
 
 # --------------------------------------------------------------------------
-print("\n8. posture images come only from Amazon S3 over https")
-from api.recipient_routes import _cloud_storage_link               # noqa: E402
-for url, want in (("https://ceravis-media.s3.amazonaws.com/p/77.jpg?X-Amz-Signature=1", True),
-                  ("https://s3.ap-south-1.amazonaws.com/ceravis/p.jpg", True),
-                  ("http://ceravis-media.s3.amazonaws.com/p.jpg", False),
-                  ("https://evil.example.com/amazonaws.com/p.jpg", False),
-                  ("https://amazonaws.com.evil.example/p.jpg", False),
-                  ("https://169.254.169.254/latest/meta-data", False),
-                  ("file:///etc/passwd", False), ("", False)):
-    check(f"{url or '(empty)'} -> {'fetched' if want else 'refused'}", _cloud_storage_link(url) is want)
-
-# --------------------------------------------------------------------------
-print("\n9. the stop-gap: data calls with the API key, unsigned; sign-in stays signed")
+print("\n8. the stop-gap: data calls with the API key, unsigned; sign-in stays signed")
 APP.legacy = True
 settings.ceravis_api_data_calls_api_key = True
 stranded = KEY_FILE.read_text(encoding="utf-8")

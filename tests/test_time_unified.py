@@ -134,7 +134,6 @@ print("\n6. the modules that stamp user-visible time are on the clock")
 for rel, marker in [
         ("edge/integration/call_log.py", "clock.now_iso()"),
         ("edge/events/event_enricher.py", "clock.now()"),
-        ("edge/enrollment/enrollment_manager.py", "clock.now_iso()"),
         ("edge/alerts/cloud_alert_publisher.py", "clock.now()"),
 ]:
     src = io.open(ROOT / rel, encoding="utf-8").read()

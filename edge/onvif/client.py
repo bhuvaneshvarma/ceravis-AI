@@ -418,8 +418,8 @@ def recommend_streams(profiles: list[Profile], view_height: int = 1080
         downstream is a browser or a remux into a browser-played container.
       * The **AI** wants the most pixels it can get, and does not care about the
         codec at all: it decodes on NVDEC, which handles HEVC natively. Pixels
-        are reach — how far across a room a person survives being cropped for
-        ReID and pose.
+        are reach — how far across a room a person survives being seen for
+        pose.
 
     So: view = the nearest H.264 profile to `view_height`; ai = the largest
     usable profile of any codec.

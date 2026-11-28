@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # =============================================================
-# CERAVIS one-shot upgrade — OSNet ReID, FastReid cleanup, scipy fix
+# CERAVIS one-shot upgrade of a development clone
 # =============================================================
-# Pulls latest code, purges every FastReid leftover + stale caches,
-# repairs dependencies (scipy/matplotlib via apt), builds the OSNet ReID
-# engine, and restarts the service. Idempotent — safe to re-run.
+# Pulls latest code, purges stale caches, repairs dependencies
+# (scipy/matplotlib via apt), builds any missing AI engine, and restarts the
+# service. Idempotent — safe to re-run.
 #
 # Run:  bash setup/upgrade.sh
 #
@@ -32,9 +32,8 @@ fi
 . "$SETUP_DIR/lib.sh"
 write_layout
 
-echo "== [2/6] purge FastReid leftovers + stale caches =="
-rm -f models/reid/fastreid* models/reid/*fast* 2>/dev/null || true
-rm -rf /tmp/ceravis-export-venv          # rebuilt clean for OSNet below
+echo "== [2/6] purge stale caches =="
+rm -rf /tmp/ceravis-export-venv          # rebuilt clean by export_engines.sh
 pip3 cache purge 2>/dev/null || true
 find "$EDGE_DIR" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 sudo apt-get autoremove -y >/dev/null 2>&1 || true

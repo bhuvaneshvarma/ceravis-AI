@@ -8,7 +8,9 @@ their room zones and the talk-back camera password — the hotspot, the reboot
 password, every service. What is about the care recipient goes:
 
   account      the care account signed in on this device (account.json)
-  enrollment   photos, videos and the body / face recognition vectors
+  enrollment   what a 1.1 device kept to recognise them (photos, videos,
+               body / face vectors in <data>/recipients): 2.0 recognises
+               nobody, so this only clears what an older version left
   events       alerts, their snapshots, and uploads still waiting to be sent
   recordings   the rolling video archive and its proof stills
   sign-ins     every browser signed in for them
@@ -94,7 +96,7 @@ def parts() -> list[Part]:
     data = _data()
     db = resolve_path(settings.sqlite_path)
     return [
-        Part("enrollment", "Enrollment photos, videos and recognition data",
+        Part("enrollment", "Enrollment photos, videos and recognition data (left by 1.1)",
              (data / "recipients",)),
         Part("events", "Alerts, event snapshots and uploads waiting to be sent",
              (db, db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm"),

@@ -8,17 +8,14 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
 from pydantic_settings import SettingsConfigDict
 
-
 # The edge/ app folder (this file is edge/config/settings.py).
 APP_DIR = Path(__file__).resolve().parents[1]
 
 # The settings that hold a file or folder location; _anchor makes each absolute.
 _PATH_FIELDS = (
     "mediamtx_cert_dir", "record_dir", "sqlite_path", "events_dir",
-    "detection_model_path", "pose_model_path", "reid_model_path", "reid_onnx_path",
-    "face_detector_path", "face_recognizer_onnx_path", "face_recognizer_path",
+    "detection_model_path", "pose_model_path",
 )
-
 
 def _version() -> str:
     try:
@@ -26,13 +23,11 @@ def _version() -> str:
     except OSError:
         return "0.0.0"
 
-
 def resolve_path(path: str | Path) -> Path:
     """An absolute path: as given if absolute, else under the edge/ app folder.
     The one place a relative location is anchored."""
     p = Path(path)
     return p if p.is_absolute() else APP_DIR / p
-
 
 def layout_value(key: str, default: str) -> str:
     """One value from the device's layout file, /etc/ceravis/layout.env — the
@@ -51,7 +46,6 @@ def layout_value(key: str, default: str) -> str:
         if sep and name.strip() == key:
             return value.strip().strip('"') or default
     return default
-
 
 class Settings(BaseSettings):
     """
@@ -96,12 +90,12 @@ class Settings(BaseSettings):
     # from it (live video comes straight off MediaMTX over WebRTC), so every
     # setting here is tuned purely for getting the freshest possible frame to
     # YOLO. Capture rate is decoupled from inference: the frame buffer keeps only
-    # the latest frame, so each consumer (detection/pose/reid) samples the
+    # the latest frame, so each consumer (detection/pose) samples the
     # newest frame at ITS own rate. 0 = uncapped (drain at the camera's native
     # rate); any positive value is a ceiling on how often we decode.
     #
     # 15 fps: a deliberate ceiling, NOT a limitation. Nothing samples this buffer
-    # faster than pose (12 fps); detection and tracking take 10, ReID 3, rules 1.
+    # faster than pose (12 fps); detection and tracking take 10, rules 1.
     # Uncapped, the reader decoded the camera's full native rate (~20-25 fps) and
     # colour-converted every frame to BGR — at 4K that is a 25 MB frame, so ~500
     # MB/s per camera of NVDEC + memory-bus traffic, HALF of which was overwritten
@@ -250,7 +244,6 @@ class Settings(BaseSettings):
     fall_clip_post_secs: float = 15.0       # footage kept AFTER the fall instant
     fall_clip_cooldown_secs: float = 60.0   # one clip per camera per incident
 
-
     # ---- Talk-back (speaking through the camera speaker) --------------
     # A carer holds the mic button on the live wall and their voice comes out of
     # the camera in the room. It rides the camera's OWN local talk endpoint (see
@@ -356,108 +349,6 @@ class Settings(BaseSettings):
     pose_input_size: int = 640
     pose_confidence_threshold: float = 0.35
     pose_fps: float = 12.0
-    # Once the target is locked its pose is SAMPLED at this rate (every 2nd
-    # frame at pose_fps): posture changes far slower than the frame rate, and
-    # every posture / fall decision is made over a time window (below). Pose
-    # was the largest GPU user with the AI on (2026-09-24: 0.49 s of GPU per s).
-    pose_locked_fps: float = 6.0
-    # The target's pose crop: padded by this fraction of the box on every side
-    # (raised arms, a foot mid-stride and a body tipping over all leave the
-    # tracker's box — the ReID crop's 0.08 cut them off), then letterboxed.
-    pose_crop_padding_frac: float = 0.25
-    # The target's skeleton is the one whose keypoint box fits the target's
-    # box (IoU >= pose_target_min_iou); one that fits a neighbour's box within
-    # pose_target_margin_iou as well is ambiguous and that frame is not read.
-    pose_target_min_iou: float = 0.3
-    pose_target_margin_iou: float = 0.1
-
-    # ---- ReID (OSNet by default; FastReid supported) ----------------
-    # OSNet x1_0 is light + accurate — ideal for the Orin Nano. Build its
-    # ONNX and engine with setup/export_models.py. FastReid BoT_R50 works too: drop its
-    # ONNX at reid_onnx_path and set reid_embedding_dim=2048.
-    reid_model_name: str = "osnet_x1_0"      # torchreid model (setup/export_models.py)
-    reid_model_path: str = "models/reid/reid.engine"
-    reid_onnx_path: str = "models/reid/reid.onnx"
-    reid_onnx_url: str = ""                   # optional: download a prebuilt ONNX
-    reid_input_height: int = 256
-    reid_input_width: int = 128
-    reid_embedding_dim: int = 512            # osnet_x1_0 = 512; BoT_R50 = 2048
-    reid_fps: float = 3.0
-    # ---- Lock bars — the DAYLIGHT rule set (config/scene_rules.py) ------
-    # Every identity threshold below is the DAY value; an infrared camera reads
-    # its own night_* value where one is set (see "Night rule set" below).
-    # The day bars are RESTORED (2026-09-25, the user's call) to the values from
-    # before night vision existed: keep 0.55, new lock 0.60, learn 0.70, recency
-    # 0.65 — the tracking the recipient was happy with. Measured trade-off with
-    # the current body model (ImageNet OSNet, bench 2026-09-23, 836-853 stranger
-    # crops vs the recipient's gallery), share of STRANGER crops that pass:
-    #   keep    0.55: 78%     (0.70: 9.4%)
-    #   acquire 0.60: 49.5%   (0.80: 0.6%)
-    #   learn   0.70: 9.4%    (0.85: 0%)
-    # i.e. with several people in view a stranger can be taken for the
-    # recipient. The pick margin, the negative pool and the recency veto below
-    # are the day guards against that; the lasting fix is a stronger identity
-    # signal (face / a better body model), after which these are re-measured.
-    reid_match_threshold: float = 0.55       # cosine; keep / verify a lock
-
-    # ---- Hybrid set-to-set matching ---------------------------------
-    # The query is scored against EVERY stored vector of each recipient and
-    # aggregated, instead of trusting a single top-1 vector. A lock needs a
-    # strong score AND a clear margin over the runner-up AND a majority of the
-    # recipient's vectors agreeing — so a fleeting look-alike can't steal the ID.
-    reid_hybrid_alpha: float = 0.6           # weight on best-single vs mean-top-k
-    reid_hybrid_top_k: int = 5               # how many top vectors form the consensus
-    reid_match_margin: float = 0.06          # best - runner-up recipient must exceed this
-    reid_hybrid_min_votes: int = 1           # ≥N of the recipient's vectors above floor
-    reid_hybrid_vote_floor: float = 0.45     # cosine floor for a vector to "vote"
-
-    # ---- Adaptive ReID (online learning) ----------------------------
-    # While the target is matched with HIGH confidence, novel body embeddings
-    # are captured live (vectors only — no frames) into a per-recipient adaptive
-    # store that also participates in matching. This absorbs appearance drift
-    # (clothing/shawl changes). Enrolled embeddings are never overwritten.
-    reid_adaptive_enabled: bool = True
-    reid_adaptive_max: int = 100             # per recipient; over cap, the most
-                                             # redundant vector is dropped (keeps
-                                             # diverse outfits, not just newest)
-    reid_adaptive_min_score: float = 0.70    # day: only capture above this match score
-    reid_adaptive_dedup_cos: float = 0.92    # skip near-duplicates of existing vectors
-    reid_adaptive_min_interval_secs: float = 4.0  # min seconds between capture attempts
-    reid_adaptive_rebuild_secs: float = 5.0  # min seconds between gallery rebuilds
-
-    # ---- Adaptive capture: SOLITUDE, not merely non-overlap ---------
-    # Adaptive learning used to resume the moment boxes stopped overlapping.
-    # Far too late: crop_person pads by crop_padding_frac, so a neighbour who
-    # is merely STANDING NEAR already contributes pixels to the vector about
-    # to be filed under the recipient's name. The drift is self-reinforcing —
-    # a contaminated vector raises the neighbour's score, which makes them a
-    # better capture candidate next time — and every number involved looks
-    # healthy the whole way down.
-    reid_adaptive_solitude_frac: float = 3.0   # no other centre within N box-widths
-
-    # ---- Track memory (reid/track_memory.py) ------------------------
-    # Body appearance for EVERY track, not just the target: a stranger's look
-    # is what lets us tell them apart from the recipient later, and their exit
-    # record turns a cross-room search from open-set into a handful of
-    # candidates. Faces are deliberately not stored for non-targets.
-    track_memory_per_track: int = 3          # embeddings kept per live track
-    track_memory_max_exits: int = 64         # exit records retained
-    track_memory_transit_secs: float = 45.0  # plausible room-to-room walk
-    track_memory_min_score: float = 0.60     # weak continuation is no answer
-    # Cross-camera re-find: when a re-find candidate also matches the recipient's
-    # OWN recent exit looks from another room (their clothing seconds ago), blend
-    # that in to lift the real recipient above a gallery look-alike. BOOST ONLY —
-    # it never lowers the match bar, so precision is preserved.
-    reid_continuation_weight: float = 0.35
-
-    # ---- Auto-harvested negative pool -------------------------------
-    # Solves the negative-gallery bootstrap: you cannot enrol household
-    # members before you know who they are, and no family enrols every
-    # visitor. Every confidently REJECTED track donates its look anonymously,
-    # so the pool fills with exactly the people who really walk through this
-    # house. Used only to REJECT, never to accept.
-    reid_negative_pool_max: int = 200
-    reid_negative_veto_score: float = 0.70   # looks like a known non-target
 
     # ---- Person-moving snapshots (rules/person_motion_rule.py) --------
     # A snapshot of anyone who is MOVING — everyone is "a person" (2.0).
@@ -478,85 +369,10 @@ class Settings(BaseSettings):
     # Override on a device with PERSON_MOTION_INTERVAL_SECS in jetson.env.
     person_motion_interval_secs: float = 60.0
 
-    # ---- Crop quality gate (reid/crop_quality.py) -------------------
-    # Refuse to embed a crop that cannot support a decision. Most catastrophic
-    # ReID errors are the network embedding garbage CONFIDENTLY — a blurred
-    # smear or half a person returns a perfectly ordinary-looking vector, and
-    # no score threshold can tell that its INPUT was meaningless. Gating before
-    # the model also means a bad crop costs no GPU at all.
-    crop_min_area_px: int = 3000        # ~55x55; below this it is upsampled noise
-    crop_min_aspect: float = 1.2        # h/w — a person is taller than wide
-    crop_max_aspect: float = 5.0        # beyond this it is not one standing person
-    crop_edge_margin_frac: float = 0.01  # box within this of the edge = truncated
-    crop_reject_truncated: bool = True   # half a torso must not become an identity
-    crop_min_sharpness: float = 12.0     # Laplacian variance floor (motion blur)
-    # Saturation points for the RANKING score (not gates): a crop at or above
-    # these is 'as good as it needs to be' on that axis.
-    crop_good_area_px: int = 30000
-    crop_good_sharpness: float = 120.0
-
-    # ---- Best-shot buffer (reid/best_shot.py) -----------------------
-    # Identity questions arrive at awkward moments — mid-stride, mid-doorway.
-    # Keeping the best few recent crops per track lets an identity event embed
-    # the BEST look rather than the latest one, which costs nothing extra
-    # because the crops already exist. Raising the frame rate instead would not
-    # help: a blurred subject at 20 Hz is still blurred.
-    best_shot_capacity: int = 4          # shots kept per track
-    best_shot_max_age_secs: float = 6.0  # older shots are not evidence about now
-
-    # ---- Appearance gating: proximity, not head-count ---------------
-    # OSNet used to run every tick whenever 2+ people were in frame. But two
-    # people at opposite ends of a room need no appearance to associate —
-    # geometry is sufficient. Appearance is only load-bearing when a pair is
-    # close enough to confuse, so gate on the closest pair instead.
-    tracker_appearance_proximity_iou: float = 0.02   # any overlap at all
-    tracker_appearance_proximity_frac: float = 1.5   # centres within N box-widths
-
-    # ---- Event-triggered gallery matching ---------------------------
-    # Identity does not need re-establishing every frame; it needs establishing
-    # at TRANSITIONS and propagating otherwise. A recipient sitting still for an
-    # hour cost ~10,800 matches at a flat 3 Hz. The heartbeat is the safety net
-    # that re-checks a long-held lock occasionally.
-    reid_event_driven: bool = True
-    reid_heartbeat_secs: float = 20.0
-    # A room counts as EMPTIED (lock dropped on that camera, exit filed, search
-    # widened) only after nobody has been tracked there this long. Single
-    # detection frames without the person — turning, motion blur, a moment
-    # behind furniture — used to drop the lock on every miss. Short, so a real
-    # departure is still handed to the next room at once.
-    reid_empty_room_grace_secs: float = 1.5
-    # ---- Recency memory (short-term "how they look RIGHT NOW") ------
-    # The gallery is general (every outfit we ever stored) and therefore blunt at
-    # reacquisition: two people can both clear a general threshold. This keeps the
-    # target's last N confident, non-occluded embeddings so acquire/reacquire can
-    # (a) BOOST the true target, who still looks exactly like they did seconds
-    # ago, and (b) VETO a look-alike who squeaks over the gallery threshold but
-    # matches nothing in the live recent window. Vectors only — no frames.
-    reid_recency_enabled: bool = True
-    reid_recency_max: int = 12               # embeddings kept per recipient
-    reid_recency_ttl_secs: float = 120.0     # older looks stop counting as "recent"
-    reid_recency_weight: float = 0.45        # blend: (1-w)*gallery + w*recency
-    reid_recency_min_score: float = 0.45     # VETO floor — only when memory exists
-    reid_recency_min_push_score: float = 0.65  # only remember confident sightings
-
-    # ---- Pipeline focus / efficiency --------------------------------
-    crop_padding_frac: float = 0.08          # margin around a person box for crops
-    target_only_pose: bool = True            # once ReID locks the target, pose that crop only
-    target_lock_ttl_secs: float = 5.0        # keep target lock this long after last sighting
-    # Tracking (BoT-SORT + gated OSNet) runs on EVERY camera, always — the care
-    # recipient must be followable the instant they step into any room, and the
-    # visitor-snapshot stream is an INDEPENDENT mechanism that must see every
-    # camera too. GPU is saved where it actually costs: pose is target-only
-    # (target_only_pose), ReID VERIFIES only the locked track and never re-matches
-    # the bystanders it already knows are not the recipient, and OSNet embedding is
-    # proximity/rate-gated (see _maybe_embed). The old active-camera focus that ran
-    # the whole chain on one camera is gone: it blinded the cross-camera handoff.
-
     # ---- Tracking (clean-room BoT-SORT) -----------------------------
-    # Two-stage ByteTrack association + Kalman + OSNet appearance fusion. The
-    # appearance term (the SAME OSNet that feeds the gallery) is what stops the
-    # target ID jumping to a person who crosses in front; a lost track is kept
-    # for tracker_lost_secs and re-matched by appearance on return.
+    # Two-stage ByteTrack association + Kalman, on box movement alone (nobody
+    # is recognised in 2.0). A lost track is kept for tracker_lost_secs and
+    # re-matched by position on return.
     tracker_high_thresh: float = 0.5
     tracker_low_thresh: float = 0.1
     tracker_new_track_thresh: float = 0.6
@@ -568,50 +384,6 @@ class Settings(BaseSettings):
     # room indefinitely and be inherited by the next person at that spot.
     tracker_lost_secs: float = 2.0
     tracker_match_thresh: float = 0.8
-    tracker_proximity_thresh: float = 0.5    # appearance is vetoed below this IoU
-    tracker_appearance_thresh: float = 0.25  # max appearance distance to fuse
-    tracker_with_reid: bool = True           # fuse OSNet appearance into association
-    # (Appearance used to be gated on a HEAD-COUNT here. Superseded by the
-    #  proximity gate above — tracker_appearance_proximity_* — because two
-    #  people at opposite ends of a room need no appearance to associate.)
-
-    # ---- Target lock manager (occlusion-safe single-target follow) --
-    # IoU above which the target is considered occluded by another person — the
-    # lock is then FROZEN (identity not updated, adaptive capture paused so the
-    # intruder can't poison the gallery) until they separate.
-    target_occlusion_iou: float = 0.30
-    # Freeze the lock the moment ANOTHER person is merely NEAR the target, not
-    # only once boxes overlap: a padded crop of the target already contains a
-    # close neighbour's pixels, so verifying / learning / pushing recency then
-    # would file that neighbour under the recipient. While frozen the lock is
-    # HELD on the tracker's own appearance-fused association (BoT-SORT), and
-    # verification resumes the instant they separate. This is the same solitude
-    # radius adaptive capture uses (reid_adaptive_solitude_frac).
-    target_proximity_freeze: bool = True
-    # Verified mismatches (target track scores below threshold while NOT occluded)
-    # needed before the lock is released — so we drop a bad lock fast instead of
-    # riding it until the TTL on the wrong person.
-    target_mismatch_release_checks: int = 2
-    # On reappearance after a lost track, a candidate must be within this many
-    # body-widths of the target's last known position to be eligible (spatial
-    # gate) on top of the appearance match.
-    target_reacquire_max_dist_frac: float = 6.0
-    # Premium re-find (acquire / reacquire), precision over recall by design:
-    #   * a NEW lock needs a stronger score than steady-state verify (a wrong
-    #     acquire is far more expensive than briefly holding no lock);
-    #   * the winning track must beat the runner-up TRACK by a clear margin, so a
-    #     look-alike scoring the same as the recipient locks NOBODY — we keep
-    #     searching rather than pick one of two;
-    #   * a candidate that looks more like a KNOWN bystander (auto-negative pool)
-    #     than like the recipient is vetoed outright.
-    reid_acquire_min_score: float = 0.60     # bar to take a NEW lock (>= verify bar)
-    reid_target_pick_margin: float = 0.05    # winner must beat 2nd track by this
-    reid_negative_veto_margin: float = 0.05  # veto if neg-score exceeds fused by this
-    # After the target's track is lost on a camera, keep trying the fast
-    # spatially-gated same-camera reacquire for this long; past it, forget the
-    # per-camera memory so a later look-alike near the old spot cannot inherit
-    # the lock — the clean gallery acquire takes over instead.
-    target_reacquire_ttl_secs: float = 8.0
 
     # ---- Night vision (ingestion/illumination.py) -------------------
     # When a room goes dark the camera streams INFRARED: monochrome, and its
@@ -642,154 +414,6 @@ class Settings(BaseSettings):
     illumination_onvif: bool = True
     illumination_onvif_poll_secs: float = 300.0
     illumination_onvif_recheck_secs: float = 3600.0
-
-    # ---- Night rule set (config/scene_rules.py) ---------------------
-    # Every camera runs ONE engine with TWO complete rule sets. The day set is
-    # every setting as declared in this file; the night set is a clone of it in
-    # which each night_<name> below replaces <name> — on an infrared camera
-    # only (env NIGHT_<NAME>). Anything without a night_ twin is inherited, so
-    # the night set is always complete, and tuning the dark never moves a
-    # daytime number. To tune another rule for the night, add its night_ twin.
-    #
-    # Identity data follows the modality by itself: the IR gallery holds every
-    # enrollment crop re-embedded as luminance only (built automatically) plus
-    # real infrared looks learned live; an IR query is matched against the IR
-    # gallery only, a colour query against the colour gallery only.
-    #
-    # Lock bars, measured on the bench at night (133 infrared stranger crops vs
-    # the infrared gallery): acquire 0.60 let 23.3% through, 0.75 none
-    # (recipient 97.6% — from enrollment photos made monochrome, so optimistic);
-    # match 0.65 = 9.0%. The context lock below still covers a recipient the
-    # model cannot vouch for in the dark.
-    night_reid_match_threshold: float = 0.65
-    night_reid_acquire_min_score: float = 0.75
-    # The infrared gallery / recency / negative pool learn ONLY from a lock
-    # whose identity was established by a gallery match at least this strong on
-    # that very track and never broken since (e.g. verified in lamplight and
-    # carried by the tracker when the lights went out), in solitude. Above every
-    # infrared stranger score measured (max 0.75).
-    night_reid_adaptive_min_score: float = 0.85
-    # Hold an uncontradicted lock and rejoin one person re-detected in place;
-    # context identity for the only person in the home; hold visitor snapshots
-    # while the recipient is located nowhere (the policies are described with
-    # their day values below).
-    night_lock_hold_uncontradicted: bool = True
-    night_lock_context_identity: bool = True
-    night_visitor_hold_unlocated: bool = True
-    # Crop sharpness after a light denoise: infrared sensor noise inflates the
-    # Laplacian variance and would pass a smear as "sharp" (a smear scores
-    # 55-208 raw by day vs 1.6-5.9 denoised in IR).
-    night_crop_sharpness_denoise: bool = True
-    night_crop_min_sharpness: float = 8.0
-    # Faces are not used in the dark (no infrared face data yet).
-    night_face_enabled: bool = False
-
-    # ---- Face identity (the clothing-independent cue) ---------------
-    # Body ReID matches mostly on clothes: at the 0.80 bar it recognised the
-    # recipient in a DIFFERENT outfit only 31% of the time, and some strangers in
-    # similar clothes still reach 0.8+. The face is independent evidence and the
-    # primary cue: a face that confirms the recipient locks them in any clothes;
-    # the body and the tracker carry the lock between face looks.
-    # Pipeline (reid/face_identity.py): the head-and-shoulders of a track, from
-    # the NATIVE frame -> YuNet 2022mar (MIT, device OpenCV) -> 5 landmarks ->
-    # aligned to the ArcFace template -> AuraFace (fal/AuraFace-v1: ResNet100
-    # ArcFace, Apache-2.0, trained on commercially usable data; TensorRT, ~9 ms).
-    # YuNet 2023mar on TensorRT, with the region enlarged 4x first, was measured
-    # against it on 261 people in live 4K frames (2026-09-29): usable faces 73
-    # (2022) vs 39-55 (2023, any threshold / zoom), and 2023's extra finds at
-    # lower thresholds were mostly the backs of heads. 2022 stays.
-    # AuraFace replaced SFace after an A/B on the bench (2026-09-24, 40 recipient
-    # vs 430 stranger faces): recipient-p5 vs strongest-stranger gap 0.026 SFace,
-    # 0.067 AuraFace. Colour only (no night face data yet).
-    # Back ON 2026-09-29 (the user's call: face first). It was switched off on
-    # 2026-09-24 because ONE turned face could veto the recipient (6 of 6 lock
-    # drops with the body at 0.89-0.90). Now a single look never decides:
-    # evidence is the recipient's looks over face_max_age_secs, only usable looks
-    # count (size + turn below), a veto needs face_veto_min_looks usable looks
-    # that all fail, a confirmation face_confirm_min_looks that pass.
-    face_enabled: bool = True
-    face_detector_path: str = "models/face/face_detection_yunet_2022mar.onnx"
-    face_recognizer_onnx_path: str = "models/face/auraface_glintr100.onnx"
-    face_recognizer_path: str = "models/face/auraface_glintr100.engine"
-    # Pinned to exact upstream revisions and checked by SHA-256 when setup fetches
-    # them (setup/export_models.py builds the recognizer engine on the device).
-    # YuNet 2022mar: the last release the device's OpenCV 4.5.4 accepts.
-    face_detector_url: str = (
-        "https://media.githubusercontent.com/media/opencv/opencv_zoo/"
-        "c97242ce7f2a554e288b50eabd9f5df957e78801/models/face_detection_yunet/"
-        "face_detection_yunet_2022mar.onnx")
-    face_detector_sha256: str = (
-        "50ef07f702a31741ca46a4c0d947773b64143b9362780237bf0d427d6c79bab7")
-    face_recognizer_url: str = (
-        "https://huggingface.co/fal/AuraFace-v1/resolve/"
-        "af6d057c9b0ec4071d4c49c80e3539258798b609/glintr100.onnx")
-    face_recognizer_sha256: str = (
-        "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60")
-    # A USABLE look (native pixels / turn). The recipient's own looks on the bench
-    # (2026-09-24): 0.17, 0.24, 0.29 at 35-47 px — all below the veto bar — and
-    # 0.31 at 94 px, 0.42-0.60 at >= 110 px. 64 px sits in the gap: small faces
-    # never vote. Turn = the nose's offset from the eyes' midpoint in eye-
-    # distances: 0 frontal, 0.4 ~ 30-35 degrees (the usual recognition limit).
-    face_min_px: float = 64.0
-    face_max_yaw_ratio: float = 0.4
-    face_enroll_min_px: float = 40.0   # enrollment photos (a close, deliberate look)
-    # AuraFace cosine bars, set from the JOINT body+face test on the bench
-    # (2026-09-24, production code, 710 stranger crops, the recipient in both
-    # outfits). Strangers p95 0.36, max 0.47; recipient p5 0.47, lowest 0.313:
-    #   confirm 0.50, veto 0.20  strangers 0.00%  recipient same 97.6%, other 78.6%
-    #   veto 0.30  strangers vetoed 71.4%  recipient wrongly vetoed 0%
-    #   veto 0.35  strangers vetoed 93.9%  recipient wrongly vetoed 2.8%
-    face_confirm_score: float = 0.50
-    face_veto_score: float = 0.30
-    # A NEW lock with a readable face needs that face to vouch (best look >=
-    # this), not merely not-veto: live Q&A 2026-09-24, a stranger in the
-    # recipient's colours scored body 0.86-0.95 with face 0.23-0.30.
-    face_acquire_score: float = 0.40
-    # How many usable looks decide. Confirm: 2 passing looks (one lucky look of a
-    # stranger never locks). Veto: 3 usable looks, ALL below the veto bar (the
-    # recipient reaches >= 0.42 within a few good looks).
-    face_confirm_min_looks: int = 2
-    face_veto_min_looks: int = 3
-    # After a face says "not the recipient", that track is locked again only on
-    # a confirming face, for this long (stops the veto/re-lock flicker).
-    face_veto_hold_secs: float = 60.0
-    face_max_age_secs: float = 10.0    # looks older than this are forgotten
-    # When to look. While the recipient is SEARCHED for on a camera, the tracks
-    # there are looked at round-robin, at most face_search_max_per_tick per ReID
-    # tick. Once locked, the target (and any body look-alike) is re-checked only
-    # every face_recheck_secs — the tracker carries identity in between. While
-    # searching, a person whose last look found no usable face waits as long.
-    face_search_max_per_tick: int = 3
-    face_recheck_secs: float = 3.0
-    # ---- Scene policies: DAY values (the night set turns them on) -----
-    # A lock that stops matching is released after
-    # target_mismatch_release_checks — by day a mismatch is evidence. With this
-    # on, "stops matching" is read as the model being blind, not a different
-    # person: the lock is HELD on the tracker's continuity unless something
-    # positively CONTRADICTS it (another enrolled person matches, or the look is
-    # a known non-target), and ONE person re-detected right where the target
-    # vanished rejoins it.
-    lock_hold_uncontradicted: bool = False
-    # Context identity: if exactly ONE person is visible in the whole home, the
-    # recipient is not locked anywhere else, and that person has been seen
-    # steadily and has moved (night_context_* below) without contradicting the
-    # recipient's looks, they are taken to be the recipient (identity basis
-    # "context", shown as such). Such a lock never teaches the gallery.
-    lock_context_identity: bool = False
-    # An unidentified person's visitor snapshot is held while the recipient is
-    # located nowhere — they may BE the recipient, unrecognised.
-    visitor_hold_unlocated: bool = False
-    # Measure crop sharpness after a light denoise (see the night set).
-    crop_sharpness_denoise: bool = False
-    # Context identity parameters (used wherever lock_context_identity is on).
-    night_context_min_track_secs: float = 3.0
-    # ... and every other camera must have tracked NOBODY for this long.
-    night_context_others_empty_secs: float = 10.0
-    # ...and must have MOVED (centre or height shifted by this fraction of its
-    # size) — the known night phantom, a white chair the IR gain lifts into a
-    # steady "person", never does. Draw an ignore zone over a chair that keeps
-    # firing (detection drops it before anything else sees it).
-    night_context_min_move_frac: float = 0.15
 
     # ---- Posture (sitting / standing / walking / fallen) ------------
     # Walking is scale-normalized (motion relative to the person's own body
@@ -1225,10 +849,8 @@ class Settings(BaseSettings):
     def data_path(self) -> Path:
         return Path(self.data_dir)
 
-
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
 
 settings = get_settings()

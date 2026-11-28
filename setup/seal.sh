@@ -6,7 +6,7 @@
 # starts fresh and gives itself its own identity at first boot (firstboot.sh):
 #
 #   customer   account (edge_id, care recipient), sign-in sessions, cameras,
-#              zones, enrollment photos and galleries, events, recordings,
+#              zones, events, recordings, any 1.1 enrollment leftovers,
 #              upload queue, talk-back credentials
 #   device     machine-id, SSH host keys, TLS certificate, hotspot, saved
 #              Wi-Fi networks, fleet identity, tunnel routes and prefix

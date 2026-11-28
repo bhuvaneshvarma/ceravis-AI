@@ -77,12 +77,12 @@ when there is any warning, and `operational` when there is none.
 |---|---|
 | `backend` | `version`, `commit`, `restart_needed` (newer code waits for a restart), `uptime_secs`, `device_id`, `recording` (`enabled`, `cameras_recording`), `storage` (`recordings_gb`, `retention_hours`, `oldest_segment`, `event_snapshots_gb`, `event_retention_days`) |
 | `hardware` | from tegrastats: `gpu_load_pct`, `cpu_load_pct`, `temperature_c`, `board_power_w`, `over_current_events` (times the board slowed itself for drawing too much power), `last_boot` |
-| `setup` | `care_recipient` (`assigned`, `not_enrolled` = assigned but pictures not enrolled, `not_assigned`), `cameras_added`; warns "no care recipient assigned yet", "no cameras added yet" — never names the person |
+| `setup` | `care_recipient` (`assigned`, `not_assigned`), `cameras_added`; warns "no care recipient assigned yet", "no cameras added yet" — never names the person |
 | `network.internet` | `connected`, `latency_ms` (to connect to the app server) |
 | `network.uplink` | the Ethernet port: `interface`, `cable` (plugged in), `ip`, `gateway` (the router), `speed_mbps` |
 | `network.hotspot` | `on`, `ssid`, `channel`, `frequency_mhz`, `width_mhz`, `tx_power_dbm`, `power_save` (must be `off`: on, it delays camera video), `devices` |
 | `network.hotspot.devices[]` | each device on the hotspot: `mac`, `ip`, `hostname`, `signal_dbm` (now), `signal_avg_dbm`, `tx_retries` (frames resent), `tx_failed` (frames given up), `tx_bitrate_mbps` / `rx_bitrate_mbps` (link speed), `connected_secs`, `inactive_ms` |
-| `ai` | `detector_running`, `last_analysis_age_secs` (since the detector last analysed a frame), `gallery_size` (enrolled reference images of the person), `fall_detection` (falls and no-motion watched now), `pipelines` (each AI stage: frames per second and time per frame) |
+| `ai` | `detector_running`, `last_analysis_age_secs` (since the detector last analysed a frame), `fall_detection` (falls and no-motion watched now, for everyone), `pipelines` (each AI stage: frames per second and time per frame) |
 | `services` | `mediamtx` (`uptime_secs`, `restarts`), `app_server` (`recent_calls`, `recent_errors`, `last_call_ok`, `uploads_pending`, `oldest_pending_secs`), `tunnel` (`routes_edge_id`, `connected`), `time_sync` (`ntp_synchronized`, `timezone`) |
 | `cameras[]` | `camera_id`, `name` (model), `room`, `enabled`, `state`, `stream` (`running`, `connecting`, `reconnecting`, `offline`, `error`), `fps`, `resolution`, `codec`, `profile`, `uptime_secs`, `reconnects`, `last_frame_age_secs`, `frames_captured`, `stream_ready`, `viewers`, `recording` (`on`, `writing_ok`, `newest_segment_age_secs`, `segments_last_hour`), `night_vision`, `ptz`, `wifi` (`ip`, `signal_dbm`, `tx_retries`, `tx_failed`, `tx_bitrate_mbps`, `connected_secs`) |
 

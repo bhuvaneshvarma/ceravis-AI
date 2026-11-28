@@ -62,7 +62,6 @@ def put(rel: str, data: bytes = b"x" * 10) -> Path:
 
 
 print("\nevery place is its owner's own")
-from enrollment.enrollment_manager import EnrollmentManager       # noqa: E402
 from integration import call_log, ceravis_api                     # noqa: E402
 from talkback import audit                                        # noqa: E402
 from common.event_snapshots import events_root                    # noqa: E402
@@ -76,7 +75,7 @@ put("talkback_log.jsonl")
 put("talkback_log.jsonl.1")
 places = {p for part in rr.parts() for p in part.paths} | set(rr.log_files())
 owners = {
-    "enrollment": EnrollmentManager().base_path,
+    "enrollment": Path(settings.data_dir) / "recipients",   # a 1.1 device's leftovers
     "events db": Path(settings.sqlite_path),
     "snapshots": events_root(),
     "outbox spool": OutboxStore._spool_dir(),

@@ -282,7 +282,7 @@ const POSTURE_COLOR = {
 const M = {
   cam: null, stream: null,
   state: {},                 // latest ai/state for ALL cameras
-  searching: true,           // true when no enrolled target is in view
+  searching: true,           // true when nobody is in view on the chosen camera
 };
 const video = document.getElementById("m-video");
 const canvas = document.getElementById("m-canvas");
@@ -327,27 +327,21 @@ document.getElementById("snap-btn").onclick = async () => {
   } finally { btn.disabled = false; }
 };
 
-/* ---- target-driven camera selection -----------------------------
-   The monitor follows the enrolled recipient: it shows whichever camera the
-   ReID-matched target is on, and only that person's box. With no target in
-   view it falls back to the busiest camera in a "searching" state. Camera
-   choice is sticky to avoid flapping when several cameras see people. */
-function camsWithTarget(state) {
-  return Object.keys(state).filter(
-    cam => (state[cam].tracks || []).some(t => t.is_target));
+/* ---- people-driven camera selection -----------------------------
+   Everyone is "a person" (2.0): the monitor shows a camera where people are,
+   and marks every one of them. With nobody in view it falls back to the
+   busiest camera in a "searching" state. Camera choice is sticky to avoid
+   flapping when several cameras see people. */
+function camsWithPeople(state) {
+  return Object.keys(state).filter(cam => (state[cam].tracks || []).length > 0);
 }
-// Reality check: there is only ONE enrolled recipient, so only ONE target is
-// ever shown — the highest ReID-score match among any is_target tracks.
-function bestTarget(camState) {
-  const ts = ((camState && camState.tracks) || []).filter(t => t.is_target);
-  if (!ts.length) return null;
-  const sc = t => (t.reid_score != null ? t.reid_score : (t.confidence || 0));
-  return ts.reduce((a, b) => (sc(b) > sc(a) ? b : a));
+function people(camState) {
+  return (camState && camState.tracks) || [];
 }
 function pickCamera(state) {
   // A camera the operator clicked stays the main picture until "Follow the person".
   if (M.pinned && CAM_NAMES[M.pinned])
-    return { cam: M.pinned, searching: !camsWithTarget(state).includes(M.pinned) };
+    return { cam: M.pinned, searching: !camsWithPeople(state).includes(M.pinned) };
   const cams = Object.keys(state);
   // The AI has no frame from ANY camera: still show a registered camera's live
   // video. Live view comes from MediaMTX, not the AI — blanking it because the
@@ -356,12 +350,12 @@ function pickCamera(state) {
     const reg = Object.keys(CAM_NAMES);
     return { cam: reg.includes(M.cam) ? M.cam : (reg[0] || null), searching: true };
   }
-  const withTarget = camsWithTarget(state);
-  if (M.cam && withTarget.includes(M.cam))      // target still here -> stay
+  const withPeople = camsWithPeople(state);
+  if (M.cam && withPeople.includes(M.cam))      // people still here -> stay
     return { cam: M.cam, searching: false };
-  if (withTarget.length)                        // target moved -> follow it
-    return { cam: withTarget[0], searching: false };
-  // No target anywhere: keep the current camera if it still exists, else the
+  if (withPeople.length)                        // they moved -> follow them
+    return { cam: withPeople[0], searching: false };
+  // Nobody anywhere: keep the current camera if it still exists, else the
   // most-active one (max raw detections). Either way we are "searching".
   if (M.cam && state[M.cam]) return { cam: M.cam, searching: true };
   let best = cams[0], bestN = -1;
@@ -426,11 +420,11 @@ function syncThumbs(mainCam) {
     mainCam ? "No other camera on this device." : "No cameras registered."}</div>`;
 }
 
-/* The tile of the camera the person is on is marked. */
+/* The tiles of the cameras where people are, are marked. */
 function markThumbs() {
-  const withTarget = camsWithTarget(M.state);
+  const withPeople = camsWithPeople(M.state);
   for (const [cam, t] of THUMBS) {
-    const here = withTarget.includes(cam);
+    const here = withPeople.includes(cam);
     t.el.classList.toggle("target", here);
     t.el.querySelector(".cap span").textContent = here ? "● person here" : "";
   }
@@ -471,30 +465,30 @@ function draw() {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   clearOverlay();
   if (M.searching) return;                  // clean preview — no search overlay
-  // Mark the target with a single head dot (the box is kept for saved snapshots
+  // Mark every person with a head dot (the box is kept for saved snapshots
   // only). Green = tracked normally, red = fall / needs attention.
   const cs = M.state[M.cam] || {};
-  const best = bestTarget(cs);
-  if (!best) return;
-  const [x1, y1, x2, y2] = best.bbox;
   // Scale by the AI's OWN frame width — the space bboxes live in — not the
   // <video> width. They differ when the AI decodes a different-resolution
   // stream than the browser shows, and scaling by the video width then drops
   // the dot in the wrong place. Same camera => same aspect, so one scale does
   // both axes. Falls back to the video width when the size isn't reported.
   const s = w / (cs.frame_w || vw);          // source pixels -> overlay pixels
-  const cx = ((x1 + x2) / 2) * s;
-  const cy = (y1 + (y2 - y1) * 0.08) * s;    // sit the dot on the head
   const r = Math.max(7, w / 110);            // noticeable but not big
-  const color = best.posture === "fallen" ? "#ef4444" : "#22c55e";
-  ctx.save();
-  ctx.shadowColor = "rgba(0,0,0,.65)"; ctx.shadowBlur = r;
-  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = color; ctx.fill();
-  ctx.shadowBlur = 0;                        // crisp white ring on top
-  ctx.lineWidth = Math.max(2, r * 0.3); ctx.strokeStyle = "rgba(255,255,255,.95)";
-  ctx.stroke();
-  ctx.restore();
+  people(cs).forEach(t => {
+    const [x1, y1, x2, y2] = t.bbox;
+    const cx = ((x1 + x2) / 2) * s;
+    const cy = (y1 + (y2 - y1) * 0.08) * s;  // sit the dot on the head
+    const color = t.posture === "fallen" ? "#ef4444" : "#22c55e";
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,.65)"; ctx.shadowBlur = r;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = color; ctx.fill();
+    ctx.shadowBlur = 0;                      // crisp white ring on top
+    ctx.lineWidth = Math.max(2, r * 0.3); ctx.strokeStyle = "rgba(255,255,255,.95)";
+    ctx.stroke();
+    ctx.restore();
+  });
 }
 
 /* ---- AI state polling --------------------------------------------- */
@@ -507,23 +501,20 @@ async function pollState() {
   updateHeader();
   markThumbs();
 
-  // Exactly one target (highest ReID score); everyone else is ignored.
-  const best = M.searching ? null : bestTarget(M.state[M.cam]);
-  const tracks = best ? [best] : [];
+  // Everyone on the chosen camera.
+  const tracks = M.searching ? [] : people(M.state[M.cam]);
 
   // chips
   document.getElementById("m-chips").innerHTML = tracks.length === 0
     ? `<span class="faint" style="font-size:12.5px">${M.searching
-        ? "Searching for the enrolled recipient…" : "Target not in view."}</span>`
+        ? "Nobody in view yet…" : "Nobody in view."}</span>`
     : tracks.map(t => {
         const c = POSTURE_COLOR[t.posture || "unknown"];
-        const who = t.recipient_id || "target";
         return `<span class="track-chip ${t.posture === "fallen" ? "fallen" : ""}">
           <span class="sq" style="background:${c}"></span>
-          ${who} — <b style="color:${c}">${t.posture || "detecting…"}</b>
+          person ${t.track_id} — <b style="color:${c}">${t.posture || "detecting…"}</b>
           ${t.posture_confidence ? `<span class="faint">${Math.round(t.posture_confidence*100)}%</span>` : ""}
-          ${t.view_label ? `<span class="faint">· ${t.view_label}</span>` : ""}
-          ${nightNote(M.state[M.cam], t)}
+          ${nightNote(M.state[M.cam])}
         </span>`;
       }).join("");
 
@@ -531,13 +522,10 @@ async function pollState() {
 }
 
 // Night vision: the camera is streaming infrared. By day nothing is shown; at
-// night say so, and HOW the target is known when it is not a gallery match
-// ("held" = kept on the tracker's continuity, "context" = the only person home).
-function nightNote(camState, t) {
+// night say so.
+function nightNote(camState) {
   const il = camState && camState.illumination;
-  if (!il || !il.night_vision) return "";
-  const how = { continuity: "held", context: "context" }[t && t.identity_basis];
-  return `<span class="faint">· night vision${how ? ` · ${how}` : ""}</span>`;
+  return il && il.night_vision ? `<span class="faint">· night vision</span>` : "";
 }
 
 function updateHeader() {
@@ -546,17 +534,16 @@ function updateHeader() {
   const camName = CAM_NAMES[M.cam] || M.cam || "—";
   if (M.pinned) {
     modeEl.className = "pill pill-info"; modeEl.textContent = "CHOSEN CAMERA";
-    activeEl.textContent = `${camName}${M.searching ? "" : " · the person is here"}`;
+    activeEl.textContent = `${camName}${M.searching ? "" : " · people are here"}`;
   } else if (M.searching) {
     modeEl.className = "pill pill-warn"; modeEl.textContent = "SEARCHING";
     activeEl.textContent = !M.cam ? "No cameras registered"
       : !M.state[M.cam] ? `${camName} — the AI is not receiving video yet`
-      : `Scanning ${camName} — no enrolled target in view`;
+      : `Scanning ${camName} — nobody in view`;
   } else {
-    const t = bestTarget(M.state[M.cam]);
-    const who = (t && t.recipient_id) || "target";
-    modeEl.className = "pill pill-ok"; modeEl.textContent = "TARGET LOCKED";
-    activeEl.textContent = `${who} · ${camName}`;
+    const n = people(M.state[M.cam]).length;
+    modeEl.className = "pill pill-ok"; modeEl.textContent = "PEOPLE IN VIEW";
+    activeEl.textContent = `${n} ${n === 1 ? "person" : "people"} · ${camName}`;
   }
 }
 
@@ -690,7 +677,7 @@ async function deviceLog(name, limit) {
 
 /* ---- app server: sent and received (the call log, two directions) ---- */
 const EP_TXT = { saveAlert: "ALERT", saveSnapshot: "SNAPSHOT", saveCamera: "CAMERA",
-  userDetails: "ACCOUNT", event: "EVENT", getPatientPostures: "POSTURES",
+  userDetails: "ACCOUNT", event: "EVENT",
   uploadEmbeddingFile: "UPLOAD", ptz: "PTZ", playback: "PLAYBACK", timeline: "TIMELINE",
   "camera-control": "CAMERA CTRL", recordingEvent: "REC EVENT" };
 const epCls = e => e === "saveAlert" ? "alert" : e === "saveSnapshot" ? "snap"

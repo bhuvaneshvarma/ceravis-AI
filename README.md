@@ -15,8 +15,8 @@ venv, just to export YOLO weights to ONNX.
 
 ## Stack
 
-FastAPI · TensorRT FP16 (YOLO detect + pose, OSNet ReID) · clean-room BoT-SORT
-(Kalman + appearance, torch-free) · FAISS · OpenCV+GStreamer (hardware decode
+FastAPI · TensorRT FP16 (YOLO detect + pose) · clean-room BoT-SORT (Kalman on
+box movement, torch-free) · OpenCV+GStreamer (hardware decode
 w/ software fallback) · SQLite (offline buffer) · HTTPS → CERAVIS app server
 (every call signed with the device's own key, no API key on the wire — see
 CLAUDE.md "Every app-server call is signed") · systemd.
@@ -41,15 +41,13 @@ edge/
   detection/      YOLO TRT (batched across cameras) + buffer + runner + engine wrapper
   tracking/       clean-room BoT-SORT (kalman/matching) + buffers + runner
   pose/           YOLO-Pose TRT + posture/fall classifier + runner
-  reid/           OSNet TRT + FAISS hybrid gallery + target-lock manager + runner
-  rules/          Fall / posture / spatial rule engine
+  rules/          Fall / stillness / posture / location / person-moving rules, for everyone
   events/         In-process bus + enricher + SQLite writer
   alerts/         cloud_alert_publisher (HTTPS app server)
   integration/    CERAVIS app-server client: signed sign-in, unassign and data calls
   storage/        SQLite wrapper + EventStore + cloud outbox
   bootstrap/      Pipeline assembly (build/start/stop) — keeps main.py thin
   monitoring/     Pipeline metrics + board health (temperature, power, over-current)
-  enrollment/     Per-recipient folder mgmt
   static/         /ui pages (welcome = first-run status, login, live, cameras, zones)
   VERSION         The release version — the one place it is written
   infra/env/jetson.env       Every tunable, documented; only overrides are active

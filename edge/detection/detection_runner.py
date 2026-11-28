@@ -127,11 +127,9 @@ class DetectionRunner:
         if not frames:
             return 0.1
         # Detection runs on EVERY camera: it is the cheap "person present?" signal
-        # that (a) drives per-camera recording (RecordingController) and (b) lets
-        # the system (re)find the recipient on whichever camera they are on. So
-        # does tracking downstream; the GPU is saved instead by pose being
-        # target-only, ReID verifying only the locked track, and an EMPTY camera
-        # being checked at the idle rate.
+        # that (a) drives per-camera recording (RecordingController) and (b) feeds
+        # tracking, pose and the rules for everyone it finds. The GPU is saved by
+        # an EMPTY camera being checked at the idle rate.
         now = time.monotonic()
         size = max(1, self._detector.max_batch) if self._batching else 1
         # With room in the batch, a camera that is due within a few tens of ms

@@ -11,10 +11,8 @@ edge/
 ├─ EDGE_AI  — the vision pipeline (a person walks in → an alert leaves)
 │   ingestion/    RTSP reader off the MediaMTX localhost restream + frame buffer
 │   detection/    YOLO TRT detect + buffer + runner (active-camera gated)
-│   tracking/     clean-room BoT-SORT (Kalman + OSNet appearance) + buffers
+│   tracking/     clean-room BoT-SORT (Kalman on box movement) + buffers
 │   pose/         YOLO-Pose TRT + posture/fall classifier + runner
-│   reid/         OSNet TRT + FAISS hybrid gallery + occlusion-safe target lock
-│   enrollment/   per-recipient gallery management
 │   rules/        fall / posture / location rule engine
 │   events/       in-process bus + enricher + SQLite writer
 │   alerts/       cloud_alert_publisher (falls / no-motion → app server)

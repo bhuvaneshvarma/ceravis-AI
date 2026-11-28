@@ -105,7 +105,7 @@ fi
 # ---- 6. Python runtime deps -------------------------------------
 echo "-- python runtime deps (pip)"
 for mod in fastapi uvicorn pydantic pydantic_settings websockets \
-           requests faiss scipy pycuda; do
+           requests scipy pycuda; do
     if "$PY" -c "import $mod" 2>/dev/null; then
         ok "$mod"
     else

@@ -15,7 +15,7 @@ class FrameBuffer:
 
     One slot per camera (drop-oldest semantics for free).
     Writers: RTSPReader threads.
-    Readers: the AI runners (detection/tracking/pose/reid) + snapshots.
+    Readers: the AI runners (detection/tracking/pose) + snapshots.
     No viewer ever reads it — live video comes off MediaMTX over WebRTC.
     """
 

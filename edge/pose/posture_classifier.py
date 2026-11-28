@@ -24,7 +24,7 @@ Why this works for elderly care:
   - Hysteresis + N-frame confirmation prevents flicker (sitting->fallen
     on a single noisy frame is rejected).
   - Doesn't depend on a perfect bounding box, only on the keypoint
-    geometry FastReid + ByteTrack already give us per track.
+    geometry the pose model and the tracker already give us per track.
 
 Confidence is a calibration factor: keypoints with conf < 0.2 are
 treated as missing and their joint contributes only to the absent-flag.

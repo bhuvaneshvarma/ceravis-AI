@@ -5,10 +5,9 @@ The AI models, in two stages — both idempotent (finished work is skipped):
   1. ONNX  (--onnx-only)  made ONCE, on any machine with the tools: the PC
      builds them for the release bundle (setup/make_release.sh), so a device
      needs neither internet nor torch. YOLO26 detection + pose are exported
-     with ultralytics, the ReID body model with torchreid (CPU torch, in a
-     throwaway environment — inference never uses torch), and the face models
-     are downloaded, pinned to an exact upstream revision and checked by
-     SHA-256. The .pt weights the export downloads are deleted afterwards.
+     with ultralytics (CPU torch, in a throwaway environment — inference never
+     uses torch). The .pt weights the export downloads are deleted afterwards.
+     Nothing is recognised in 2.0: there is no ReID or face model to build.
 
   2. engines (default)    ONNX -> FP16 TensorRT engine with JetPack's own
      trtexec (/usr/src/tensorrt/bin/trtexec, no Python deps). Engines are
@@ -270,109 +269,18 @@ class YoloModel(Model):
         return True
 
 
-class ReidModel(Model):
-    """The body-appearance (ReID) model: torchreid's OSNet, the very model the
-    app's ReID thresholds were measured with (config/settings.py). A dynamic
-    batch, so one engine serves one crop or several."""
-
-    def __init__(self, arch: str, onnx: Path, engine: Path, h: int, w: int) -> None:
-        super().__init__("reid", onnx, engine, [
-            f"--minShapes=input:1x3x{h}x{w}", f"--optShapes=input:1x3x{h}x{w}",
-            f"--maxShapes=input:8x3x{h}x{w}"])
-        self.arch, self.h, self.w = arch, h, w
-
-    def _make_onnx(self) -> bool:
-        try:
-            import torch
-            import torchreid
-        except ImportError:
-            print(f"[skip] {self.onnx.name}: torch/torchreid not installed — the release "
-                  "bundle carries it (setup/make_release.sh), or run "
-                  "setup/export_engines.sh once (ReID stays off until then)")
-            return False
-        print(f"[onnx] {self.arch} -> {self.onnx}  ({self.h}x{self.w}, dynamic batch)")
-        model = torchreid.models.build_model(self.arch, num_classes=1000, pretrained=True)
-        model.eval()                       # eval() makes the forward return the embedding
-        part = self.onnx.with_name(self.onnx.name + ".part")
-        # The classic (TorchScript) exporter, as the model was always exported;
-        # torch 2.9+ would otherwise pick the new dynamo one.
-        legacy = {"dynamo": False} if tuple(
-            int(x) for x in torch.__version__.split(".")[:2]) >= (2, 4) else {}
-        torch.onnx.export(
-            model, torch.randn(1, 3, self.h, self.w), str(part),
-            input_names=["input"], output_names=["output"],
-            dynamic_axes={"input": {0: "batch"}, "output": {0: "batch"}},
-            opset_version=12, **legacy)
-        os.replace(part, self.onnx)
-        print(f"[ok] {self.onnx}")
-        return True
-
-
-class DownloadedModel(Model):
-    """A model published as ONNX: fetched once from an exact upstream revision
-    and kept only if its SHA-256 matches. Written to a .part file first, so an
-    interrupted or wrong download never sits at the real path; a timeout so it
-    can never stall a start."""
-
-    def __init__(self, name: str, onnx: Path, url: str, sha256: str,
-                 engine: Path | None = None) -> None:
-        super().__init__(name, onnx, engine)
-        self.url, self.sha256 = url, sha256.lower()
-
-    def _make_onnx(self) -> bool:
-        if not self.url:
-            print(f"[skip] {self.onnx.name}: no download address set")
-            return False
-        from urllib.request import urlopen
-        part = self.onnx.with_name(self.onnx.name + ".part")
-        print(f"[download] {self.url}")
-        try:
-            with urlopen(self.url, timeout=60) as resp, open(part, "wb") as out:
-                shutil.copyfileobj(resp, out, 1 << 20)
-        except Exception as exc:
-            part.unlink(missing_ok=True)
-            print(f"[error] {self.onnx.name} download failed ({exc}) — {self.name} stays off")
-            return False
-        if self.sha256 and _sha256(part) != self.sha256:
-            part.unlink(missing_ok=True)
-            print(f"[error] {self.onnx.name} does not match its SHA-256 — discarded")
-            return False
-        os.replace(part, self.onnx)
-        print(f"[ok] {self.onnx}")
-        return True
-
-
 def catalog() -> list[Model]:
     """Every model the app uses, from its settings — the one list both stages,
     the installer and the release bundle work from."""
-    s = _settings()
     det_engine = Path(_cfg("detection_model_path", "models/detection/yolo26m.engine"))
     pose_engine = Path(_cfg("pose_model_path", "models/pose/yolo26m-pose.engine"))
-    reid_engine = Path(_cfg("reid_model_path", "models/reid/reid.engine"))
-    reid_onnx = Path(_cfg("reid_onnx_path", str(reid_engine.with_suffix(".onnx"))))
-    h, w = int(_cfg("reid_input_height", "256")), int(_cfg("reid_input_width", "128"))
-    reid_url = _cfg("reid_onnx_url", "")
-    models: list[Model] = [
+    return [
         YoloModel("detection", _cfg("detection_weights", "yolo26m.pt"), det_engine,
                   imgsz=int(_cfg("detection_input_size", "640")),
                   batch=max(1, int(_cfg("detection_max_batch", "4")))),
         YoloModel("pose", _cfg("pose_weights", "yolo26m-pose.pt"), pose_engine,
                   imgsz=int(_cfg("pose_input_size", "640"))),
-        # A prebuilt ReID ONNX at REID_ONNX_URL replaces the torchreid export.
-        (DownloadedModel("reid", reid_onnx, reid_url, "", reid_engine) if reid_url
-         else ReidModel(_cfg("reid_model_name", "osnet_x1_0"), reid_onnx, reid_engine, h, w)),
     ]
-    if s is not None and s.face_enabled:
-        # YuNet runs on OpenCV (CPU); AuraFace on TensorRT. The addresses and
-        # hashes live in edge/config/settings.py, the one place they are defined.
-        models += [
-            DownloadedModel("face detector", Path(s.face_detector_path),
-                            s.face_detector_url, s.face_detector_sha256),
-            DownloadedModel("face recognizer", Path(s.face_recognizer_onnx_path),
-                            s.face_recognizer_url, s.face_recognizer_sha256,
-                            Path(s.face_recognizer_path)),
-        ]
-    return models
 
 
 def remove_leftover_weights(edge: Path | None = None) -> None:

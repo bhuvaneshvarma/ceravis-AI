@@ -3,9 +3,9 @@ from __future__ import annotations
 """
 Night vision — which cameras are seeing in COLOUR and which in INFRARED.
 
-This module is the ONE owner of that fact. Every consumer (appearance
-embedding, the ReID gallery, the target lock, the visitor rule, the no_motion
-detector, the API) reads it from here; nothing re-derives it.
+This module is the ONE owner of that fact. Every consumer (the day/night
+rule sets, the no_motion detector, the API) reads it from here; nothing
+re-derives it.
 
 Why it matters. When a Tapo camera's light falls, it pulls its IR-cut filter,
 floods the room with 850 nm LEDs and streams a MONOCHROME picture. Brightness
@@ -133,21 +133,6 @@ def measure(img: np.ndarray | None) -> tuple[float | None, float | None]:
     cr, cb = ycc[usable, 1], ycc[usable, 2]
     var = np.abs(cr - np.median(cr)) + np.abs(cb - np.median(cb))
     return float(np.percentile(var, 90.0)), luma
-
-
-def monochrome(img: np.ndarray) -> np.ndarray:
-    """The IR view of an image: luminance only, as 3 identical channels.
-
-    ONE definition, used both to embed a live infrared crop and to build the IR
-    gallery from colour enrollment photos, so the two sides of every night
-    comparison are prepared identically. On a real IR crop this only removes
-    residual chroma noise; on a colour photo it throws the colour away, which
-    is the closest a daylight photo can get to what the camera sees at night."""
-    if img is None or img.size == 0 or not _HAVE_CV2:
-        return img
-    if img.ndim == 2:
-        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    return cv2.cvtColor(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
 
 
 def vote(chroma: float | None, onvif_ir_cut: str | None

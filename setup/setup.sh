@@ -7,7 +7,7 @@
 # development — code and data stay in the clone:
 #
 #   [1/6] deps        — apt + pip stack, MediaMTX, hotspot
-#   [2/6] engines     — YOLO26m detect+pose AND the ReID engine -> FP16 TRT
+#   [2/6] engines     — YOLO26m detect + pose -> FP16 TRT
 #   [3/6] tunnel      — frpc + the privileged apply-edge-id helper
 #   [4/6] services    — ceravis, the nightly reboot timer and the edge_id hand-over
 #   [5/6] reboot pw   — password for the MANUAL reboot endpoint (optional)
@@ -39,10 +39,9 @@ bash "$SCRIPTS_DIR/install_mediamtx.sh"
 bash "$SCRIPTS_DIR/install_hotspot.sh"
 
 # ---- [2/6] engines ---------------------------------------------------
-# Both model families, not just detection: without the ReID engine the device
-# tracks but never IDENTIFIES anyone, and the whole AI layer stays gated —
-# silently, because appearance-off is only an INFO line at startup.
-stage "2/6" "TensorRT engines (YOLO26m detect + pose, ReID, face)"
+# Both YOLO26 models: detection finds people, pose reads their bodies (falls,
+# postures, stillness). Nothing is recognised in 2.0.
+stage "2/6" "TensorRT engines (YOLO26m detect + pose)"
 bash "$SCRIPTS_DIR/export_engines.sh"
 
 # ---- [3/6] fleet tunnel ----------------------------------------------

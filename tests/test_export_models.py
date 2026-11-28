@@ -44,8 +44,8 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 print("\n1. the catalogue")
 cat = {m.name: m for m in em.catalog()}
-check("every model the app loads",
-      set(cat) == {"detection", "pose", "reid", "face detector", "face recognizer"}, str(set(cat)))
+check("every model the app loads — the two YOLO26 models, nothing recognised",
+      set(cat) == {"detection", "pose"}, str(set(cat)))
 check("all under MODELS_DIR", all(str(m.onnx).startswith(str(MODELS)) for m in cat.values()))
 det = cat["detection"]
 check("detection: dynamic batch up to DETECTION_MAX_BATCH",
@@ -53,27 +53,7 @@ check("detection: dynamic batch up to DETECTION_MAX_BATCH",
                                      "--optShapes=images:4x3x640x640",
                                      "--maxShapes=images:4x3x640x640"], str(det.shapes))
 check("pose: one frame, no shapes", not cat["pose"].dynamic and cat["pose"].shapes is None)
-check("ReID: torchreid OSNet, batch 1..8",
-      isinstance(cat["reid"], em.ReidModel) and cat["reid"].arch == "osnet_x1_0"
-      and "--maxShapes=input:8x3x256x128" in cat["reid"].shapes)
-check("YuNet has no engine (OpenCV runs it), AuraFace does",
-      cat["face detector"].engine is None and cat["face recognizer"].engine is not None)
-
-print("\n2. a downloaded model")
-src = MODELS / "upstream.onnx"
-src.write_bytes(b"model-bytes")
-good = hashlib.sha256(b"model-bytes").hexdigest()
-m = em.DownloadedModel("t", MODELS / "dl" / "good.onnx", src.as_uri(), good)
-check("matching SHA-256 -> kept", m.ensure_onnx() and m.onnx.read_bytes() == b"model-bytes")
-bad = em.DownloadedModel("t", MODELS / "dl" / "bad.onnx", src.as_uri(), "0" * 64)
-check("wrong SHA-256 -> refused", not bad.ensure_onnx() and not bad.onnx.exists())
-check("…and no .part left behind", not list((MODELS / "dl").glob("*.part")))
-gone = em.DownloadedModel("t", MODELS / "dl" / "gone.onnx", (MODELS / "nope").as_uri(), good)
-check("a failed download -> refused, nothing left", not gone.ensure_onnx()
-      and not list((MODELS / "dl").glob("gone*")))
-check("present -> not fetched again", m.ensure_onnx())
-
-print("\n3. engine builds")
+print("\n2. engine builds")
 calls: list[list[str]] = []
 fixed_batch = {"on": False}
 
@@ -170,7 +150,7 @@ try:
 finally:
     em._tensorrt_version = real_ver
 
-print("\n4. leftover weights")
+print("\n3. leftover weights")
 edge = Path(tempfile.mkdtemp(prefix="ceravis-edge-"))
 for name in ("yolo26m.pt", "yolo26m-pose.pt", "keep.pt", "main.py"):
     (edge / name).write_bytes(b"x")
