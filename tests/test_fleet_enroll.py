@@ -401,8 +401,11 @@ pages = {name: (ROOT / "edge" / "static" / name).read_text(encoding="utf-8")
          for name in ("cameras-panel.js", "live-view.js", "talk.js", "setup.html",
                       "ui-testing/monitor.html", "ui-testing/recordings.html")}
 stale = [n for n, t in pages.items() if "user.edgeId" in t or "u.edgeId" in t]
-check("every page takes the edge_id from /api/v1/account's edge_id, none from the account record",
-      not stale and all("edge_id" in t for t in pages.values()), str(stale))
+routing = {n: t for n, t in pages.items() if n != "setup.html"}
+check("every page that routes takes the edge_id from /api/v1/account's edge_id, none from "
+      "the account record; the setup page shows none (7622aeb)",
+      not stale and all("edge_id" in t for t in routing.values())
+      and "edge_id" not in pages["setup.html"], str(stale))
 
 # --------------------------------------------------------------------------
 print("\n6. a test FMS on this network: plain http only when asked, only to a private IP")
