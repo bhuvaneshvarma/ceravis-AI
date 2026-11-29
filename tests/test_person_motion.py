@@ -7,6 +7,7 @@ Person-moving snapshots — everyone is "a person" (2.0).
   3. a figure too small to see is not sent (the recorder's own size bar);
   4. several people share a camera's budget fairly, ONE per interval PER CAMERA;
   5. it is a cloud SNAPSHOT type, titled, never an alert, and nothing gates it;
+     one event that fails to publish never stops the ones after it;
   6. one frame produces ONE picture: the ambient snapshot gives way;
   7. the text counts the others in view, and never names anyone.
 
@@ -156,6 +157,37 @@ check("and NOT an alert type",
       "person_motion_snapshot" not in settings.cloud_alert_event_types)
 eng = io.open(ROOT / "edge/rules/rule_engine.py", encoding="utf-8").read()
 check("the rule is registered in the engine", "PersonMotionRule()" in eng)
+
+import threading                                               # noqa: E402
+from alerts.cloud_alert_publisher import CloudAlertPublisher   # noqa: E402
+from events.event_bus import EventBus                          # noqa: E402
+from schemas.event import Event                                # noqa: E402
+
+bus, published = EventBus(), []
+pub_obj = CloudAlertPublisher(bus, sender=None)
+
+
+def _flaky(e):
+    if e.event_id == "broken":
+        raise RuntimeError("a snapshot that cannot be read")
+    published.append(e.event_id)
+
+
+pub_obj._publish = _flaky
+pub_obj._running = True
+worker = threading.Thread(target=pub_obj._run, daemon=True)
+worker.start()
+for eid in ("broken", "fall-after"):
+    bus.publish(Event(event_id=eid, event_type="fall", camera_id="camA",
+                      room_name="", timestamp=clock.now_iso(), track_id=1))
+for _ in range(40):
+    if published:
+        break
+    time.sleep(0.05)
+pub_obj._running = False
+worker.join(2)
+check("one event that fails to publish never stops the ones after it",
+      published == ["fall-after"], str(published))
 
 print("\n6. one frame produces ONE picture")
 from rules.rule_engine import RuleEngine                       # noqa: E402

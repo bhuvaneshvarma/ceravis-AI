@@ -129,48 +129,60 @@ class CloudAlertPublisher:
                 event = self._queue.get(timeout=0.5)
             except queue.Empty:
                 continue
-            etype = (event.event_type or "").lower()
-            is_alert = etype in self._event_types          # saveAlert + saveSnapshot
-            is_snap = etype in self._snapshot_types         # saveSnapshot only
-            if not (is_alert or is_snap):
-                continue
-            if not (self._account.get().get("email") or "").strip():
-                if not self._warned_no_account:
-                    logger.warning("cloud send skipped — no verified account yet "
-                                   "(run setup account verification)")
-                    self._warned_no_account = True
-                call_log.record(
-                    "event", False, label=describe(event),
-                    error="not sent — no verified account (run setup step 1)")
-                continue
-            message = describe(event)
-            # The alert is raised FIRST and its media against it, so the server
-            # always sees the alert before the media that belongs to it (the
-            # photo carries the alertId the alert is given) — offline or on.
-            alert_job = None
-            priority = _priority_of(etype, is_alert)
-            if is_alert:
-                alert_job = self._sender.queue_alert(
-                    _ALERT_TYPE.get(etype, etype.upper()), message,
-                    priority=priority)
-                if etype == "no_motion":
-                    self._slot_alert_job[(event.camera_id, event.track_id)] = alert_job
-                    while len(self._slot_alert_job) > _MAX_SLOTS:   # oldest first
-                        self._slot_alert_job.pop(next(iter(self._slot_alert_job)))
-            elif etype == "no_motion_snapshot":
-                # a follow-up snap in the no_motion slot -> the slot's alert job
-                alert_job = self._slot_alert_job.get((event.camera_id, event.track_id))
-            # Snapshot goes with both alert and snapshot-only events (Phase B will
-            # populate snapshot_paths with the first/middle/last 3-frame nest).
-            # The media inherits the event's urgency, so a fall's still leaves
-            # with the fall rather than behind the ambient backlog.
-            self._queue_snapshots(event, alert_job, priority)
-            # A FALL also gets the moving footage: merge the recorded segments
-            # around the instant and send that clip through the SAME saveSnapshot,
-            # linked by the same alertId + annotation. Deferred (the post-roll
-            # must finish writing) and best-effort — it never blocks this event.
-            if is_alert and etype == "fall":
-                self._schedule_fall_clip(event, message, alert_job)
+            try:
+                self._publish(event)
+            except Exception:
+                # This thread is the only way an event reaches the carer: one
+                # bad event (a broken snapshot, a config read) must never end
+                # it (review AI-13). It is logged and the next one goes on.
+                logger.exception("cloud publish failed for %s %s — skipped",
+                                 getattr(event, "event_type", "?"),
+                                 getattr(event, "event_id", "?"))
+
+    def _publish(self, event) -> None:
+        """Queue one event's alert, snapshot and clip in the outbox."""
+        etype = (event.event_type or "").lower()
+        is_alert = etype in self._event_types          # saveAlert + saveSnapshot
+        is_snap = etype in self._snapshot_types         # saveSnapshot only
+        if not (is_alert or is_snap):
+            return
+        if not (self._account.get().get("email") or "").strip():
+            if not self._warned_no_account:
+                logger.warning("cloud send skipped — no verified account yet "
+                               "(run setup account verification)")
+                self._warned_no_account = True
+            call_log.record(
+                "event", False, label=describe(event),
+                error="not sent — no verified account (run setup step 1)")
+            return
+        message = describe(event)
+        # The alert is raised FIRST and its media against it, so the server
+        # always sees the alert before the media that belongs to it (the
+        # photo carries the alertId the alert is given) — offline or on.
+        alert_job = None
+        priority = _priority_of(etype, is_alert)
+        if is_alert:
+            alert_job = self._sender.queue_alert(
+                _ALERT_TYPE.get(etype, etype.upper()), message,
+                priority=priority)
+            if etype == "no_motion":
+                self._slot_alert_job[(event.camera_id, event.track_id)] = alert_job
+                while len(self._slot_alert_job) > _MAX_SLOTS:   # oldest first
+                    self._slot_alert_job.pop(next(iter(self._slot_alert_job)))
+        elif etype == "no_motion_snapshot":
+            # a follow-up snap in the no_motion slot -> the slot's alert job
+            alert_job = self._slot_alert_job.get((event.camera_id, event.track_id))
+        # Snapshot goes with both alert and snapshot-only events (Phase B will
+        # populate snapshot_paths with the first/middle/last 3-frame nest).
+        # The media inherits the event's urgency, so a fall's still leaves
+        # with the fall rather than behind the ambient backlog.
+        self._queue_snapshots(event, alert_job, priority)
+        # A FALL also gets the moving footage: merge the recorded segments
+        # around the instant and send that clip through the SAME saveSnapshot,
+        # linked by the same alertId + annotation. Deferred (the post-roll
+        # must finish writing) and best-effort — it never blocks this event.
+        if is_alert and etype == "fall":
+            self._schedule_fall_clip(event, message, alert_job)
 
     def _queue_snapshots(self, event, alert_job=None,
                          priority: int = PRIORITY_AMBIENT) -> None:
