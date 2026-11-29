@@ -189,7 +189,13 @@ check("a non-recipient exemption exists", "_NON_RECIPIENT_TYPES" in pub)
 from events.event_enricher import NON_RECIPIENT_TYPES as _NRT   # noqa: E402
 check("visitor_motion_snapshot is in it", "visitor_motion_snapshot" in _NRT,
       str(_NRT))
-check("the gate consults it", "etype not in _NON_RECIPIENT_TYPES" in pub)
+from types import SimpleNamespace as _NS                         # noqa: E402
+from alerts.cloud_alert_publisher import held_by_recipient_gate  # noqa: E402
+check("the gate consults it: a visitor snapshot passes, a nameless fall does not",
+      not held_by_recipient_gate(_NS(event_type="visitor_motion_snapshot",
+                                     recipient_id=None, anyone=False))
+      and held_by_recipient_gate(_NS(event_type="fall", recipient_id=None,
+                                     anyone=False)))
 
 enr = io.open(ROOT / "edge/events/event_enricher.py", encoding="utf-8").read()
 check("the enricher titles it", '"visitor_motion_snapshot"' in enr)

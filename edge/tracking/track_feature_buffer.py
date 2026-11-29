@@ -12,10 +12,9 @@ We keep both:
   * smooth — the track's EMA feature (noise-robust): used for gallery matching.
   * curr   — the latest raw feature: used for adaptive online-learning capture.
 
-Each record also says which picture it came from — colour or infrared (see
-ingestion/illumination.py) — because the two are matched against different
-galleries. The tracker drops appearance history on a modality switch, so a
-record is never a blend of the two.
+Only a camera in colour has records: on infrared the tracker embeds nothing
+(an infrared camera recognises nobody), and a camera that switches between the
+two has its records dropped, so a record is never a blend of the two.
 
 A record also carries the track's recent USABLE face looks (reid/face_identity
 .py) — a few, not one: a face decision is made on several looks, never on a
@@ -37,7 +36,6 @@ class TrackFeature:
     curr: np.ndarray
     frame_id: int
     timestamp: datetime
-    modality: str = "color"
     # Recent usable face looks, oldest first: (unit face vector, width px,
     # monotonic time). At most _FACE_LOOKS are kept.
     face_looks: tuple = ()
@@ -70,14 +68,12 @@ class TrackFeatureBuffer:
         self._feats: dict[str, dict[int, TrackFeature]] = {}
 
     def update(self, camera_id: str, track_id: int, smooth: np.ndarray,
-               curr: np.ndarray, frame_id: int, timestamp: datetime,
-               modality: str = "color") -> None:
+               curr: np.ndarray, frame_id: int, timestamp: datetime) -> None:
         with self._lock:
             per = self._feats.setdefault(camera_id, {})
             old = per.get(track_id)
             per[track_id] = TrackFeature(
                 smooth=smooth, curr=curr, frame_id=frame_id, timestamp=timestamp,
-                modality=modality,
                 face_looks=old.face_looks if old else (),
                 face_looked=old.face_looked if old else 0.0)
 

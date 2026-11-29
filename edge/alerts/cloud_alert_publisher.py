@@ -53,8 +53,18 @@ _ALERT_TYPE = {"fall": "FALL", "no_motion": "NO_MOTION"}
 # care recipient — but a visitor snapshot has no recipient_id BY DEFINITION, so
 # without this exemption the gate silently drops every one of them with
 # 'not identified as the recipient'. Imported, never re-listed: two copies of
-# the same set drift the moment one is edited.
+# the same set drift the moment one is edited. An event from an infrared camera
+# (Event.anyone) passes too: nobody is recognised there, so a fall or a
+# no-motion is anyone's and must reach the carer (owner, 2026-11-29).
 from events.event_enricher import NON_RECIPIENT_TYPES as _NON_RECIPIENT_TYPES
+
+
+def held_by_recipient_gate(event) -> bool:
+    """True when the recipient gate keeps this event on the device: it names
+    no recipient, was not seen where nobody is recognised (Event.anyone), and
+    is not one of the snapshots about someone else by definition."""
+    return (not event.recipient_id and not event.anyone
+            and (event.event_type or "").lower() not in _NON_RECIPIENT_TYPES)
 
 
 def _priority_of(etype: str, is_alert: bool) -> int:
@@ -137,8 +147,7 @@ class CloudAlertPublisher:
             is_snap = etype in self._snapshot_types         # saveSnapshot only
             if not (is_alert or is_snap):
                 continue
-            if (self._recipient_only and not event.recipient_id
-                    and etype not in _NON_RECIPIENT_TYPES):
+            if self._recipient_only and held_by_recipient_gate(event):
                 # Visible on the sync console: the detection happened but the
                 # track wasn't identified as the recipient, so nothing is sent.
                 call_log.record(

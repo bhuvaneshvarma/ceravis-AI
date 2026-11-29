@@ -110,8 +110,10 @@ def _world(with_frames: bool = True):
 
 
 def _tick(bufs, cam: str, tid: int, coords: dict,
-          posture: Posture = Posture.SITTING, conf: float = 0.9) -> None:
-    """One fresh sighting of the target on `cam` (all buffers stamped now)."""
+          posture: Posture = Posture.SITTING, conf: float = 0.9,
+          identify: bool = True) -> None:
+    """One fresh sighting on `cam` (all buffers stamped now) — of the target,
+    or with `identify=False` of someone nobody recognised."""
     _, tracks, idents, poses, postures, frames = bufs
     now = clock.now()
     fid = next(_FID)
@@ -122,14 +124,15 @@ def _tick(bufs, cam: str, tid: int, coords: dict,
         tracks=[Track(track_id=tid, camera_id=cam, frame_id=fid, timestamp=now,
                       bbox=BoundingBox(x1=150, y1=80, x2=260, y2=480),
                       confidence=0.9)]))
-    idents.update(Identity(track_id=tid, camera_id=cam, frame_id=fid,
-                           timestamp=now, recipient_id="ceravis-8",
-                           is_target=True, confidence=conf))
+    if identify:
+        idents.update(Identity(track_id=tid, camera_id=cam, frame_id=fid,
+                               timestamp=now, recipient_id="ceravis-8",
+                               is_target=True, confidence=conf))
     postures.update(PostureRecord(camera_id=cam, track_id=tid, posture=posture,
                                   confidence=0.9, timestamp=now,
                                   torso_angle_deg=30.0, knee_angle_deg=120.0))
     poses.update(PoseResult(camera_id=cam, frame_id=fid, timestamp=now,
-                            poses=[PoseEstimation(track_id=None, camera_id=cam,
+                            poses=[PoseEstimation(track_id=tid, camera_id=cam,
                                                   frame_id=fid, timestamp=now,
                                                   keypoints=_kp17(coords))]))
 
@@ -266,6 +269,48 @@ def test_no_pixel_channel_holds_instead_of_false_alarming():
     print(f"[no pixels] held, reason={v.reason!r}  PASS")
 
 
+def _ir_picture() -> np.ndarray:
+    """What a camera streams at night: luminance only, a room of different IR
+    brightness plus sensor noise (illumination reads it as infrared)."""
+    g = np.zeros((360, 640), np.uint8)
+    for i in range(8):
+        for j in range(4):
+            g[j * 90:(j + 1) * 90, i * 80:(i + 1) * 80] = _RNG.integers(30, 220)
+    g = cv2.GaussianBlur(g, (7, 7), 2)
+    f = cv2.merge([g, g, g]).astype(np.int16) + _RNG.integers(-6, 7, (360, 640, 1))
+    return np.clip(f, 0, 255).astype(np.uint8)
+
+
+def test_infrared_everyone_has_their_own_clock():
+    """An infrared camera recognises nobody (owner, 2026-11-29): a person frozen
+    there raises the CRITICAL no_motion whoever they are (Event.anyone, no
+    recipient id). In colour an unidentified person still raises nothing."""
+    from ingestion import illumination
+    illumination.reset()
+    for _ in range(settings.illumination_confirm_samples + 1):
+        illumination.observe("camIR", _ir_picture())
+    try:
+        def run(cam: str) -> list:
+            rule, bufs, events = StillnessRule(), _world(), []
+            for _ in range(int(1.5 / 0.05)):
+                _tick(bufs, cam, 4, BASE, Posture.SITTING, identify=False)
+                events += rule.evaluate(bufs[0])
+                time.sleep(0.05)
+            return events
+
+        dark = run("camIR")
+        nm = [e for e in dark if e.event_type == "no_motion"]
+        print(f"[infrared] events={[e.event_type for e in dark]}")
+        assert nm, "a frozen person on infrared must raise no_motion"
+        assert all(e.anyone and e.recipient_id is None for e in dark), \
+            "an infrared event is anyone's: no recipient id, Event.anyone set"
+        lit = run("camA")
+        assert not lit, f"colour, nobody recognised: nothing, as before ({lit})"
+        print("[infrared] PASS")
+    finally:
+        illumination.reset()
+
+
 if __name__ == "__main__":
     test_frozen_fires_no_motion()
     test_stitching_fires_no_transition_only()
@@ -273,4 +318,5 @@ if __name__ == "__main__":
     test_stale_camera_never_false_alarms()
     test_pose_jitter_alone_never_blocks_no_motion()
     test_no_pixel_channel_holds_instead_of_false_alarming()
+    test_infrared_everyone_has_their_own_clock()
     print("ALL STILLNESS TESTS PASSED")

@@ -36,11 +36,10 @@ on one camera in the same tick, the one photographed least recently takes the
 slot, so two people walking around alternate instead of one of them being
 captured forever.
 
-NIGHT VISION: on an infrared camera the recipient may simply be unrecognised,
-so while the recipient is located NOWHERE an unidentified person there is held
-rather than reported — the care recipient walking to the bathroom at 2 am is not
-a visitor. The moment the recipient is placed (on any camera, by any lock
-basis), everyone else is a visitor again, in the dark as in daylight.
+NIGHT VISION: an infrared camera recognises nobody (owner, 2026-11-29), so
+anyone moving there — the care recipient walking to the bathroom at 2 am
+included — is a `person_motion_snapshot` ("Person moving"), never a visitor.
+The gates and the per-camera budget are the same.
 """
 
 import time
@@ -48,14 +47,15 @@ import uuid
 from collections import deque
 
 from common import clock
-from config import scene_rules
 from config.settings import settings
+from ingestion import illumination
 from rules.rule_context import RuleContext
 from schemas.event import Event
 
 
 class VisitorRule:
-    """Motion-gated snapshots of non-recipients, one per interval per camera."""
+    """Motion-gated snapshots of non-recipients — of everyone on an infrared
+    camera — one per interval per camera."""
 
     def __init__(self) -> None:
         # (camera_id, track_id) -> state. Pruned against the live track set every
@@ -74,9 +74,11 @@ class VisitorRule:
         now = clock.now()
         candidates: list[tuple] = []
         seen: set[tuple] = set()
-        located: list[bool] = []                  # lazily: recipient placed anywhere?
+        dark: set[str] = set()                    # cameras on infrared this tick
 
         for camera_id, result in ctx.fresh_tracks(now).items():
+            if illumination.is_ir(camera_id):
+                dark.add(camera_id)               # nobody is recognised there
             target_tid = ctx_target(ctx, camera_id)
             for track in result.tracks:
                 if track.track_id == target_tid:
@@ -90,10 +92,8 @@ class VisitorRule:
                 self._first_seen.setdefault(key, time.monotonic())
                 if not self._moving(key, track.bbox):
                     continue
-                if self._identity_hold(ctx, key):
+                if camera_id not in dark and self._identity_hold(ctx, key):
                     continue                       # could be the recipient arriving
-                if self._night_hold(ctx, camera_id, now, located):
-                    continue                       # could be the recipient, in the dark
                 if not self._well_imaged(ctx, camera_id, track.track_id):
                     continue
                 candidates.append(key)
@@ -108,14 +108,16 @@ class VisitorRule:
                 (k for k in candidates if k[0] == camera_id),
                 key=lambda k: self._last_snap.get(k, float("-inf")))
             self._mark((camera_id, track_id))
+            ir = camera_id in dark
             events.append(Event(
                 event_id=str(uuid.uuid4()),
-                event_type="visitor_motion_snapshot",
+                event_type="person_motion_snapshot" if ir else "visitor_motion_snapshot",
                 camera_id=camera_id,
                 room_name="",                      # filled by EventEnricher
-                recipient_id=None,                 # a visitor has no identity
+                recipient_id=None,                 # nobody known: no identity
                 timestamp=now.isoformat(),
                 track_id=track_id,
+                anyone=ir,
             ))
         return events
 
@@ -164,23 +166,6 @@ class VisitorRule:
         if first is None:
             return True
         return (time.monotonic() - first) < settings.visitor_identity_grace_secs
-
-    @staticmethod
-    def _night_hold(ctx: RuleContext, camera_id: str, now, located: list) -> bool:
-        """Where the camera's rule set says so (the night set), hold an
-        unidentified person while the recipient is located nowhere — they may
-        BE the recipient, unrecognised in the dark. Evaluated at most once per
-        tick (`located` caches it). If the recipient's whereabouts cannot be
-        read, nothing is held."""
-        if not scene_rules.for_camera(camera_id).visitor_hold_unlocated:
-            return False
-        if not located:
-            find = getattr(ctx, "find_recipient", None)
-            try:
-                located.append(find is None or find(now) is not None)
-            except Exception:
-                located.append(True)
-        return not located[0]
 
     # ---- rate limit ----------------------------------------------------
     def _due(self, camera_id: str) -> bool:

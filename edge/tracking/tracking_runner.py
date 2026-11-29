@@ -7,7 +7,6 @@ import time
 import numpy as np
 
 from common.crops import crop_person
-from config import scene_rules
 from config.settings import settings
 from detection.detection_buffer import DetectionBuffer
 from detection.detection_schema import BoundingBox, DetectionClass
@@ -237,9 +236,7 @@ class TrackingRunner:
                         smooth=st.smooth_feat.copy(),
                         curr=(st.curr_feat.copy() if st.curr_feat is not None
                               else st.smooth_feat.copy()),
-                        frame_id=det_result.frame_id, timestamp=det_result.timestamp,
-                        modality=(illumination.Modality.IR if ir
-                                  else illumination.Modality.COLOR).value)
+                        frame_id=det_result.frame_id, timestamp=det_result.timestamp)
 
             self._capture_shots(camera_id, out, det_result.frame_id, ir)
             self._maybe_face(camera_id, out, ir)
@@ -254,7 +251,7 @@ class TrackingRunner:
 
     def _maybe_face(self, camera_id: str, tracks, ir: bool) -> None:
         """Attach face looks to the tracks whose identity is in question — on
-        a camera whose rule set uses faces (the night set does not), for a
+        a colour camera (an infrared camera recognises nobody), for a
         recipient with enrolled faces, at most at the ReID rate.
 
           SEARCHING (the recipient is locked on no camera): the face comes
@@ -270,10 +267,9 @@ class TrackingRunner:
             looks. The target, and anyone whose body could pass for them, is
             re-checked only every face_recheck_secs — enough to catch an id
             swap in a huddle, a small fraction of the per-tick cost."""
-        rules = scene_rules.for_ir(ir)
-        if (self._face_gallery is None or self._face_gallery.size == 0
+        if (ir or self._face_gallery is None or self._face_gallery.size == 0
                 or self._features is None or self._frames is None
-                or self._gallery is None or not rules.face_enabled):
+                or self._gallery is None or not settings.face_enabled):
             return
         now = time.monotonic()
         if now - self._last_face.get(camera_id, 0.0) < 1.0 / settings.reid_fps:
@@ -303,7 +299,7 @@ class TrackingRunner:
             if now - rec.face_looked < settings.face_recheck_secs:
                 continue
             if (t.track_id != target and self._gallery.match(rec.smooth).score
-                    < rules.reid_match_threshold):
+                    < settings.reid_match_threshold):
                 continue                       # cannot pass for them — no face needed
             due.append((rec.face_looked, t))
         due.sort(key=lambda d: d[0])
@@ -328,9 +324,9 @@ class TrackingRunner:
     def _follow_light(self, camera_id: str) -> bool:
         """Is this camera on infrared right now — and if it has just SWITCHED,
         drop every track's appearance history (motion is kept, no track is
-        lost), so no feature ever mixes a colour look with an infrared one.
-        The feature records go too: ReID holds its lock on the tracker's
-        continuity until a fresh single-modality look arrives."""
+        lost). Infrared embeds nothing, so a track carried through the night
+        keeps no look from before it: an evening look must never identify
+        whoever holds the track in the morning. The feature records go too."""
         light = illumination.state(camera_id)
         ir = light is not None and light.modality is illumination.Modality.IR
         epoch = light.epoch if light is not None else 0
@@ -426,11 +422,11 @@ class TrackingRunner:
         aligned 1:1 with `persons`; BoT-SORT reads a zero feature as "no
         appearance evidence" and falls back to motion for that box.
 
-        On an infrared camera (`ir`) both gates and the embedding switch to
-        their IR forms: noise-robust sharpness, and luminance-only embedding
-        into the IR gallery's space.
+        On an infrared camera (`ir`) nothing is embedded: it recognises nobody,
+        and BoT-SORT associates on motion alone there.
         """
-        if not self._with_reid or self._extractor is None or self._frames is None:
+        if (ir or not self._with_reid or self._extractor is None
+                or self._frames is None):
             return None
         now = time.monotonic()
         due = (now - self._last_embed.get(camera_id, 0.0)) >= (1.0 / settings.reid_fps)
@@ -447,13 +443,13 @@ class TrackingRunner:
         for d in persons:
             crop, _, _ = crop_person(fd.image, d.bbox.x1, d.bbox.y1,
                                      d.bbox.x2, d.bbox.y2, settings.crop_padding_frac)
-            q = crop_quality.assess(crop, d.bbox, fw, fh, d.confidence, ir=ir)
+            q = crop_quality.assess(crop, d.bbox, fw, fh, d.confidence)
             if not q.ok:
                 self._rejected[q.reason.split(" (")[0]] = \
                     self._rejected.get(q.reason.split(" (")[0], 0) + 1
                 out.append(zero)
                 continue
-            out.append(self._extractor.embed(crop, ir=ir))
+            out.append(self._extractor.embed(crop))
         if self._metrics:
             self._metrics.record(time.perf_counter() - t)
         self._last_embed[camera_id] = now

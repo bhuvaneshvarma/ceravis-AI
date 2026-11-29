@@ -74,9 +74,6 @@ def ai_state(request: Request, camera_id: str | None = None):
                 "recency_score": (round(identity.recency_score, 3)
                                   if identity and identity.recency_score is not None
                                   else None),
-                # How the target is known: "verified" (gallery match — always
-                # by day), or at night "continuity" / "context".
-                "identity_basis": identity.identity_basis if identity else None,
             })
         fd = frame_buf.get(cam) if frame_buf else None
         out[cam] = {

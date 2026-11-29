@@ -89,7 +89,7 @@ check("embeddings from a different ReID model are re-embedded (a migration)",
       "old_model" in queued)
 
 print("\nthe gallery load ignores another model's vectors instead of throwing")
-emb, ids, _labels, _mods = mgr.load_gallery()
+emb, ids, _labels = mgr.load_gallery()
 check("only this model's vectors are loaded", emb.shape[1] == 512
       and set(ids) == {"healthy"})
 check("the stale file reads as empty", mgr.load_embeddings("old_model").shape == (0, 512))

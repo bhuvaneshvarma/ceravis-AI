@@ -236,6 +236,9 @@ class PoseRunner:
                 continue
             used_p.add(i)
             used_t.add(tid)
+            # Filed under its person, so RuleContext.keypoints reads each
+            # person's own skeleton (several people on an infrared camera).
+            result.poses[i].track_id = tid
             self._classify(camera_id, tid, result.poses[i], frame_h=fd.height)
 
     # ---- shared posture write ---------------------------------------

@@ -13,13 +13,15 @@ just drains confirmations:
 
 Scans ALL tracked persons deliberately (not just the recipient): visitor
 falls are detected and logged locally; the cloud publisher's recipient
-gate decides what is forwarded.
+gate decides what is forwarded. On an infrared camera nobody is recognised
+(owner, 2026-11-29): a fall there is anyone's, and it is sent (Event.anyone).
 """
 
 import logging
 import uuid
 from common import clock
 from common.freshness import POSTURE_FRESH_SECS, is_fresh
+from ingestion import illumination
 from schemas.event import Event
 from rules.rule_context import RuleContext
 
@@ -40,7 +42,8 @@ class FallRule:
                     continue
                 if not ctx.posture_tracker.confirm_fall(camera_id, track_id):
                     continue
-                identity = ctx.identities.get(camera_id, track_id)
+                ir = illumination.is_ir(camera_id)
+                identity = None if ir else ctx.identities.get(camera_id, track_id)
                 events.append(
                     Event(
                         event_id=str(uuid.uuid4()),
@@ -50,6 +53,7 @@ class FallRule:
                         recipient_id=identity.recipient_id if identity else None,
                         timestamp=now.isoformat(),
                         track_id=track_id,   # lets the enricher resolve area + box
+                        anyone=ir,
                     )
                 )
                 logger.warning(

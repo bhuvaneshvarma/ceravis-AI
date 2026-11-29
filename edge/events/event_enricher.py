@@ -18,10 +18,11 @@ from schemas.event import Event
 logger = logging.getLogger("rules")
 
 # event_type -> (severity, human title)
-# Events that are ABOUT somebody who is not the care recipient. Defined here,
+# Events that are ABOUT somebody who is not the care recipient — a visitor, or
+# anyone moving on an infrared camera, where nobody is recognised. Defined here,
 # beside the event vocabulary, and imported by the cloud publisher — two lists
 # of the same thing drift the moment one is edited.
-NON_RECIPIENT_TYPES = {"visitor_motion_snapshot"}
+NON_RECIPIENT_TYPES = {"visitor_motion_snapshot", "person_motion_snapshot"}
 
 _ALERT_MAP: dict[str, tuple[str, str]] = {
     "fall": ("critical", "Fall detected"),
@@ -34,6 +35,7 @@ _ALERT_MAP: dict[str, tuple[str, str]] = {
     "no_motion_snapshot": ("info", "No motion"),
     "no_transition_snapshot": ("info", "No transition"),
     "visitor_motion_snapshot": ("info", "Visitor moving"),
+    "person_motion_snapshot": ("info", "Person moving"),
     "area_transition": ("info", "Moved area"),
     "room_transition": ("info", "Changed room"),
 }
@@ -114,6 +116,13 @@ class EventEnricher:
         result = fresh.get(event.camera_id)
         if result is None:
             return None
+        if event.anyone:
+            # Infrared: nobody is recognised, so the others are people, never
+            # "the care recipient" or "a visitor".
+            n = sum(1 for t in result.tracks if t.track_id != event.track_id)
+            if not n:
+                return None
+            return "with another person" if n == 1 else f"with {n} other people"
 
         visitors, recipient = 0, False
         for t in result.tracks:

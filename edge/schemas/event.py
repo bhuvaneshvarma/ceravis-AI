@@ -44,6 +44,11 @@ class Event(BaseModel):
     # both there instead of two events describing the same frame separately.
     co_present: str | None = None
 
+    # Seen where nobody is recognised — a camera on infrared (owner,
+    # 2026-11-29): the event is about whoever it is, so it carries no
+    # recipient_id and the recipient gate lets it through. Set by the rules.
+    anyone: bool = False
+
     # Filled by EventEnricher: operator-facing alert fields.
     severity: str | None = None         # critical | warning | info
     title: str | None = None

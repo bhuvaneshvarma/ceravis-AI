@@ -387,10 +387,11 @@ class Settings(BaseSettings):
     reid_input_width: int = 128
     reid_embedding_dim: int = 512            # osnet_x1_0 = 512; BoT_R50 = 2048
     reid_fps: float = 3.0
-    # ---- Lock bars — the DAYLIGHT rule set (config/scene_rules.py) ------
-    # Every identity threshold below is the DAY value; an infrared camera reads
-    # its own night_* value where one is set (see "Night rule set" below).
-    # The day bars are RESTORED (2026-09-25, the user's call) to the values from
+    # ---- Lock bars (identity runs on colour cameras only) -----------
+    # An infrared camera recognises nobody (owner, 2026-11-29): everyone it sees
+    # is "a person", and their falls, no-motion and movement go out for anyone
+    # (see "Night vision" below). These bars are the only ones.
+    # The bars are RESTORED (2026-09-25, the user's call) to the values from
     # before night vision existed: keep 0.55, new lock 0.60, learn 0.70, recency
     # 0.65 — the tracking the recipient was happy with. Measured trade-off with
     # the current body model (ImageNet OSNet, bench 2026-09-23, 836-853 stranger
@@ -629,14 +630,16 @@ class Settings(BaseSettings):
     # ---- Night vision (ingestion/illumination.py) -------------------
     # When a room goes dark the camera streams INFRARED: monochrome, and its
     # brightness is IR reflectance, not visible colour. Detection, pose and
-    # motion are shape-driven and barely notice. Identity does — a colour-trained
-    # appearance model cannot vouch for a person it only knows in colour. So the
-    # modality of every camera is tracked (ONE owner) and each camera runs the
-    # night rule set while it is on infrared (below). A camera in colour runs
-    # EXACTLY the day rule set.
+    # motion are shape-driven and barely notice. Identity does — the appearance
+    # and face models cannot vouch for anyone in infrared (night recognition did
+    # not give good results). So an infrared camera RECOGNISES NOBODY (owner,
+    # 2026-11-29): no ReID, no face, no lock there; everyone it sees is "a
+    # person" — a fall by anyone alerts, no-motion runs for each person, and
+    # anyone moving is a "person moving" snapshot. The modality of every camera
+    # is tracked here (ONE owner); a camera on infrared also runs the night rule
+    # set (below). A camera in colour runs EXACTLY the day rules.
     #
-    # Master switch. False = every camera reads as colour, i.e. the behaviour
-    # before night vision existed.
+    # Master switch. False = every camera reads as colour.
     illumination_enabled: bool = True
     illumination_poll_secs: float = 1.0          # one 160-px frame measurement / camera
     # Colour VARIATION (90th percentile of per-pixel chroma distance from the
@@ -663,39 +666,14 @@ class Settings(BaseSettings):
     # only (env NIGHT_<NAME>). Anything without a night_ twin is inherited, so
     # the night set is always complete, and tuning the dark never moves a
     # daytime number. To tune another rule for the night, add its night_ twin.
+    # Nothing about identity is here: an infrared camera recognises nobody.
     #
-    # Identity data follows the modality by itself: the IR gallery holds every
-    # enrollment crop re-embedded as luminance only (built automatically) plus
-    # real infrared looks learned live; an IR query is matched against the IR
-    # gallery only, a colour query against the colour gallery only.
-    #
-    # Lock bars, measured on the bench at night (133 infrared stranger crops vs
-    # the infrared gallery): acquire 0.60 let 23.3% through, 0.75 none
-    # (recipient 97.6% — from enrollment photos made monochrome, so optimistic);
-    # match 0.65 = 9.0%. The context lock below still covers a recipient the
-    # model cannot vouch for in the dark.
-    night_reid_match_threshold: float = 0.65
-    night_reid_acquire_min_score: float = 0.75
-    # The infrared gallery / recency / negative pool learn ONLY from a lock
-    # whose identity was established by a gallery match at least this strong on
-    # that very track and never broken since (e.g. verified in lamplight and
-    # carried by the tracker when the lights went out), in solitude. Above every
-    # infrared stranger score measured (max 0.75).
-    night_reid_adaptive_min_score: float = 0.85
-    # Hold an uncontradicted lock and rejoin one person re-detected in place;
-    # context identity for the only person in the home; hold visitor snapshots
-    # while the recipient is located nowhere (the policies are described with
-    # their day values below).
-    night_lock_hold_uncontradicted: bool = True
-    night_lock_context_identity: bool = True
-    night_visitor_hold_unlocated: bool = True
     # Crop sharpness after a light denoise: infrared sensor noise inflates the
     # Laplacian variance and would pass a smear as "sharp" (a smear scores
-    # 55-208 raw by day vs 1.6-5.9 denoised in IR).
+    # 55-208 raw by day vs 1.6-5.9 denoised in IR). It decides which infrared
+    # crops are sharp enough to be a "person moving" snapshot.
     night_crop_sharpness_denoise: bool = True
     night_crop_min_sharpness: float = 8.0
-    # Faces are not used in the dark (no infrared face data yet).
-    night_face_enabled: bool = False
 
     # ---- Face identity (the clothing-independent cue) ---------------
     # Body ReID matches mostly on clothes: at the 0.80 bar it recognised the
@@ -713,7 +691,7 @@ class Settings(BaseSettings):
     # lower thresholds were mostly the backs of heads. 2022 stays.
     # AuraFace replaced SFace after an A/B on the bench (2026-09-24, 40 recipient
     # vs 430 stranger faces): recipient-p5 vs strongest-stranger gap 0.026 SFace,
-    # 0.067 AuraFace. Colour only (no night face data yet).
+    # 0.067 AuraFace. Colour cameras only (an infrared camera recognises nobody).
     # Back ON 2026-09-29 (the user's call: face first). It was switched off on
     # 2026-09-24 because ONE turned face could veto the recipient (6 of 6 lock
     # drops with the body at 0.89-0.90). Now a single look never decides:
@@ -774,35 +752,9 @@ class Settings(BaseSettings):
     # searching, a person whose last look found no usable face waits as long.
     face_search_max_per_tick: int = 3
     face_recheck_secs: float = 3.0
-    # ---- Scene policies: DAY values (the night set turns them on) -----
-    # A lock that stops matching is released after
-    # target_mismatch_release_checks — by day a mismatch is evidence. With this
-    # on, "stops matching" is read as the model being blind, not a different
-    # person: the lock is HELD on the tracker's continuity unless something
-    # positively CONTRADICTS it (another enrolled person matches, or the look is
-    # a known non-target), and ONE person re-detected right where the target
-    # vanished rejoins it.
-    lock_hold_uncontradicted: bool = False
-    # Context identity: if exactly ONE person is visible in the whole home, the
-    # recipient is not locked anywhere else, and that person has been seen
-    # steadily and has moved (night_context_* below) without contradicting the
-    # recipient's looks, they are taken to be the recipient (identity basis
-    # "context", shown as such). Such a lock never teaches the gallery.
-    lock_context_identity: bool = False
-    # An unidentified person's visitor snapshot is held while the recipient is
-    # located nowhere — they may BE the recipient, unrecognised.
-    visitor_hold_unlocated: bool = False
+    # ---- Scene policy: DAY value (the night set turns it on) ---------
     # Measure crop sharpness after a light denoise (see the night set).
     crop_sharpness_denoise: bool = False
-    # Context identity parameters (used wherever lock_context_identity is on).
-    night_context_min_track_secs: float = 3.0
-    # ... and every other camera must have tracked NOBODY for this long.
-    night_context_others_empty_secs: float = 10.0
-    # ...and must have MOVED (centre or height shifted by this fraction of its
-    # size) — the known night phantom, a white chair the IR gain lifts into a
-    # steady "person", never does. Draw an ignore zone over a chair that keeps
-    # firing (detection drops it before anything else sees it).
-    night_context_min_move_frac: float = 0.15
 
     # ---- Posture (sitting / standing / walking / fallen) ------------
     # Walking is scale-normalized (motion relative to the person's own body
@@ -1012,13 +964,14 @@ class Settings(BaseSettings):
     cloud_alert_recipient_only: bool = True
     cloud_alert_severities: str = "critical,warning"   # fallback if event_types is blank
     # Snapshot-ONLY event types (no saveAlert): posture transitions, the two
-    # long-dwell bursts (no_motion_snapshot / no_transition_snapshot), and the
-    # recipient's zone/room moves (area_transition / room_transition).
+    # long-dwell bursts (no_motion_snapshot / no_transition_snapshot), the
+    # recipient's zone/room moves (area_transition / room_transition), a visitor
+    # moving, and anyone moving on an infrared camera (person_motion_snapshot).
     cloud_snapshot_event_types: str = (
         "standing_up,sitting_down,walking_started,walking_stopped,"
         "no_motion_snapshot,no_transition_snapshot,"
         "area_transition,room_transition,"
-        "visitor_motion_snapshot")
+        "visitor_motion_snapshot,person_motion_snapshot")
 
     # ---- Device status heartbeat (edge -> app server presence) ------
     # A tiny periodic POST telling the app server this device is ALIVE and which

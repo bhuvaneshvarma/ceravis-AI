@@ -13,21 +13,16 @@ import numpy as np
 from common.atomic import write_atomic
 from config.settings import resolve_path, settings
 from common import clock
-from ingestion.illumination import Modality
 
 
 logger = logging.getLogger("enrollment")
 
-# The gallery's stores, per modality: (vectors file, aligned labels file).
-# Colour is the original pair — embeddings.npy is the file the cloud keeps
-# (uploadEmbeddingFile) and is untouched by night vision. The infrared pair is
-# derived on the device: the IR copy of every enrollment crop, plus the real
-# infrared looks learned live at night. Both are regenerable, so neither leaves
-# the device.
-_ENROLLED = {Modality.COLOR.value: ("embeddings.npy", "labels_emb.json"),
-             Modality.IR.value: ("embeddings_ir.npy", "labels_emb.json")}
-_ADAPTIVE = {Modality.COLOR.value: ("adaptive.npy", "adaptive_labels.json"),
-             Modality.IR.value: ("adaptive_ir.npy", "adaptive_ir_labels.json")}
+# The gallery's stores: (vectors file, aligned labels file). embeddings.npy is
+# the file the cloud keeps (uploadEmbeddingFile). An infrared camera recognises
+# nobody, so there is no infrared store; the embeddings_ir.npy / adaptive_ir.npy
+# an older version left behind are never read.
+_ENROLLED = ("embeddings.npy", "labels_emb.json")
+_ADAPTIVE = ("adaptive.npy", "adaptive_labels.json")
 
 
 def _load_vectors(f: Path | None, dim: int | None = None) -> np.ndarray:
@@ -64,9 +59,8 @@ class EnrollmentManager:
         data/recipients/<recipient_id>/
             photos/        uploaded / live-captured images
             videos/        enrollment videos
-            body/          embeddings.npy  (K, dim) ReID embeddings (colour)
-                           embeddings_ir.npy  the same crops, infrared view
-                           adaptive[_ir].npy  live-learned looks per modality
+            body/          embeddings.npy  (K, dim) ReID embeddings
+                           adaptive.npy    live-learned looks
             face/          embeddings.npy  (K, 512) enrolled faces (AuraFace)
             status.json    enrollment job state
     """
@@ -214,18 +208,15 @@ class EnrollmentManager:
         return sorted((root / "videos").glob("*"))
 
     # ---- embeddings --------------------------------------------------
-    def save_embeddings(self, recipient_id: str, embeddings: np.ndarray,
-                        modality: str = Modality.COLOR.value) -> None:
+    def save_embeddings(self, recipient_id: str, embeddings: np.ndarray) -> None:
         """Persist this recipient's embeddings (overwrites — worker passes the
         full set it computed for the recipient)."""
         root = self.create_recipient_folder(recipient_id)
-        np.save(root / "body" / _ENROLLED[modality][0],
-                embeddings.astype(np.float32))
+        np.save(root / "body" / _ENROLLED[0], embeddings.astype(np.float32))
 
-    def load_embeddings(self, recipient_id: str,
-                        modality: str = Modality.COLOR.value) -> np.ndarray:
+    def load_embeddings(self, recipient_id: str) -> np.ndarray:
         root = self.get_recipient_folder(recipient_id)
-        f = root / "body" / _ENROLLED[modality][0] if root else None
+        f = root / "body" / _ENROLLED[0] if root else None
         return _load_vectors(f)
 
     def stale_model(self, recipient_id: str) -> bool:
@@ -234,7 +225,7 @@ class EnrollmentManager:
         recipient needs re-embedding from their stored media — unlike a gallery
         that was removed on purpose, where there is no file at all."""
         root = self.get_recipient_folder(recipient_id)
-        f = root / "body" / _ENROLLED[Modality.COLOR.value][0] if root else None
+        f = root / "body" / _ENROLLED[0] if root else None
         try:
             if not (f and f.exists()):
                 return False
@@ -284,16 +275,14 @@ class EnrollmentManager:
     # Stored SEPARATELY from the enrolled set (which is never overwritten),
     # capped FIFO (newest kept), and included in the gallery so they help match
     # the recipient through appearance/clothing changes.
-    def load_adaptive(self, recipient_id: str,
-                      modality: str = Modality.COLOR.value) -> np.ndarray:
+    def load_adaptive(self, recipient_id: str) -> np.ndarray:
         root = self.get_recipient_folder(recipient_id)
-        f = root / "body" / _ADAPTIVE[modality][0] if root else None
+        f = root / "body" / _ADAPTIVE[0] if root else None
         return _load_vectors(f)
 
-    def _load_adaptive_labels(self, recipient_id: str,
-                              modality: str = Modality.COLOR.value) -> list[str]:
+    def _load_adaptive_labels(self, recipient_id: str) -> list[str]:
         root = self.get_recipient_folder(recipient_id)
-        f = root / "body" / _ADAPTIVE[modality][1] if root else None
+        f = root / "body" / _ADAPTIVE[1] if root else None
         if f and f.exists():
             try:
                 return list(json.loads(f.read_text()))
@@ -303,15 +292,12 @@ class EnrollmentManager:
         return []
 
     def append_adaptive(self, recipient_id: str, embedding: np.ndarray,
-                        label: str = "", *, cap: int, dedup_cos: float,
-                        modality: str = Modality.COLOR.value) -> bool:
+                        label: str = "", *, cap: int, dedup_cos: float) -> bool:
         """
         Add a live embedding to the recipient's adaptive store if it is novel
         (max cosine vs existing enrolled+adaptive < dedup_cos). FIFO-evicts the
         oldest beyond `cap`. Returns True if it was added (so the caller can
         rebuild the gallery). Writes are atomic; enrolled vectors are untouched.
-        `modality` picks the store — an infrared look is compared with, and
-        filed among, infrared looks only.
         """
         emb = np.asarray(embedding, dtype=np.float32).ravel()
         norm = float(np.linalg.norm(emb))
@@ -319,8 +305,8 @@ class EnrollmentManager:
             return False
         emb = emb / norm
 
-        enrolled = self.load_embeddings(recipient_id, modality)
-        adaptive = self.load_adaptive(recipient_id, modality)
+        enrolled = self.load_embeddings(recipient_id)
+        adaptive = self.load_adaptive(recipient_id)
         existing = [a for a in (enrolled, adaptive) if a.ndim == 2 and a.shape[0]]
         if existing:
             stack = np.concatenate(existing, axis=0)
@@ -329,12 +315,12 @@ class EnrollmentManager:
 
         adaptive = (np.concatenate([adaptive, emb[None, :]], axis=0)
                     if adaptive.shape[0] else emb[None, :])
-        labels = self._load_adaptive_labels(recipient_id, modality)
+        labels = self._load_adaptive_labels(recipient_id)
         labels.append(label)
         if adaptive.shape[0] > cap:
             adaptive, labels = self._prune_redundant(adaptive, labels, cap)
 
-        vec_name, label_name = _ADAPTIVE[modality]
+        vec_name, label_name = _ADAPTIVE
         body = self.create_recipient_folder(recipient_id) / "body"
         body.mkdir(parents=True, exist_ok=True)
         buf = io.BytesIO()
@@ -372,14 +358,9 @@ class EnrollmentManager:
         if af and af.exists():
             last = datetime.fromtimestamp(af.stat().st_mtime,
                                           clock.local_tz()).isoformat()
-        ir = Modality.IR.value
         return {
             "enrolled": int(enrolled.shape[0]),
             "adaptive": int(adaptive.shape[0]),
-            # Night vision: the IR copy of the enrollment set, and the real
-            # infrared looks learned so far (grows night by night).
-            "enrolled_ir": int(self.load_embeddings(recipient_id, ir).shape[0]),
-            "adaptive_ir": int(self.load_adaptive(recipient_id, ir).shape[0]),
             "adaptive_cap": settings.reid_adaptive_max,
             "last_adaptive_capture": last,
             "adaptive_labels": dict(Counter(lbl for lbl in labels if lbl)),
@@ -399,30 +380,26 @@ class EnrollmentManager:
             out += [""] * (n - len(out))
         return out[:n]
 
-    def load_gallery(self) -> tuple[np.ndarray, list[str], list[str], list[str]]:
-        """Concatenate every recipient's enrolled + adaptive embeddings, colour
-        and infrared, with parallel recipient-id, view/pose-label and modality
-        lists (FaissGallery.rebuild takes all four)."""
+    def load_gallery(self) -> tuple[np.ndarray, list[str], list[str]]:
+        """Concatenate every recipient's enrolled + adaptive embeddings, with
+        parallel recipient-id and view/pose-label lists (FaissGallery.rebuild
+        takes all three)."""
         all_emb: list[np.ndarray] = []
         ids: list[str] = []
         labels: list[str] = []
-        mods: list[str] = []
-        stores = ([(m, *_ENROLLED[m]) for m in _ENROLLED]
-                  + [(m, *_ADAPTIVE[m]) for m in _ADAPTIVE])
         for root in sorted(self.base_path.glob("*")):
             if not root.is_dir():
                 continue
-            for mod, fname, lname in stores:
+            for fname, lname in (_ENROLLED, _ADAPTIVE):
                 arr = _load_vectors(root / "body" / fname)
                 if arr.shape[0] > 0:
                     all_emb.append(arr)
                     ids.extend([root.name] * arr.shape[0])
                     labels.extend(self._labels_aligned(root, lname, arr.shape[0]))
-                    mods.extend([mod] * arr.shape[0])
         if not all_emb:
             return (np.zeros((0, settings.reid_embedding_dim), dtype=np.float32),
-                    [], [], [])
-        return np.concatenate(all_emb, axis=0), ids, labels, mods
+                    [], [])
+        return np.concatenate(all_emb, axis=0), ids, labels
 
     # ---- status ------------------------------------------------------
     def set_status(self, recipient_id: str, **fields) -> None:

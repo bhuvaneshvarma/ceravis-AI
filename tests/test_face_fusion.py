@@ -11,8 +11,8 @@ track's USABLE face looks of the last few seconds, never one glance:
   weak     a readable face that does not vouch -> no NEW lock (an existing
            lock is kept);
   pending  not looked at yet -> a NEW lock waits for the look.
-An infrared camera (the night rule set) or no usable face leave the body-only
-rules exactly as they were.
+No usable face leaves the body-only rules exactly as they were (an infrared
+camera is never asked: it recognises nobody).
 
 Run:  PYTHONPATH=edge python tests/test_face_fusion.py
 """
@@ -22,8 +22,7 @@ import numpy as np
 
 from config.settings import settings
 from reid.face_identity import FaceGallery, yaw_ratio
-from reid.target_lock import TargetLockManager, NightContext
-from config import scene_rules
+from reid.target_lock import TargetLockManager
 from tracking.track_feature_buffer import TrackFeatureBuffer
 
 FAILURES: list[str] = []
@@ -61,12 +60,12 @@ def looks(score: float, n: int):
     return (score, n, n if score >= FC else 0)
 
 
-def lock(body: float, face=None, boxes=BOXES, night=None, mgr=None):
+def lock(body: float, face=None, boxes=BOXES, mgr=None):
     """face: looks(score, n); None = looked, no usable face; "unseen" = not
     looked at yet."""
     mgr = mgr or TargetLockManager(Gallery())
     faces = {} if face == "unseen" else {1: (None, 0, 0) if face is None else face}
-    out = mgr.update("CAM", boxes, lambda tid: np.array([body], np.float32), night,
+    out = mgr.update("CAM", boxes, lambda tid: np.array([body], np.float32),
                      face_for=(lambda tid, rid: faces.get(tid)))
     return mgr, out
 
@@ -86,9 +85,6 @@ check("strong body but faces that are someone else: VETOED", out.target_track_id
 _, out = lock(A + 0.05, face=looks(FV - 0.1, 1))
 check("one bad look is no veto — but it does not vouch for a NEW lock either",
       out.target_track_id is None)
-NA = scene_rules.NIGHT.reid_acquire_min_score   # the night set's new-lock bar
-_, out = lock(NA + 0.05, face=looks(FV - 0.1, NV), night=NightContext(ir=True))
-check("infrared: a face never vetoes (no night face data)", out.target_track_id == 1)
 _, out = lock(A + 0.15, face=looks((FV + FA) / 2, 1))
 check("strong body, readable face that does not vouch: no NEW lock", out.target_track_id is None)
 _, out = lock(A + 0.05, face=looks(FA + 0.02, 1))

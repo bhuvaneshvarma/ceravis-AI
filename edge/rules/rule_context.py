@@ -77,6 +77,18 @@ class RuleContext:
             posture=rec.posture if rec is not None else Posture.UNKNOWN,
             keypoints=self._target_keypoints(track.camera_id, track.track_id))
 
+    def keypoints(self, camera_id: str, track_id: int):
+        """This person's 17 COCO keypoints on this camera — the skeleton the
+        pose runner filed under their track — or None. Exact: never someone
+        else's skeleton (the per-person no-motion on an infrared camera)."""
+        pr = self.poses.get(camera_id)
+        if pr is None:
+            return None
+        for pose in pr.poses:
+            if pose.track_id == track_id and len(pose.keypoints) >= 17:
+                return pose.keypoints
+        return None
+
     def _target_keypoints(self, camera_id: str, track_id: int):
         """The target's 17 COCO keypoints on this camera, or None.
 

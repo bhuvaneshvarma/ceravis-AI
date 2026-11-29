@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 """
-Long-dwell welfare checks on the care recipient (CR).
+Long-dwell welfare checks on the care recipient (CR) — and, on an infrared
+camera, on everyone.
 
 Each is a repeating **75-minute slot**: WINDOW minutes quiet, then one snapshot
 per minute for the next COUNT minutes, then the slot resets and repeats.
@@ -14,6 +15,12 @@ per minute for the next COUNT minutes, then the slot resets and repeats.
     (e.g. sitting on the couch knitting for hours) for the window. Snapshot-only
     `no_transition_snapshot` burst; NO alert. Suppressed while NO MOTION is active,
     so a frozen person only raises the emergency, not the routine check.
+
+NIGHT: an infrared camera recognises nobody (owner, 2026-11-29), so the CR is
+never found there. Instead every person an infrared camera sees runs the same
+two checks on their own clock — a frozen body alerts whoever it is
+(Event.anyone) — with no transition narrated only while exactly one person is
+seen on infrared (with several, whose posture held cannot be told apart).
 
 Definitions:
   - "motion" = the verdict of rules/target_motion.py — a fixed-ROI pixel
@@ -71,62 +78,131 @@ class _Burst:
         return True
 
 
+class _Person:
+    """One person's two clocks and the motion detector that runs one of them.
+    ONE owner of "is this person moving" — pixels + pose, fused (see
+    rules/target_motion.py for why the old max-over-keypoints statistic made
+    no_motion unreachable)."""
+
+    def __init__(self) -> None:
+        self.motion = TargetMotionDetector()
+        self.still: float = 0.0                       # secs frozen, from the detector
+        self.posture: Posture | None = None
+        self.posture_since: datetime | None = None    # held since
+        self.nm = _Burst()                            # no-motion burst
+        self.nt = _Burst()                            # no-transition burst
+        self.verdict = None
+
+    def track_posture(self, posture: Posture, now: datetime) -> None:
+        if posture != self.posture:
+            self.posture = posture
+            self.posture_since = now
+            self.nt.reset()
+
+    def posture_held(self, now: datetime) -> float:
+        return (now - self.posture_since).total_seconds() if self.posture_since else 0.0
+
+    def restart_motion_and_posture(self, now: datetime) -> None:
+        self.motion.reset()           # restart the frozen clock at zero
+        self.still = 0.0
+        self.posture_since = now
+
+    def restart_posture(self, now: datetime) -> None:
+        self.posture_since = now
+
+    def reset(self) -> None:
+        self.motion.reset()
+        self.still = 0.0
+        self.posture = None
+        self.posture_since = None
+        self.nm.reset()
+        self.nt.reset()
+
+
 class StillnessRule:
     FRESH_SECS = 5.0     # ignore stale per-camera track results (idle cameras)
 
     def __init__(self) -> None:
-        # ONE owner of "is the recipient moving" — pixels + pose, fused.
-        # See rules/target_motion.py for why the old max-over-keypoints
-        # statistic made no_motion unreachable.
-        self._motion = TargetMotionDetector()
-        self._motion_still: float = 0.0              # secs frozen, from the detector
-        self._posture: Posture | None = None
-        self._posture_since: datetime | None = None              # held since
-        self._nm = _Burst()                                      # no-motion burst
-        self._nt = _Burst()                                      # no-transition burst
+        self._cr = _Person()                         # the care recipient
+        # (camera_id, track_id) -> the clocks of a person on an INFRARED
+        # camera. Pruned every tick against who is seen there.
+        self._dark: dict[tuple[str, int], _Person] = {}
         self.last_verdict = None                     # observability (/ai/stillness)
+
+    @property
+    def _motion_still(self) -> float:
+        """Seconds the care recipient has been frozen (/ai/stillness)."""
+        return self._cr.still
 
     def evaluate(self, ctx: RuleContext) -> list[Event]:
         now = clock.now()
+        events: list[Event] = []
         s = ctx.find_recipient(now, self.FRESH_SECS)
         if s is None:
-            self._reset()
-            return []
-        cam, tid = s.camera_id, s.track.track_id
-        rid, posture, kps = s.identity.recipient_id, s.posture, s.keypoints
+            self._cr.reset()
+        else:
+            events += self._check(self._cr, ctx, s.camera_id, s.track, s.keypoints,
+                                  s.posture, now, rid=s.identity.recipient_id)
+            self.last_verdict = self._cr.verdict
+        return events + self._infrared(ctx, now)
 
+    def _infrared(self, ctx: RuleContext, now: datetime) -> list[Event]:
+        """Everyone on an infrared camera, each on their own clock."""
+        people = [(cam, t) for cam, res in ctx.fresh_tracks(now, self.FRESH_SECS).items()
+                  if illumination.is_ir(cam) for t in res.tracks]
+        alone = len(people) == 1
+        events: list[Event] = []
+        seen: set[tuple[str, int]] = set()
+        for cam, t in people:
+            key = (cam, t.track_id)
+            seen.add(key)
+            p = self._dark.get(key)
+            if p is None:
+                p = self._dark[key] = _Person()
+            rec = ctx.postures.get(cam, t.track_id)
+            events += self._check(p, ctx, cam, t, ctx.keypoints(cam, t.track_id),
+                                  rec.posture if rec is not None else Posture.UNKNOWN,
+                                  now, anyone=True, transitions=alone)
+        for key in [k for k in self._dark if k not in seen]:
+            del self._dark[key]
+        return events
+
+    def _check(self, p: _Person, ctx: RuleContext, cam: str, track, kps,
+               posture: Posture, now: datetime, *, rid: str | None = None,
+               anyone: bool = False, transitions: bool = True) -> list[Event]:
+        """One person's two checks this tick."""
         frame = None
         if ctx.frames is not None:
             fd = ctx.frames.get(cam)
             frame = fd.frame if fd is not None else None
 
-        verdict = self._motion.update(cam, kps, s.track.bbox, frame, now,
-                                      scene_epoch=illumination.epoch(cam))
-        self.last_verdict = verdict
-        if verdict.moving:
-            self._nm.reset()
-        self._motion_still = verdict.still_secs
-        self._track_posture(posture, now)
+        p.verdict = p.motion.update(cam, kps, track.bbox, frame, now,
+                                    scene_epoch=illumination.epoch(cam))
+        if p.verdict.moving:
+            p.nm.reset()
+        p.still = p.verdict.still_secs
+        p.track_posture(posture, now)
 
         window = settings.stillness_window_secs
-        motion_still = self._motion_still
-        posture_hold = self._elapsed(self._posture_since, now)
+        posture_hold = p.posture_held(now)
+        tid = track.track_id
 
         # NO MOTION (frozen) takes priority — it's the emergency. Completing the
-        # slot restarts BOTH timers so a still-frozen CR keeps raising no_motion,
-        # never falling through to no_transition.
-        if motion_still >= window:
-            return self._burst(self._nm, now, cam, tid, rid,
-                               self._reset_motion_and_posture, held=motion_still)
+        # slot restarts BOTH timers so a still-frozen person keeps raising
+        # no_motion, never falling through to no_transition.
+        if p.still >= window:
+            return self._burst(p.nm, now, cam, tid, rid, p.restart_motion_and_posture,
+                               held=p.still, anyone=anyone)
         # else NO TRANSITION (active/moving but posture unchanged)
-        if posture_hold >= window and posture in _HELD:
-            return self._burst(self._nt, now, cam, tid, rid, self._reset_posture,
-                               held=posture_hold, posture=posture)
+        if transitions and posture_hold >= window and posture in _HELD:
+            return self._burst(p.nt, now, cam, tid, rid, p.restart_posture,
+                               held=posture_hold, posture=posture, anyone=anyone)
         return []
 
     # ---- burst emission ---------------------------------------------
-    def _burst(self, burst: _Burst, now, cam, tid, rid, on_done, *, held: float,
-               posture: Posture | None = None) -> list[Event]:
+    @staticmethod
+    def _burst(burst: _Burst, now, cam, tid, rid, on_done, *, held: float,
+               posture: Posture | None = None, anyone: bool = False) -> list[Event]:
         """One event per due minute. `held` = how long the condition has lasted
         (it rides on the event, so the text reads 'for 1 h 2 min'); `posture` is
         given for NO TRANSITION only — no posture means NO MOTION."""
@@ -141,35 +217,9 @@ class StillnessRule:
                 event_id=str(uuid.uuid4()), event_type=etype, camera_id=cam,
                 room_name="", recipient_id=rid, timestamp=now.isoformat(),
                 track_id=tid, duration_secs=held,
-                detail=posture.value if posture is not None else None))
+                detail=posture.value if posture is not None else None,
+                anyone=anyone))
         if burst.done():
             on_done(now)          # restart the 60-min quiet period (repeat the slot)
             burst.reset()
         return events
-
-    # ---- state tracking ---------------------------------------------
-    def _track_posture(self, posture, now) -> None:
-        if posture != self._posture:
-            self._posture = posture
-            self._posture_since = now
-            self._nt.reset()
-
-    def _reset_motion_and_posture(self, now) -> None:
-        self._motion.reset()          # restart the frozen clock at zero
-        self._motion_still = 0.0
-        self._posture_since = now
-
-    def _reset_posture(self, now) -> None:
-        self._posture_since = now
-
-    @staticmethod
-    def _elapsed(since: datetime | None, now: datetime) -> float:
-        return (now - since).total_seconds() if since else 0.0
-
-    def _reset(self) -> None:
-        self._motion.reset()
-        self._motion_still = 0.0
-        self._posture = None
-        self._posture_since = None
-        self._nm.reset()
-        self._nt.reset()

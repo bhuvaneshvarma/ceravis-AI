@@ -1,25 +1,26 @@
 """
 Night vision — the camera switches to INFRARED and the stack must follow.
 
-What this pins down, each in BOTH directions (the night rule must act at night
-AND leave the daytime path exactly as it was):
+An infrared camera recognises nobody (owner, 2026-11-29): no ReID, no face, no
+lock there, and everyone it sees is "a person" whose fall, no-motion and
+movement go out for anyone. What this pins down, each in BOTH directions (the
+night behaviour must act at night AND leave the daytime path as it was):
 
   1. the modality of each camera is read correctly from the picture — colour vs
      infrared, a tinted monochrome still infrared, a dead band that holds, no
      flapping — and the camera's own ONVIF IrCutFilter settles only the dead band;
   2. the ONVIF read is read-only and tells "not reported" (Tapo) from
      "unreachable";
-  3. the gallery matches a night query against night vectors and a day query
-     against exactly the day vectors it always saw;
-  4. the lock holds a recipient the model cannot see in the dark, releases one
-     that is CONTRADICTED, re-joins a person re-detected in place, and takes the
-     only person in the home as the recipient — only at night, only then;
-  5. only a strongly-verified lock carried on the same track teaches the IR
-     gallery or the negative pool;
-  6. the recipient walking about in the dark is not reported as a visitor;
-  7. a colour<->infrared switch neither fakes a movement nor advances no_motion;
-  8. IR sensor noise cannot pass a smear through the crop-quality gate;
-  9. the stores and the tracker keep colour and infrared apart.
+  3. an infrared camera is never matched: a lock held at lights-out is released
+     and its identities cleared, while a colour camera is evaluated as before;
+  4. a fall seen on infrared is anyone's and passes the cloud's recipient gate;
+     a stranger's fall in colour is still held;
+  5. anyone moving on infrared is "a person", never "a visitor";
+  6. a colour<->infrared switch neither fakes a movement nor advances no_motion;
+  7. IR sensor noise cannot pass a smear through the crop-quality gate;
+  8. one gallery (old infrared files are never read), and the tracker embeds and
+     looks at faces in colour only;
+  9. the night rule set holds picture values only.
 
 Run:  PYTHONPATH=edge python tests/test_night_vision.py
 """
@@ -36,7 +37,6 @@ import cv2
 from config.settings import settings
 
 settings.visitor_snapshot_interval_secs = 0.05      # test scale
-settings.night_context_min_track_secs = 0.05
 
 from common import clock                                   # noqa: E402
 from detection.detection_schema import BoundingBox         # noqa: E402
@@ -44,18 +44,15 @@ from ingestion import illumination                         # noqa: E402
 from ingestion.illumination import Modality                # noqa: E402
 from pose.posture_buffer import PostureBuffer              # noqa: E402
 from reid import crop_quality                              # noqa: E402
-from reid.faiss_index import MatchResult                   # noqa: E402
 from reid.identity_buffer import IdentityBuffer            # noqa: E402
 from reid.identity_schema import Identity                  # noqa: E402
-from reid.recency_buffer import RecencyBuffer              # noqa: E402
-from reid.target_lock import NightContext, TargetLockManager  # noqa: E402
-from config import scene_rules  # noqa: E402
-from reid.track_memory import TrackMemory                  # noqa: E402
+from config import scene_rules                             # noqa: E402
 from rules.rule_context import RuleContext                 # noqa: E402
 from rules.target_motion import TargetMotionDetector       # noqa: E402
 from rules.visitor_rule import VisitorRule                 # noqa: E402
 from tracking.track_buffer import TrackBuffer              # noqa: E402
 from tracking.track_schema import Track, TrackResult       # noqa: E402
+from tracking.track_feature_buffer import TrackFeatureBuffer  # noqa: E402
 
 
 failures: list[str] = []
@@ -127,9 +124,6 @@ check("a barely-coloured frame lands in the dead band",
 dark = np.full((360, 640, 3), 4, np.uint8)
 check("a black frame cannot be judged (None, not a guess)",
       illumination.measure(dark)[0] is None)
-m = illumination.monochrome(colour_frame())
-check("monochrome() yields three identical channels",
-      np.array_equal(m[..., 0], m[..., 1]) and np.array_equal(m[..., 1], m[..., 2]))
 
 grey = np.full((720, 1280, 3), 128, np.uint8)             # decoder concealment
 check("a flat decoder-grey frame has no modality (not infrared)",
@@ -255,198 +249,108 @@ finally:
 
 
 # =============================================================================
-print("\n5. gallery: a night query sees night vectors; a day query, day vectors")
-if "faiss" not in sys.modules:                  # dev box: a stand-in index
-    class _Flat:
-        def __init__(self, d):
-            self.ntotal = 0
-
-        def add(self, x):
-            self.ntotal += len(x)
-    sys.modules["faiss"] = types.SimpleNamespace(IndexFlatIP=_Flat)
-    import reid.faiss_index as fi                          # noqa: E402
-    fi.faiss, fi._FAISS_AVAILABLE = sys.modules["faiss"], True
-from reid.faiss_index import FaissGallery                  # noqa: E402
-
-D = settings.reid_embedding_dim
+print("\n5. an infrared camera recognises nobody: no lock, no identity, no match")
+illumination.reset()
+for _ in range(settings.illumination_confirm_samples + 1):
+    illumination.observe("LIVING", ir_frame())
+illumination.observe("LOUNGE", colour_frame())
 
 
-def unit(v):
-    v = np.asarray(v, np.float32)
-    return v / np.linalg.norm(v)
-
-
-def axis(*parts):
-    v = np.zeros(D, np.float32)
-    for k, c in parts:
-        v[k] = c
-    return unit(v)
-
-
-DAY_A, NIGHT_A, DAY_B = axis((0, 1.0)), axis((1, 1.0)), axis((2, 1.0))
-g = FaissGallery(D)
-g.rebuild(np.stack([DAY_A, NIGHT_A, DAY_B]), ["ravi", "ravi", "bob"],
-          ["", "", ""], ["color", "ir", "color"])
-check("counts per modality", g.counts() == {"color": 2, "ir": 1}, str(g.counts()))
-check("recipient_ids()", sorted(g.recipient_ids()) == ["bob", "ravi"])
-m = g.match(DAY_A)
-check("day query (no modality arg) matches the colour look — as always",
-      m.is_match and m.recipient_id == "ravi")
-m = g.match(NIGHT_A)
-check("a day query never sees the IR vectors", not m.is_match, f"{m.score:.2f}")
-m = g.match(NIGHT_A, modality="ir")
-check("a night query matches the IR look", m.is_match and m.recipient_id == "ravi")
-m = g.match(DAY_B, modality="ir")
-check("a recipient with NO IR vector falls back to all of theirs",
-      m.is_match and m.recipient_id == "bob")
-
-
-# =============================================================================
-print("\n6. the lock at night: hold / contradiction / rejoin / context")
-TARGET, OTHER, BLIND = axis((0, 1.0)), axis((2, 1.0)), axis((5, 1.0))
-
-
-class _Gallery:
-    """ravi at TARGET, bob at OTHER, same vectors in both modalities. A BLIND
-    feature (what infrared often gives) matches nobody."""
-
+class _SpyManager:
+    """Records which cameras the lock manager was asked about."""
     def __init__(self):
-        self.calls: list[str] = []
+        self.asked: list[str] = []
 
-    def match(self, feat, modality="color"):
-        self.calls.append(modality)
-        s_r, s_b = float(feat @ TARGET), float(feat @ OTHER)
-        thr = scene_rules.for_ir(modality == "ir").reid_match_threshold
-        if s_r >= s_b:
-            return MatchResult("ravi", s_r, None, s_r - s_b,
-                               s_r >= thr and s_r - s_b >= settings.reid_match_margin)
-        return MatchResult("bob", s_b, None, s_b - s_r,
-                           s_b >= thr and s_b - s_r >= settings.reid_match_margin)
+    def update(self, camera_id, boxes, feat_for, face_for=None, elsewhere=frozenset()):
+        self.asked.append(camera_id)
+        from reid.target_lock import LockOutcome
+        return LockOutcome()
+
+    def forget(self, camera_id):
+        self.asked.append(f"forget:{camera_id}")
 
 
-NIGHT = NightContext(ir=True)
-BOX = (100.0, 100.0, 190.0, 400.0)
+def _person(cam: str, tid: int, k: int) -> TrackResult:
+    now = clock.now()
+    return TrackResult(camera_id=cam, frame_id=k, timestamp=now, tracks=[
+        Track(track_id=tid, camera_id=cam, frame_id=k, timestamp=now,
+              bbox=BoundingBox(x1=100.0, y1=100.0, x2=190.0, y2=400.0),
+              confidence=0.9)])
 
 
-def locked(gal=None, memory=None):
-    mgr = TargetLockManager(gal or _Gallery(), recency=RecencyBuffer(),
-                            memory=memory)
-    out = mgr.update("cam", {1: BOX}, lambda t: TARGET)        # daylight acquire
-    assert out.target_track_id == 1 and out.basis == "verified"
-    return mgr
-
-
-mgr = locked()
-held = [mgr.update("cam", {1: BOX}, lambda t: BLIND, NIGHT) for _ in range(6)]
-check("night, blind, uncontradicted: HELD tick after tick",
-      all(o.target_track_id == 1 and not o.released for o in held))
-check("... basis 'continuity', still trusted (strongly verified on this track)",
-      held[-1].basis == "continuity" and held[-1].trusted)
-check("... and approved for IR learning in solitude",
-      held[-1].adaptive is not None and held[-1].learn_ir)
-
-mgr = locked()
-day = [mgr.update("cam", {1: BOX}, lambda t: BLIND) for _ in range(3)]
-check("DAY, same blind look: released exactly as before",
-      any(o.released for o in day))
-
-mgr = locked()
-cont = [mgr.update("cam", {1: BOX}, lambda t: OTHER, NIGHT) for _ in range(3)]
-check("night, but another enrolled person MATCHES: released (contradiction)",
-      any(o.released for o in cont))
-
-mem = TrackMemory()
-for _ in range(3):
-    mem.add_negative(BLIND)
-mgr = locked(memory=mem)
-neg = [mgr.update("cam", {1: BOX}, lambda t: BLIND, NIGHT) for _ in range(3)]
-check("night, looks like a KNOWN non-target: released (contradiction)",
-      any(o.released for o in neg))
-
-gal = _Gallery()
-mgr = locked(gal)
-mgr.update("cam", {1: BOX}, lambda t: BLIND, NIGHT)
-check("night matching uses the infrared gallery", gal.calls[-1] == "ir")
-check("day matching makes the historical call", gal.calls[0] == "color")
-
-# rejoin — the locked track vanishes, one person re-detected in place
-mgr = locked()
-mgr.update("cam", {1: BOX}, lambda t: BLIND, NIGHT)
-near = (110.0, 105.0, 200.0, 405.0)
-o = mgr.update("cam", {9: near}, lambda t: BLIND, NIGHT)
-check("night: one person re-detected where the recipient was -> rejoined",
-      o.target_track_id == 9 and o.basis == "continuity" and not o.trusted)
-check("... a NEW track is never learnable", o.adaptive is None and not o.learn_ir)
-mgr = locked()
-o = mgr.update("cam", {9: near}, lambda t: BLIND)
-check("day: the same blind reappearance is NOT taken (lost, search widens)",
-      o.target_track_id is None and o.lost)
-mgr = locked()
-o = mgr.update("cam", {9: near, 10: (400.0, 100.0, 490.0, 400.0)},
-               lambda t: BLIND, NIGHT)
-check("night: two people reappear -> no rejoin (ambiguous)",
-      o.target_track_id is None)
-
-# context — the only person in the home
-SOLE = NightContext(ir=True, sole_recipient="ravi")
-MOVED = (160.0, 100.0, 250.0, 400.0)                  # walked 60 px (0.2 x height)
-JITTER = (103.0, 98.0, 192.0, 403.0)                  # a phantom's box wobble
-mgr = TargetLockManager(_Gallery(), recency=RecencyBuffer(), memory=TrackMemory())
-o = mgr.update("cam", {3: BOX}, lambda t: None, SOLE)
-check("context: not on the first sighting (must be seen steadily)",
-      o.target_track_id is None)
-time.sleep(settings.night_context_min_track_secs + 0.02)
-for _ in range(20):
-    o = mgr.update("cam", {3: JITTER}, lambda t: None, SOLE)
-    o = mgr.update("cam", {3: BOX}, lambda t: None, SOLE)
-check("context: a steady phantom that NEVER moves is never the recipient",
-      o.target_track_id is None)
-o = mgr.update("cam", {3: MOVED}, lambda t: None, SOLE)
-check("context: lone person who moved, no usable look (blanket) -> recipient",
-      o.target_track_id == 3 and o.recipient_id == "ravi" and o.basis == "context")
-check("... a context lock teaches NOTHING (no learning, not trusted)",
-      o.adaptive is None and not o.learn_ir and not o.trusted)
-o = mgr.update("cam", {3: BOX}, lambda t: BLIND, SOLE)
-check("... and is then held on continuity, still labelled 'context'",
-      o.target_track_id == 3 and o.basis == "context")
-
-mgr = TargetLockManager(_Gallery(), recency=RecencyBuffer(), memory=TrackMemory())
-mgr.update("cam", {3: BOX}, lambda t: OTHER, SOLE)
-time.sleep(settings.night_context_min_track_secs + 0.02)
-o = mgr.update("cam", {3: MOVED}, lambda t: OTHER, SOLE)
-check("context refused when the look CONTRADICTS (matches bob)",
-      o.target_track_id != 3 or o.recipient_id != "ravi")
-
-for label, night in (("day", None), ("night w/o sole_recipient", NightContext(True))):
-    mgr = TargetLockManager(_Gallery(), recency=RecencyBuffer())
-    mgr.update("cam", {3: BOX}, lambda t: None, night)
-    time.sleep(settings.night_context_min_track_secs + 0.02)
-    o = mgr.update("cam", {3: MOVED}, lambda t: None, night)
-    check(f"no context identity: {label}", o.target_track_id is None)
-
-# huddle at night: identity not re-verified -> stops learning
-mgr = locked()
-other = (120.0, 100.0, 210.0, 400.0)                  # right next to the target
-mgr.update("cam", {1: BOX, 2: other}, lambda t: BLIND, NIGHT)     # freeze
-o = mgr.update("cam", {1: BOX}, lambda t: BLIND, NIGHT)           # separated
-check("after a night huddle with no re-verification: held but NOT learnable",
-      o.target_track_id == 1 and not o.learn_ir and not o.trusted)
+with tempfile.TemporaryDirectory() as tmp:
+    old_dir, settings.data_dir = settings.data_dir, tmp
+    try:
+        from reid.reid_runner import ReIDRunner                 # noqa: E402
+        from reid.target_registry import TargetRegistry         # noqa: E402
+        tracks_rr, idents_rr, reg = TrackBuffer(), IdentityBuffer(), TargetRegistry()
+        rr = ReIDRunner(tracks_rr, TrackFeatureBuffer(), idents_rr,
+                        types.SimpleNamespace(size=1, recipient_ids=lambda: ["ravi"]),
+                        target_registry=reg)
+        spy = rr._manager = _SpyManager()
+        # The recipient was locked on the living-room camera in daylight.
+        reg.lock("LIVING", 3, "ravi")
+        idents_rr.update(Identity(track_id=3, camera_id="LIVING", frame_id=1,
+                                  timestamp=clock.now(), recipient_id="ravi",
+                                  is_target=True, confidence=0.9))
+        tracks_rr.update(_person("LIVING", 3, 2))
+        tracks_rr.update(_person("LOUNGE", 5, 2))
+        rr._tick()
+        check("the lock manager is never asked about an infrared camera",
+              "LIVING" not in spy.asked and "forget:LIVING" in spy.asked, str(spy.asked))
+        check("... while a colour camera is evaluated as before", "LOUNGE" in spy.asked)
+        check("a lock held when the lights went out is released",
+              reg.get("LIVING") is None)
+        check("... and the camera's identities are cleared (nobody is the target)",
+              not idents_rr.get_all().get("LIVING"))
+    finally:
+        settings.data_dir = old_dir
 
 
 # =============================================================================
-print("\n7. recency never compares colour looks with an infrared query")
-rb = RecencyBuffer()
-rb.push("ravi", DAY_A)
-check("colour memory, infrared query -> no memory (gallery alone, no veto)",
-      rb.score("ravi", NIGHT_A, "ir") is None)
-check("colour memory still serves a colour query", rb.score("ravi", DAY_A) > 0.99)
-rb.push("ravi", NIGHT_A, "ir")
-check("infrared memory serves an infrared query",
-      rb.score("ravi", NIGHT_A, "ir") > 0.99)
+print("\n6. on infrared a fall is anyone's: it carries no recipient and goes out")
+from pose.posture_buffer import PostureRecord               # noqa: E402
+from pose.posture_classifier import Posture                 # noqa: E402
+from rules.fall_rule import FallRule                        # noqa: E402
+
+
+def _fall_event(cam: str, target: bool):
+    postures, idents = PostureBuffer(), IdentityBuffer()
+    now = clock.now()
+    postures.update(PostureRecord(camera_id=cam, track_id=9, posture=Posture.FALLEN,
+                                  confidence=0.9, timestamp=now,
+                                  torso_angle_deg=85.0, knee_angle_deg=170.0))
+    if target:
+        idents.update(Identity(track_id=9, camera_id=cam, frame_id=1, timestamp=now,
+                               recipient_id="ravi", is_target=True, confidence=0.9))
+    ctx = RuleContext(frames=None, detections=None, tracks=TrackBuffer(), poses=None,
+                      postures=postures, identities=idents,
+                      posture_tracker=types.SimpleNamespace(
+                          confirm_fall=lambda c, t: True))
+    return FallRule().evaluate(ctx)[0]
+
+
+e = _fall_event("LIVING", target=False)
+check("infrared: the fall is anyone's (Event.anyone) with no recipient id",
+      e.anyone and e.recipient_id is None)
+e = _fall_event("LOUNGE", target=True)
+check("colour: the recipient's fall carries their id, as before",
+      not e.anyone and e.recipient_id == "ravi")
+e = _fall_event("LOUNGE", target=False)
+check("colour: a stranger's fall is not anyone's (the recipient gate applies)",
+      not e.anyone and e.recipient_id is None)
+
+from alerts.cloud_alert_publisher import held_by_recipient_gate  # noqa: E402
+check("the cloud gate lets an infrared fall through",
+      not held_by_recipient_gate(_fall_event("LIVING", target=False)))
+check("... and still holds a stranger's fall seen in colour",
+      held_by_recipient_gate(_fall_event("LOUNGE", target=False)))
+check("... and passes the recipient's own fall",
+      not held_by_recipient_gate(_fall_event("LOUNGE", target=True)))
 
 
 # =============================================================================
-print("\n8. the recipient in the dark is not reported as a visitor")
+print("\n7. on infrared anyone moving is 'a person', never 'a visitor'")
 illumination.reset()
 
 
@@ -475,29 +379,57 @@ def _walk(bufs, cam, step, target_cam=None):
                                confidence=0.9))
 
 
-def _visitor_events(cam_ir: bool, target_cam=None) -> int:
+def _moving_events(cam_ir: bool, target_cam=None) -> list:
     illumination.reset()
     for _ in range(settings.illumination_confirm_samples + 1):
         illumination.observe("hall", ir_frame() if cam_ir else colour_frame())
-    rule, bufs, n = VisitorRule(), _vworld(), 0
+    rule, bufs, out = VisitorRule(), _vworld(), []
     for step in range(8):
         _walk(bufs, "hall", step, target_cam)
-        n += len(rule.evaluate(bufs[0]))
+        out += rule.evaluate(bufs[0])
         time.sleep(0.02)
-    return n
+    return out
 
 
-check("colour camera, recipient nowhere: a walking stranger IS a visitor",
-      _visitor_events(False) > 0)
-check("infrared camera, recipient nowhere: held (could be the recipient)",
-      _visitor_events(True) == 0)
-check("infrared camera, recipient located elsewhere: IS a visitor",
-      _visitor_events(True, target_cam="bedroom") > 0)
+ev = _moving_events(False)
+check("colour camera: a walking stranger is a visitor, as before",
+      ev and all(e.event_type == "visitor_motion_snapshot" and not e.anyone for e in ev))
+ev = _moving_events(True)
+check("infrared camera, recipient nowhere: a 'person moving' snapshot, for anyone",
+      ev and all(e.event_type == "person_motion_snapshot" and e.anyone for e in ev))
+ev = _moving_events(True, target_cam="bedroom")
+check("infrared camera, recipient seen elsewhere: still a person, never a visitor",
+      ev and all(e.event_type == "person_motion_snapshot" for e in ev))
+
+from events.event_enricher import EventEnricher, NON_RECIPIENT_TYPES  # noqa: E402
+check("'person moving' needs no recipient at the cloud gate",
+      "person_motion_snapshot" in NON_RECIPIENT_TYPES
+      and "person_motion_snapshot" in settings.cloud_snapshot_event_types)
+bufs = _vworld()
+now = clock.now()
+bufs[1].update(TrackResult(camera_id="hall", frame_id=1, timestamp=now, tracks=[
+    Track(track_id=t, camera_id="hall", frame_id=1, timestamp=now,
+          bbox=BoundingBox(x1=100.0 * t, y1=100.0, x2=100.0 * t + 80, y2=400.0),
+          confidence=0.9) for t in (1, 2, 3)]))
+enr = EventEnricher.__new__(EventEnricher)
+mk = types.SimpleNamespace
+check("infrared text: the others are people — never 'the care recipient'",
+      enr._co_present(mk(camera_id="hall", track_id=1, anyone=True), bufs[0])
+      == "with 2 other people")
+check("... one other: 'with another person'",
+      enr._co_present(mk(camera_id="hall", track_id=1, anyone=True),
+                      mk(fresh_tracks=lambda _now: {"hall": mk(tracks=[
+                          mk(track_id=1), mk(track_id=2)])},
+                         tracks=True, identities=True))
+      == "with another person")
+check("colour text unchanged: unknown others are visitors",
+      enr._co_present(mk(camera_id="hall", track_id=1, anyone=False), bufs[0])
+      == "with 2 visitors")
 illumination.reset()
 
 
 # =============================================================================
-print("\n9. a colour<->infrared switch neither fakes movement nor advances no_motion")
+print("\n8. a colour<->infrared switch neither fakes movement nor advances no_motion")
 
 
 class _Box:
@@ -551,7 +483,7 @@ check("(control) without the epoch the same switch reads as a MOVEMENT "
 
 
 # =============================================================================
-print("\n10. infrared sensor noise cannot pass a smear through the crop gate")
+print("\n9. infrared sensor noise cannot pass a smear through the crop gate")
 
 
 class _B:
@@ -579,33 +511,35 @@ check("the daytime reason text is unchanged",
 
 
 # =============================================================================
-print("\n11. stores and tracker keep colour and infrared apart")
+print("\n10. one gallery: the infrared stores an older version left are never read")
 from enrollment import enrollment_manager as em_mod         # noqa: E402
+
+
+def unit(i: int) -> np.ndarray:
+    v = np.zeros(settings.reid_embedding_dim, np.float32)
+    v[i] = 1.0
+    return v
+
 
 with tempfile.TemporaryDirectory() as tmp:
     old = settings.data_dir
     settings.data_dir = tmp
     try:
         mgr = em_mod.EnrollmentManager()
-        mgr.save_embeddings("ravi", np.stack([DAY_A, DAY_A]))
-        mgr.save_embeddings("ravi", np.stack([NIGHT_A]), "ir")
-        added_ir = mgr.append_adaptive("ravi", axis((3, 1.0)), "", cap=10,
-                                       dedup_cos=0.92, modality="ir")
-        dup_ir = mgr.append_adaptive("ravi", NIGHT_A, "", cap=10,
-                                     dedup_cos=0.92, modality="ir")
-        emb, ids, labels, mods = mgr.load_gallery()
-        check("load_gallery returns per-vector modalities",
-              mods == ["color", "color", "ir", "ir"] and len(ids) == 4, str(mods))
-        check("IR adaptive dedups against IR looks only",
-              added_ir and not dup_ir)
+        mgr.save_embeddings("ravi", np.stack([unit(0), unit(1)]))
         body_dir = Path(tmp) / "recipients" / "ravi" / "body"
-        check("colour files untouched by night vision (embeddings.npy = 2 rows)",
-              np.load(body_dir / "embeddings.npy").shape[0] == 2
-              and not (body_dir / "adaptive.npy").exists())
+        np.save(body_dir / "embeddings_ir.npy", np.stack([unit(2)]))   # old night files
+        np.save(body_dir / "adaptive_ir.npy", np.stack([unit(3)]))
+        added = mgr.append_adaptive("ravi", unit(4), "", cap=10, dedup_cos=0.92)
+        emb, ids, labels = mgr.load_gallery()
+        check("the gallery holds the enrolled and learned looks only",
+              emb.shape[0] == 3 and ids == ["ravi"] * 3 and added, str(emb.shape))
+        check("... never an infrared look", not any(float(r @ unit(2)) > 0.5
+                                                     or float(r @ unit(3)) > 0.5
+                                                     for r in emb))
         st = mgr.embedding_stats("ravi")
-        check("stats report the night gallery",
-              st["enrolled_ir"] == 1 and st["adaptive_ir"] == 1
-              and st["enrolled"] == 2 and st["adaptive"] == 0)
+        check("stats report one gallery", st["enrolled"] == 2 and st["adaptive"] == 1
+              and "enrolled_ir" not in st and "adaptive_ir" not in st)
     finally:
         settings.data_dir = old
 
@@ -616,19 +550,17 @@ bt = BoTSORT(track_high_thresh=0.5, track_low_thresh=0.1, new_track_thresh=0.6,
              appearance_thresh=0.25, with_reid=True, lost_secs=2.0)
 xywh = np.array([[150.0, 250.0, 90.0, 300.0]], np.float32)
 for _ in range(3):
-    tracks = bt.update(xywh, np.array([0.9], np.float32), np.stack([DAY_A]))
+    tracks = bt.update(xywh, np.array([0.9], np.float32), np.stack([unit(0)]))
 tid = tracks[0].track_id
 bt.reset_appearance()
 check("reset_appearance forgets the look but keeps the track",
       bt.tracked_stracks and bt.tracked_stracks[0].smooth_feat is None
       and bt.tracked_stracks[0].track_id == tid)
-tracks = bt.update(xywh, np.array([0.9], np.float32), np.stack([NIGHT_A]))
-check("... the next look re-seeds it purely (no colour/IR blend)",
-      tracks and tracks[0].track_id == tid
-      and float(tracks[0].smooth_feat @ NIGHT_A) > 0.99)
+tracks = bt.update(xywh, np.array([0.9], np.float32), None)
+check("... and on infrared (no look at all) the track carries on by motion",
+      tracks and tracks[0].track_id == tid and tracks[0].smooth_feat is None)
 
 from detection.detection_buffer import DetectionBuffer      # noqa: E402
-from tracking.track_feature_buffer import TrackFeatureBuffer  # noqa: E402
 from tracking.tracking_runner import TrackingRunner         # noqa: E402
 
 illumination.reset()
@@ -636,50 +568,33 @@ fb = TrackFeatureBuffer()
 tr = TrackingRunner(DetectionBuffer(), TrackBuffer(), feature_buffer=fb)
 illumination.observe("cam", colour_frame())
 check("tracker: colour camera -> not IR", tr._follow_light("cam") is False)
-fb.update("cam", 1, DAY_A, DAY_A, 1, clock.now())
+fb.update("cam", 1, unit(0), unit(0), 1, clock.now())
 for _ in range(settings.illumination_confirm_samples):
     illumination.observe("cam", ir_frame())
 check("tracker: after the switch -> IR", tr._follow_light("cam") is True)
 check("... and the colour-era feature records are dropped", fb.get("cam", 1) is None)
+tr._with_reid, tr._extractor, tr._frames = True, object(), object()
+check("tracker: nothing is embedded on infrared",
+      tr._maybe_embed("cam", [object()], ir=True) is None)
+tr._face_gallery = types.SimpleNamespace(size=1)
+tr._gallery = object()
+tr._maybe_face("cam", [object()], True)
+check("tracker: no face is looked at on infrared", "cam" not in tr._last_face)
 illumination.reset()
 
 
-print()
-print("context identity needs the rest of the home to be EMPTY for a while")
-from reid.reid_runner import ReIDRunner                     # noqa: E402
-rr = ReIDRunner.__new__(ReIDRunner)
-rr._targets = types.SimpleNamespace(all=lambda: {}, last_recipient=lambda: None)
-rr._gallery = types.SimpleNamespace(recipient_ids=lambda: ["76"])
-rr._last_person = {"LOUNGE": time.monotonic() - 3}
-illumination.observe("LIVING", ir_frame())                  # the night rule set
-check("someone seen next door 3 s ago -> no context identity",
-      rr._sole_recipient("LIVING", {1: (0, 0, 10, 10)}) is None)
-rr._last_person["LOUNGE"] = time.monotonic() - 30
-check("next door empty for 30 s -> the lone person may be the recipient",
-      rr._sole_recipient("LIVING", {1: (0, 0, 10, 10)}) == "76")
-illumination.reset()
-check("a colour camera (day rule set) never uses context identity",
-      rr._sole_recipient("LIVING", {1: (0, 0, 10, 10)}) is None)
-
-print()
-print("two complete rule sets: night overrides, day untouched, the rest inherited")
-check("day keep bar is the restored pre-night value",
-      scene_rules.DAY.reid_match_threshold == settings.reid_match_threshold == 0.55)
-check("night keep bar is its own", scene_rules.NIGHT.reid_match_threshold
-      == settings.night_reid_match_threshold)
-check("a rule with no night twin is inherited by the night set",
-      scene_rules.NIGHT.reid_target_pick_margin == settings.reid_target_pick_margin)
-check("policies: off by day, on at night",
-      not scene_rules.DAY.lock_hold_uncontradicted
-      and scene_rules.NIGHT.lock_hold_uncontradicted
-      and not scene_rules.DAY.lock_context_identity
-      and scene_rules.NIGHT.lock_context_identity)
-_old = settings.night_reid_acquire_min_score
-settings.night_reid_acquire_min_score = 0.91
-check("tuning a night value moves only the night set",
-      scene_rules.NIGHT.reid_acquire_min_score == 0.91
-      and scene_rules.DAY.reid_acquire_min_score == settings.reid_acquire_min_score)
-settings.night_reid_acquire_min_score = _old
+# =============================================================================
+print("\n11. the night rule set holds picture values only, no identity")
+check("identity values are the same everywhere (the night set inherits them)",
+      scene_rules.NIGHT.reid_match_threshold == settings.reid_match_threshold
+      == scene_rules.DAY.reid_match_threshold)
+check("no night identity setting is left",
+      not [k for k in type(settings).model_fields
+           if k.startswith("night_") and not k.startswith("night_crop_")])
+check("the infrared crop gate: on at night, off by day",
+      scene_rules.NIGHT.crop_sharpness_denoise
+      and not scene_rules.DAY.crop_sharpness_denoise
+      and scene_rules.NIGHT.crop_min_sharpness == settings.night_crop_min_sharpness)
 illumination.observe("cam9", ir_frame())
 check("an infrared camera runs the night set, an unknown one the day set",
       scene_rules.for_camera("cam9") is scene_rules.NIGHT
