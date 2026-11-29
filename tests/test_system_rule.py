@@ -145,6 +145,13 @@ line = describe(SimpleNamespace(event_type="system_alert", title="System problem
                                 detail="the Lounge camera sends no picture",
                                 duration_secs=65.0, timestamp=clock.now_iso()))
 check("the text", line.startswith("System problem: the Lounge camera sends no picture (for 1 min)"), line)
+from events.event_enricher import EventEnricher        # noqa: E402
+check("never '· N other people in view': the event is not about a person",
+      EventEnricher.__new__(EventEnricher)._co_present(
+          SimpleNamespace(camera_id="LOUNGE", track_id=None), SimpleNamespace(
+              tracks=True, fresh_tracks=lambda now: {"LOUNGE": SimpleNamespace(
+                  tracks=[SimpleNamespace(track_id=1)])},
+              is_person=lambda c, t: True)) is None)
 settings.system_alerts_enabled = False
 rule3 = SystemRule(camera_config=_Cams())
 ev = run(rule3, ctx, 0.6, lambda: feed(frames, dets, room(), frame_age=60))

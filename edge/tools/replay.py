@@ -71,6 +71,9 @@ _OUT = (_OUT or Path(tempfile.mkdtemp(prefix="ceravis-replay-"))).resolve()
 os.environ["DATA_DIR"] = str(_OUT / "data")
 os.environ["CERAVIS_LAYOUT_FILE"] = os.devnull          # no device layout file
 os.environ["ILLUMINATION_ONVIF"] = "false"              # replay cameras are files
+# A recorded clip has gaps by nature (nobody was there): they are not a camera
+# fault, so the SYSTEM check (rules/system_rule.py) stays out of a replay.
+os.environ["SYSTEM_ALERTS_ENABLED"] = "false"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cv2                                              # noqa: E402

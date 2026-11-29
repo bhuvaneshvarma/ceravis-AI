@@ -101,6 +101,8 @@ class EventEnricher:
         Counts fresh tracks only. An idle camera keeps its last TrackResult
         forever, so an unchecked read would count someone who left an hour ago
         as standing in the room."""
+        if event.track_id is None:
+            return None                       # not about a person (a SYSTEM problem)
         tracks = getattr(ctx, "tracks", None)
         if tracks is None:
             return None
