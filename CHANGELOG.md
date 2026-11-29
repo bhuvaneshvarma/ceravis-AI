@@ -66,6 +66,19 @@ phase is listed here by its code as it lands.
   people leaving. Two cameras must not see the same spot: mask it on one with
   an ignored zone.
 
+- **1B — Watch or Ignore, the installer's choice.** Naming a zone, the zones
+  page asks "People in this zone: Watch / Ignore", and every saved zone has
+  its own Watch / Ignore switch (`Zone.ignored`). Ignoring asks first and
+  shows what it costs (no falls, no alerts there). A name never ignores
+  anything by itself: "TV wall" only suggests Ignore, and a zone marked Watch
+  is never ignored whatever it is called. Zones saved before keep working as
+  they did (their name decides) until they are marked; renaming one keeps
+  what it is. Leaving a camera with unsaved zone changes asks first.
+
+- **P0 — the alert sender survives a bad event** (review AI-13). Each event is
+  published under its own guard: one that fails is logged and skipped, and
+  the next fall still goes out. Before, one exception ended all alerting.
+
 - **1F — power mode 15W.** `tune_os.sh` and `install.sh` set the 15W mode
   unless told otherwise (`--power-mode`): the bench counted ~10,800
   over-current events in 3 days at 25W, the board slowing itself.
