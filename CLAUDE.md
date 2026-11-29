@@ -30,7 +30,7 @@ merged.
 | `dev_ceravis2.0` | 2.0 | development: every new change is made and tested here first. Everyone is "a person": no ReID, no face recognition, no enrolment, no fleet agent |
 | `bench_ceravis2.0` | 2.0 | what the bench device runs (`bash setup/dev_update.sh` in `~/ceravis`); fast-forwarded from `dev_ceravis2.0` once a change is tested |
 | `prod_ceravis2.0` | 2.0 | production: releases are built from it (`make_release.sh --from prod_ceravis2.0`) for `prodtest` and clients; promoted from `dev_ceravis2.0` (`setup/promote_to_prod.sh`) only when the owner asks. GitHub's default branch: the repository is public, so what anyone clones by default is production code. Until the first 2.0 promotion it still holds 1.5.0 (tag `v1.5.0`) |
-| `dev_ceravis1.1` | 1.1 | everything 1.1 had: ReID + face recognition, the fleet agent (off) and all the security work. Frozen: only an urgent fix for a 1.1 device, when the owner asks. A 1.1 package is built straight from it: `make_release.sh --from dev_ceravis1.1` |
+| `dev_ceravis1.1` | 1.1 | everything 1.1 had: ReID + face recognition (colour cameras only: an infrared camera recognises nobody, and anyone's fall, no-motion and movement there are reported — owner, 2026-11-29), the fleet agent (off) and all the security work. Frozen: only an urgent fix for a 1.1 device, when the owner asks. A 1.1 package is built straight from it: `make_release.sh --from dev_ceravis1.1` |
 
 Tags: `v1.5.0` (the last 1.1 release: ReID + face, no fleet agent), the older
 `v1.1`. Retired 2026-11-28 and never re-created: `dev1_ceravis1.1`,

@@ -3,6 +3,37 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
+## 1.5.1 + night without recognition — 2026-11-29 (`dev_ceravis1.1`)
+
+The owner's call: night recognition did not give good results, so **an
+infrared camera recognises nobody**, and whoever falls or moves there is
+reported. Daytime (colour cameras) is unchanged: ReID, face, the lock and the
+recipient's own events work exactly as before.
+
+- On a camera streaming infrared there is no ReID, no face and no lock. A lock
+  held when the lights go out is released there, and that camera's identities
+  are cleared.
+- Everyone an infrared camera sees is "a person":
+  - a **fall** by anyone alerts. It carries no recipient id, and the cloud
+    gate lets it through (`Event.anyone`);
+  - **no-motion** runs for each person on their own clock (no transition only
+    while exactly one person is seen on infrared);
+  - anyone moving is a `person_motion_snapshot`, "Person moving in …", never
+    "Visitor moving";
+  - texts say "with another person", never "the care recipient".
+- Removed:
+  - the infrared gallery (`embeddings_ir.npy`, `adaptive_ir.npy`; files an
+    older version left are never read), the monochrome embedding and every
+    modality tag;
+  - the night hold / rejoin / context-identity lock and the lock basis
+    (`identity_basis` in `/ai/state`);
+  - the visitor night hold and every `night_*` identity setting.
+- Kept: `ingestion/illumination.py` (which camera is on infrared) and the
+  night rule set, which now holds only the infrared crop-sharpness gate. The
+  pose runner files each skeleton under its track.
+- **Power mode 15W** by default (`tune_os.sh`, `install.sh`): the bench counted
+  ~10,800 over-current events in 3 days at 25W.
+
 ## 1.5.1 + 3F stop-gap — 2026-11-28 (`dev_ceravis1.1`, temporary)
 
 `CERAVIS_API_DATA_CALLS_API_KEY=true` in `jetson.env`: the data calls (saveCamera,
