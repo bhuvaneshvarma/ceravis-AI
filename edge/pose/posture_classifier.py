@@ -356,6 +356,7 @@ class _TrackState:
     fall_deeper: bool = False            # this alert: from furniture height down to the floor
     stand_hip: tuple | None = None       # (hip x, hip y, torso px) the last time seen standing
     stand_hip_at: datetime | None = None # ...and when
+    walked_at: datetime | None = None    # last labelled WALKING
     born: datetime | None = None         # first pose seen for this track
     # The other ways into a fall (_fall_cues): each a run (since, frames) of
     # skeletons that show it, and the DOWN they raise together.
@@ -550,6 +551,7 @@ class PostureTracker:
                 st.walk_streak = 0
             if _held(st.walk_streak, st.walk_since, ts,
                      settings.walking_confirm_frames, settings.posture_confirm_secs):
+                st.walked_at = ts
                 return out(Posture.WALKING)
         else:
             st.walk_streak = 0
@@ -811,10 +813,14 @@ class PostureTracker:
         # (b) the head below the hips
         low = raw.head_y > raw.hip_y and self._seen_upright(camera_id, track_id, st, raw, ts)
         st.head_low = _run(st.head_low, low, ts)
-        # (c) the hips at floor height, where the person last stood
+        # (c) the hips at floor height, where the person last stood — a
+        # standing height taken before they last walked is from another spot:
+        # walking toward a high camera lowers the hips in the picture, and a
+        # sit-down there read as "a torso length lower" (bench replay 18:51)
         below = self._below_standing(st, raw)
         on_floor = (below is not None and below >= settings.fall_floor_drop
                     and st.stand_hip_at is not None
+                    and (st.walked_at is None or st.stand_hip_at >= st.walked_at)
                     and (ts - st.stand_hip_at).total_seconds() <= settings.fall_floor_ref_secs)
         if not on_floor or (st.floor is not None and abs(raw.hip_x - st.floor_x) > 0.5 * ref):
             st.floor = None                    # off the floor, or travelling: start again

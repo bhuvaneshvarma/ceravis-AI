@@ -157,12 +157,12 @@ STOOP = {**STANDING, 0: (340, 270), 1: (336, 268), 2: (344, 268), 3: (332, 270),
          4: (348, 270), 5: (320, 285), 6: (340, 292)}
 
 
-def _upright_at(hip_y):
-    """Upright, legs hidden (behind furniture), hips at hip_y."""
-    return {0: (200, hip_y - 200), 1: (195, hip_y - 202), 2: (205, hip_y - 202),
-            3: (190, hip_y - 200), 4: (210, hip_y - 200),
-            5: (190, hip_y - 150), 6: (210, hip_y - 150),
-            11: (195, hip_y), 12: (205, hip_y)}
+def _upright_at(hip_y, x=200):
+    """Upright, legs hidden (behind furniture), hips at (x, hip_y)."""
+    return {0: (x, hip_y - 200), 1: (x - 5, hip_y - 202), 2: (x + 5, hip_y - 202),
+            3: (x - 10, hip_y - 200), 4: (x + 10, hip_y - 200),
+            5: (x - 10, hip_y - 150), 6: (x + 10, hip_y - 150),
+            11: (x - 5, hip_y), 12: (x + 5, hip_y)}
 
 
 def test_head_below_hips_held_is_a_fall():
@@ -197,9 +197,21 @@ def test_hips_at_floor_height_is_a_fall():
     tr2 = PostureTracker()
     _, t = _feed(tr2, "c", 43, STANDING, clock.now(), 10, fq=no_ref)
     seat, _ = _feed(tr2, "c", 43, _upright_at(420), t, 60, fq=no_ref)
-    print(f"[floor] slow slide={slide} chair seat={seat}")
+    # Walked to another spot (legs hidden behind desks: the standing height is
+    # not renewed on the way), then sat where the floor is lower in the
+    # picture — nearer a high camera: the hips a torso and a half below the old
+    # standing height from perspective alone; not a fall (bench replay 18:51).
+    tr3 = PostureTracker()
+    _, t = _feed(tr3, "c", 45, STANDING, clock.now(), 10, fq=no_ref)
+    walked = False
+    for i in range(1, 16):
+        f, t = _feed(tr3, "c", 45, _upright_at(300, 200 + 15 * i), t, 1, fq=no_ref)
+        walked = walked or f
+    sat, _ = _feed(tr3, "c", 45, _upright_at(525, 425), t, 30, fq=no_ref)
+    print(f"[floor] slow slide={slide} chair seat={seat} walk-closer-then-sit={walked or sat}")
     assert slide, "the hips sinking to floor height is a fall, even upright and slow"
     assert not seat, "sitting down on a chair is not a fall"
+    assert not (walked or sat), "a standing height from before a walk is from another spot"
     print("[floor] PASS")
 
 
