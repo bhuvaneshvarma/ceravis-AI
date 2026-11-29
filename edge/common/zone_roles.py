@@ -7,10 +7,12 @@ A zone is a polygon drawn on a camera and named by the installer, who also
 chooses on the zones page whether people in it are WATCHED or the area is
 IGNORED (Zone.ignored). It has one role, in this order:
 
-  IGNORED  chosen "Ignore" (a TV, a mirror, a poster…): a person whose FEET are
-           inside is not a person — the detector drops the box, so nothing
-           downstream (tracking, falls, no-motion, recording) sees it. Never for
-           a place where people walk, sit or lie.
+  IGNORED  chosen "Ignore" (a TV, a mirror, a poster…): a person drawn inside
+           it (a reflection, a figure on a screen) is not a person — the
+           detector drops the box, so nothing downstream (tracking, falls,
+           no-motion, recording) sees it. Someone standing in front of it, in
+           the room, is kept (common/zone_resolver.py, excludes). Never for a
+           place where people walk, sit or lie.
   FLOOR    the ground, by name (floor_zone_keyword): a fallen person's head
            lands in it.
   REST     a bed, couch, sofa, recliner, by name (rest_zone_keywords): lying ON
@@ -44,8 +46,9 @@ IGNORED, FLOOR, REST, AREA = "ignored", "floor", "rest", "area"
 # role -> (label, what it does) — the zones page shows exactly these words.
 _MEANING = {
     IGNORED: ("Ignored",
-              "Nobody with their feet inside it is detected — no falls, no alerts "
-              "there. For a TV, a mirror or a picture of people only."),
+              "A person seen inside it (a reflection, someone on a screen) is not "
+              "detected — no falls, no alerts for them. Someone standing in front "
+              "of it, in the room, still is. For a TV, a mirror or a picture only."),
     FLOOR: ("Floor",
             "The ground: a fall is confirmed when the head reaches it. Named in "
             "alert and snapshot texts."),

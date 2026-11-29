@@ -509,35 +509,47 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
   font-size: 12px; line-height: 1.45; }
 .zone-role:empty { display: none; }
 .zone-role .pill, .zone-legend-row .pill { flex: 0 0 auto; }
-/* Watch / Ignore — the installer's choice for each zone (common/zone_roles.py).
-   Native radios (keyboard and screen-reader ready) drawn as two cards; red is
-   kept for "Ignore", as everywhere on this page. */
-.zone-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.zone-mode-opt { position: relative; display: block; cursor: pointer; }
-.zone-mode-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.zone-mode-body { display: flex; flex-direction: column; gap: 2px; height: 100%;
-  padding: 9px 11px; border: 1.5px solid var(--line); border-radius: 12px; background: #fff;
-  transition: border-color .15s, background .15s, box-shadow .15s; }
-.zone-mode-body b { font-size: 13px; color: var(--navy); }
-.zone-mode-body small { font-size: 11.5px; line-height: 1.35; color: var(--muted); }
-.zone-mode-opt:hover .zone-mode-body { border-color: var(--faint); }
-.zone-mode-opt input:checked + .zone-mode-body { border-color: var(--teal);
-  background: rgba(53,152,157,.07); box-shadow: var(--ring); }
-.zone-mode-opt.is-ignore input:checked + .zone-mode-body { border-color: var(--bad);
-  background: rgba(251,44,54,.05); box-shadow: 0 0 0 4px rgba(251,44,54,.10); }
-.zone-mode-opt.is-ignore input:checked + .zone-mode-body b { color: var(--bad); }
-.zone-mode-opt input:focus-visible + .zone-mode-body { outline: 2px solid var(--teal);
-  outline-offset: 2px; }
+/* "Ignore this zone" — the installer's choice for each zone
+   (common/zone_roles.py), with the shared on/off switch below. */
+.zone-ignore { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: #fff; transition: border-color .15s, background .15s; }
+.zone-ignore.on { border-color: rgba(255,102,0,.45); background: rgba(255,102,0,.05); }
+.zone-ignore b { display: block; font-size: 13px; color: var(--navy); }
+.zone-ignore small { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.4;
+  color: var(--muted); }
+.zone-ignore.on small { color: var(--bad); }
 .zone-hint { margin-top: 5px; color: var(--warn); }
-.zone-mini { display: inline-flex; flex: 0 0 auto; overflow: hidden;
-  border: 1px solid var(--line); border-radius: 999px; background: #fff; }
-.zone-mini button { border: 0; background: transparent; cursor: pointer;
-  font: 600 11.5px var(--font-sans); color: var(--muted); padding: 4px 10px; }
-.zone-mini button + button { border-left: 1px solid var(--line); }
-.zone-mini button:hover { color: var(--navy); }
-.zone-mini button.on { background: rgba(53,152,157,.12); color: var(--teal-dim); }
-.zone-mini button.on.is-ignore { background: rgba(251,44,54,.10); color: var(--bad); }
-.zone-mini button:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+.zone-ign-sw { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  font-size: 11.5px; font-weight: 600; color: var(--muted); cursor: pointer; }
+
+/* The on/off switch (orange when on) — shared by the AI switch in the header and
+   the zones page. A native checkbox underneath, so a keyboard and a screen
+   reader work it like any other; only the track and the knob are drawn. */
+.cv-switch { position: relative; display: inline-flex; flex: 0 0 auto; width: 44px; height: 26px; }
+.cv-switch input { position: absolute; inset: 0; z-index: 1; margin: 0; opacity: 0; cursor: pointer; }
+.cv-switch-track { position: relative; width: 100%; height: 100%; border-radius: 999px;
+  background: #cfd6df; transition: background .2s ease; }
+.cv-switch-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px;
+  height: 20px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(15,23,42,.28); transition: transform .2s ease; }
+.cv-switch input:checked + .cv-switch-track { background: var(--orange); }
+.cv-switch input:checked + .cv-switch-track::after { transform: translateX(18px); }
+.cv-switch input:focus-visible + .cv-switch-track { box-shadow: 0 0 0 4px rgba(255,102,0,.22); }
+.cv-switch input:disabled { cursor: not-allowed; }
+.cv-switch input:disabled + .cv-switch-track { opacity: .45; }
+.cv-switch.sm { width: 36px; height: 21px; }
+.cv-switch.sm .cv-switch-track::after { top: 3px; left: 3px; width: 15px; height: 15px; }
+.cv-switch.sm input:checked + .cv-switch-track::after { transform: translateX(15px); }
+
+/* The AI switch in the header, and the banner under it while the AI is off. */
+.ai-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+  font-size: 12px; font-weight: 700; color: var(--navy); white-space: nowrap; }
+.ai-toggle.off .ai-toggle-text { color: var(--bad); }
+.ai-off-banner { position: sticky; top: 64px; z-index: 39; padding: 9px 22px;
+  font-size: 13px; font-weight: 600; color: var(--bad);
+  background: #fff1f1; border-bottom: 1px solid rgba(251,44,54,.25); }
+@media (max-width: 640px) { .dev-pill { display: none; } .ai-off-banner { padding: 8px 16px; } }
 .zone-legend { margin-top: 14px; font-size: 12px; }
 .zone-legend summary { cursor: pointer; color: var(--teal-dim); font-weight: 600; }
 .zone-legend-row { display: flex; gap: 9px; align-items: flex-start; margin-top: 9px;

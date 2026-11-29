@@ -212,12 +212,17 @@ class Settings(BaseSettings):
     # green box on a white chair says "false positive" instantly). Self-expires
     # on the recording retention window. Off = no proof stills are written.
     record_proof_frames: bool = True
-    # A person box is dropped (no tracking, falls, no-motion or recording)
-    # when its FOOT point falls inside a zone named with one of these words —
-    # whole words (common/zone_roles.py): the drawn "ignore" regions for a TV,
-    # a monitor wall, a framed photo, a mirror. Foot-point, so a real person
-    # standing IN FRONT of a wall-mounted screen (feet on the floor, below it)
-    # is still seen. The zones page marks every such zone "Ignored".
+    # A zone the installer marked "Ignore" (a TV, a monitor wall, a framed
+    # photo, a mirror — common/zone_roles.py) drops a person box (no tracking,
+    # falls, no-motion or recording) only when at least ignore_zone_min_inside
+    # of the BOX's area lies inside it: a reflection or a figure on a screen is
+    # drawn whole inside the zone. A real person standing in front of it, in
+    # the room, is nearer the camera — larger than the zone, or reaching below
+    # it with their feet on the floor in front of the wall — and is kept.
+    # 0.85 leaves room for a detector box a little looser than the figure.
+    ignore_zone_min_inside: float = 0.85
+    # Names with these words (whole words) SUGGEST "Ignore" on the zones page,
+    # and decide it for a zone saved before the choice existed.
     ignore_zone_keywords: str = "ignore,exclude,tv,television,screen,monitor,photo,poster,mirror"
     # Recordings carry AAC AUDIO (video + AAC = the one MP4 combo every player
     # and browser accepts). The cameras speak G.711/PCM, which MP4 can only

@@ -16,6 +16,9 @@ place that asks it.
   6. The installer's choice decides: "ignore" always ignores, "watch" never
      does whatever the name; a zone saved before the choice is read from its
      name as before; a name with an ignore word only suggests it.
+  7. An ignored zone drops a box drawn inside it (a reflection, a figure on a
+     screen) and keeps a person standing in front of it: larger than the
+     zone, or reaching below it; any zone shape.
 
 Run:  PYTHONPATH=edge python tests/test_zone_roles.py
 """
@@ -76,11 +79,11 @@ for order, zones in (("floor first", [floor, bed, tv]), ("bed first", [bed, floo
     check(f"{order}: beside it is the floor", r.area_for("c", 500, 600) == "Bedroom floor")
     check(f"{order}: the bed is a rest place, the floor is not",
           r.is_rest("c", 200, 200) and not r.is_rest("c", 500, 600))
-    check(f"{order}: feet in the TV zone are dropped, and it names nothing",
-          r.is_excluded("c", 700, 200) and r.area_for("c", 700, 200) == "Bedroom floor")
+    check(f"{order}: a figure inside the TV zone is dropped, and it names nothing",
+          r.excludes("c", 650, 150, 750, 290) and r.area_for("c", 700, 200) == "Bedroom floor")
 desk = ZoneResolver(_Zones([zone("Monitoring desk", 0, 0, 100, 100)]))
 check("a 'Monitoring desk' keeps its people (no substring match)",
-      not desk.is_excluded("c", 50, 50) and desk.area_for("c", 50, 50) == "Monitoring desk")
+      not desk.excludes("c", 20, 10, 80, 90) and desk.area_for("c", 50, 50) == "Monitoring desk")
 
 print("\n3. the floor reference")
 ref = FloorReference(_Zones([zone("Kitchen floor", 0, 500, 1000, 1000),
@@ -148,11 +151,11 @@ mixed = ZoneResolver(_Zones([zone("Bedroom floor", 0, 0, 1000, 1000),
                              zone("Wardrobe mirror", 100, 100, 300, 300, ignored=True),
                              zone("Old TV", 400, 600, 500, 700)]))
 check("a TV zone marked 'watch' keeps its people and is named",
-      not mixed.is_excluded("c", 700, 200) and mixed.area_for("c", 700, 200) == "TV")
+      not mixed.excludes("c", 650, 150, 750, 290) and mixed.area_for("c", 700, 200) == "TV")
 check("a zone marked 'ignore' drops its people and names nothing",
-      mixed.is_excluded("c", 200, 200) and mixed.area_for("c", 200, 200) == "Bedroom floor")
+      mixed.excludes("c", 150, 150, 250, 290) and mixed.area_for("c", 200, 200) == "Bedroom floor")
 check("a zone saved before the choice is read from its name, as before",
-      mixed.is_excluded("c", 450, 650))
+      mixed.excludes("c", 410, 610, 490, 690))
 ref = FloorReference(_Zones([zone("Floor", 0, 500, 1000, 1000, ignored=True),
                              zone("TV table", 300, 200, 500, 400, ignored=False)]))
 fl, furn = ref._polys("c")
@@ -165,6 +168,33 @@ check("a zone without the choice still loads (saved before it existed)",
 check("the choice is stored with the zone",
       Zone(zone_id="z", camera_id="c", zone_name="TV", polygon=[[0, 0], [1, 0], [1, 1]],
            ignored=True).model_dump()["ignored"] is True)
+
+print("\n7. an ignored zone drops a figure inside it, keeps a person in front of it")
+from common.zone_resolver import _overlap          # noqa: E402
+from config.settings import settings               # noqa: E402
+
+check("overlap area of a square and a box", _overlap([[0, 0], [10, 0], [10, 10], [0, 10]],
+                                                     5, 5, 15, 15) == 25.0)
+mirror = ZoneResolver(_Zones([zone("Wardrobe mirror", 100, 100, 300, 500, ignored=True)]))
+for label, box, want in [
+        ("the reflection, drawn inside the mirror", (140, 150, 260, 480), True),
+        ("a box a little looser than the figure (90% inside)", (120, 140, 300, 520), True),
+        ("a person in front, larger than the mirror", (90, 120, 320, 620), False),
+        ("a person in front, feet on the floor below the mirror", (120, 250, 280, 600), False),
+        ("a person beside it, half over its edge", (250, 150, 400, 450), False),
+        ("a person elsewhere in the room", (500, 200, 600, 500), False),
+        ("an empty box", (150, 150, 150, 300), False)]:
+    check(f"mirror: {label} -> {'dropped' if want else 'kept'}",
+          mirror.excludes("c", *box) is want)
+ell = {"camera_id": "c", "zone_name": "Poster", "ignored": True,      # an L-shaped zone
+       "polygon": [[0, 0], [400, 0], [400, 100], [100, 100], [100, 400], [0, 400]]}
+lres = ZoneResolver(_Zones([ell]))
+check("L-shaped zone: a figure in its arm is dropped", lres.excludes("c", 10, 150, 90, 380))
+check("L-shaped zone: a person in its notch (outside it) is kept",
+      not lres.excludes("c", 150, 150, 380, 380))
+watched = ZoneResolver(_Zones([zone("Wardrobe mirror", 100, 100, 300, 500, ignored=False)]))
+check("a mirror marked Watch drops nothing", not watched.excludes("c", 140, 150, 260, 480))
+check("the bar is a setting (85% of the box)", settings.ignore_zone_min_inside == 0.85)
 
 if failures:
     print(f"\n{len(failures)} FAILED: " + "; ".join(failures))

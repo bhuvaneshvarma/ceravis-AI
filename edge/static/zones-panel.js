@@ -10,10 +10,11 @@
    { refresh, finalize, destroy }. Depends on ceravis.js (api, toast, cvNotify,
    cvConfirm, prettyLabel), loaded first.
 
-   Every zone is either WATCHED (people in it are detected) or IGNORED (a TV,
-   a mirror — nobody in it is detected): the installer chooses, when naming a
-   zone and on every saved zone (zone.ignored). A name never ignores anything
-   by itself; a name like "TV wall" only suggests it. What a zone then is
+   Every zone is WATCHED unless the installer switches on "Ignore this zone"
+   (a TV, a mirror, a picture — a person seen inside it is not detected; one
+   standing in front of it still is): when naming a zone, and on every saved
+   zone (zone.ignored). A name never ignores anything by itself; a name like
+   "TV wall" only suggests it. What a zone then is
    (ignored / floor / rest place / area) is decided on the device by ONE reader
    (common/zone_roles.py); this panel only shows it — beside every zone, as a
    zone is named and marked, and in a legend — from GET /api/v1/zones/roles,
@@ -25,26 +26,21 @@ function mountZones(root, opts = {}) {
     <div class="split">
       <div class="card">
         <h2>Zone the rooms</h2>
-        <div class="hint mb">Pick a camera, name the area and choose whether people in it are
-          watched, then click on the frame to drop points — the zone shape forms and closes
-          itself as you go.</div>
+        <div class="hint mb">Pick a camera and name the area, then click on the frame to drop
+          points — the zone shape forms and closes itself as you go. Switch on Ignore only
+          for a TV, a mirror or a picture.</div>
         <label class="f">Camera</label>
         <select id="z-cam"></select>
         <label class="f">Zone name</label>
         <input type="text" id="z-name" placeholder="bed / fridge / door" />
-        <label class="f" id="z-mode-label">People in this zone</label>
-        <div class="zone-mode" role="radiogroup" aria-labelledby="z-mode-label">
-          <label class="zone-mode-opt">
-            <input type="radio" name="z-mode" value="watch" checked />
-            <span class="zone-mode-body"><b>Watch</b>
-              <small>Falls, no-motion and moves are detected here</small></span>
-          </label>
-          <label class="zone-mode-opt is-ignore">
-            <input type="radio" name="z-mode" value="ignore" />
-            <span class="zone-mode-body"><b>Ignore</b>
-              <small>A TV, a mirror or a picture — nobody here is detected</small></span>
-          </label>
-        </div>
+        <label class="zone-ignore" id="z-ignore-row" for="z-ignore">
+          <span>
+            <b>Ignore this zone</b>
+            <small id="z-ignore-note"></small>
+          </span>
+          <span class="cv-switch"><input type="checkbox" role="switch" id="z-ignore"
+            aria-describedby="z-ignore-note" /><span class="cv-switch-track" aria-hidden="true"></span></span>
+        </label>
         <div class="zone-role" id="z-role" aria-live="polite"></div>
         <div class="row mt">
           <button class="btn btn-ghost btn-sm" id="z-refresh">Refresh frame</button>
@@ -59,7 +55,7 @@ function mountZones(root, opts = {}) {
           ? `<div class="row mt"><button class="btn btn-teal btn-sm" id="z-saveall">Save all zones</button></div>`
           : ""}
         <details class="zone-legend">
-          <summary>What Watch, Ignore and a zone's name do</summary>
+          <summary>What Ignore and a zone's name do</summary>
           <div id="z-legend" class="faint">Loading…</div>
         </details>
       </div>
@@ -109,10 +105,20 @@ function mountZones(root, opts = {}) {
   }
 
   /* ---- the choice for the zone being drawn ---- */
-  const modeInputs = () => root.querySelectorAll('input[name="z-mode"]');
-  const chosenIgnore = () => (root.querySelector('input[name="z-mode"]:checked') || {}).value === "ignore";
+  const IGNORE_NOTE = {
+    false: "Off — people in it are watched: falls, no-motion and moves are detected.",
+    true: "On — a person seen inside it (a reflection, someone on a screen) is not " +
+          "detected. Someone standing in front of it still is.",
+  };
+  const chosenIgnore = () => gid("z-ignore").checked;
+  function showMode() {
+    const on = chosenIgnore();
+    gid("z-ignore-note").textContent = IGNORE_NOTE[on];
+    gid("z-ignore-row").classList.toggle("on", on);
+  }
   function setMode(ignore) {
-    modeInputs().forEach(i => { i.checked = (i.value === "ignore") === ignore; });
+    gid("z-ignore").checked = ignore;
+    showMode();
     previewRole();
   }
   let roleTimer = null;
@@ -121,7 +127,7 @@ function mountZones(root, opts = {}) {
     clearTimeout(roleTimer);
     if (!name) {
       box.innerHTML = ignore
-        ? `<span class="bad">Nobody inside an ignored zone is detected — no falls, no alerts there.</span>`
+        ? `<span class="bad">A person seen inside an ignored zone is not detected — no falls, no alerts for them.</span>`
         : "";
       return;
     }
@@ -131,15 +137,18 @@ function mountZones(root, opts = {}) {
       if (!d || gid("z-name").value.trim() !== name || chosenIgnore() !== ignore) return;
       const hint = !ignore && d.suggest_ignore
         ? `<div class="zone-hint">“${escHtml(name)}” sounds like a screen, a mirror or a picture.
-             If nobody ever stands, sits or lies here, choose <b>Ignore</b>.</div>`
+             If nobody ever stands, sits or lies here, switch on <b>Ignore this zone</b>.</div>`
         : "";
-      box.innerHTML = `${rolePill(d)}<div><span class="${d.role === "ignored" ? "bad" : "faint"}">${escHtml(d.note)}</span>${hint}</div>`;
+      // Ignored: the switch's own note already says what it costs.
+      const note = d.role === "ignored" ? "" : `<span class="faint">${escHtml(d.note)}</span>`;
+      box.innerHTML = `${rolePill(d)}<div>${note}${hint}</div>`;
     }, 250);
   }
   async function confirmIgnore(name) {
     return cvConfirm(
-      `Nobody whose feet are inside "${name}" will be detected — a fall there would be ` +
-      `missed. Use Ignore only for a TV, a mirror or a picture of people.`,
+      `A person seen inside "${name}" (a reflection, someone on a screen) will not be ` +
+      `detected. Someone standing in front of it still is — but never ignore a place ` +
+      `where people walk, sit or lie: a fall there would be missed.`,
       { title: "Ignore this area?", danger: true, confirmText: "Ignore it",
         cancelText: "Keep watching" });
   }
@@ -155,7 +164,7 @@ function mountZones(root, opts = {}) {
         ${rolePill(x)}
         <div><div>${escHtml(x.note)}</div>
           <div class="faint">${x.chosen
-            ? `Chosen with <b>Ignore</b>. Suggested for names with: ${words(x)}.`
+            ? `Chosen with the <b>Ignore this zone</b> switch. Suggested for names with: ${words(x)}.`
             : x.words.length ? "Named with: " + words(x) : "Any other name."}</div></div>
       </div>`).join("") +
       `<div class="faint mt">A watched zone is never ignored, whatever its name. Whole words
@@ -201,7 +210,7 @@ function mountZones(root, opts = {}) {
       img.onload = () => {
         Z.img = img; zCanvas.width = img.naturalWidth; zCanvas.height = img.naturalHeight;
         zDraw();
-        gid("z-status").textContent = "Name the area, choose Watch or Ignore, then click to drop points — 3+ closes the zone.";
+        gid("z-status").textContent = "Name the area, then click to drop points — 3+ closes the zone.";
       };
       img.src = URL.createObjectURL(blob);
     } catch {
@@ -321,7 +330,8 @@ function mountZones(root, opts = {}) {
   });
 
   gid("z-name").addEventListener("input", previewRole);
-  modeInputs().forEach(i => i.addEventListener("change", () => { previewRole(); zDraw(); }));
+  gid("z-ignore").addEventListener("change", () => { showMode(); previewRole(); zDraw(); });
+  showMode();
   gid("z-undo").onclick = () => { Z.drawing.pop(); if (!Z.drawing.length) stopDrawAnim(); else zDraw(); };
   gid("z-clear").onclick = () => { Z.drawing = []; stopDrawAnim(); };
   gid("z-refresh").onclick = () => Z.cam && loadZoneCam(Z.cam);
@@ -341,12 +351,11 @@ function mountZones(root, opts = {}) {
           <span class="zone-chip" style="background:${chip}"></span>
           <input type="text" value="${escAttr(z.zone_name)}" data-rn="${i}"
                  aria-label="Zone name" style="flex:1;padding:4px 8px;font-size:13px" />
-          <div class="zone-mini" role="group" aria-label="People in ${escAttr(z.zone_name)}">
-            <button type="button" data-zmode="${i}" data-v="watch"
-                    class="${ign ? "" : "on"}" aria-pressed="${!ign}">Watch</button>
-            <button type="button" data-zmode="${i}" data-v="ignore"
-                    class="${ign ? "on is-ignore" : ""}" aria-pressed="${ign}">Ignore</button>
-          </div>
+          <label class="zone-ign-sw">Ignore
+            <span class="cv-switch sm"><input type="checkbox" role="switch" data-zign="${i}"
+              ${ign ? "checked" : ""} aria-label="Ignore ${escAttr(z.zone_name)}" /><span
+              class="cv-switch-track" aria-hidden="true"></span></span>
+          </label>
           ${rolePill(d)}
           <span class="faint">${z.polygon.length} pts</span>
           <button class="btn btn-danger btn-sm" data-zdel="${i}" aria-label="Delete ${escAttr(z.zone_name)}">✕</button>
@@ -363,15 +372,11 @@ function mountZones(root, opts = {}) {
         if (z.ignored == null) z.ignored = isIgnored(z);
         z.zone_name = inp.value.trim(); markDirty(); zList(); zDraw();
       });
-    root.querySelectorAll("[data-zmode]").forEach(b =>
-      b.onclick = async () => {
-        const z = Z.zones[+b.dataset.zmode], ignore = b.dataset.v === "ignore";
-        if (ignore === isIgnored(z)) {                        // already so: make it explicit
-          if (z.ignored == null) { z.ignored = ignore; markDirty(); zList(); }
-          return;
-        }
-        if (ignore && !(await confirmIgnore(z.zone_name))) return;
-        z.ignored = ignore; Z.sel = +b.dataset.zmode; markDirty(); zList(); zDraw();
+    root.querySelectorAll("[data-zign]").forEach(sw =>
+      sw.onchange = async () => {
+        const z = Z.zones[+sw.dataset.zign], ignore = sw.checked;
+        if (ignore && !(await confirmIgnore(z.zone_name))) { sw.checked = false; return; }
+        z.ignored = ignore; Z.sel = +sw.dataset.zign; markDirty(); zList(); zDraw();
       });
     root.querySelectorAll("[data-zdel]").forEach(b =>
       b.onclick = () => { Z.zones.splice(+b.dataset.zdel, 1); Z.sel = -1; markDirty(); zList(); zDraw(); });
@@ -388,7 +393,7 @@ function mountZones(root, opts = {}) {
       const ignore = chosenIgnore();
       if (ignore && !(await confirmIgnore(name))) {
         setMode(false); zDraw();
-        toast("Set to Watch — save again to keep it that way.", "ok");
+        toast("Ignore switched off — save again to keep the zone watched.", "ok");
         return false;
       }
       Z.zones.push({ zone_id: "zone_" + Math.random().toString(36).slice(2, 8),
