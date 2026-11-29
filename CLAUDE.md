@@ -66,10 +66,23 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
 `dev_ceravis1.1`) — and every rule covers everyone it sees:
 
 - falls and no-motion: everyone, each person on their own clock; both alert;
+- a fall has four ways in, one machine, one alert per fall — sensitivity
+  first (owner, 2026-11-29): (a) a level body whose hips came down; (b) the
+  HEAD BELOW THE HIPS for 2 s, once seen upright (bending to the floor,
+  kneeling head down, crawling — a quick pick-up under 2 s is not); (c) the
+  HIPS AT FLOOR HEIGHT, 1.3 torso lengths under the person's own recent
+  standing hip height there, for 1 s (a slow collapse, a slide down a wall,
+  a fall toward or away from the camera — and sitting on the floor on
+  purpose, which looks the same); (d) SEATED and slumped 60°+ (head onto a
+  desk or a table) for 5 s;
 - a fall in a rest place (bed, couch, sofa, recliner) is "lying down" (a
   warning snapshot) only at bed height — hips under one torso length below the
-  person's own standing hip height; on the floor or when unknown, a fall alert
+  person's own standing hip height, and not still falling; on the floor or
+  when unknown, a fall alert; "lying down" exists only in a rest zone
   (owner, 2026-11-29);
+- pose runs on each person's own padded crop when the camera frame is big
+  (1920 px or more: the 4K and 1440p cameras) — the close-up 1.1 gave only
+  the locked care recipient; a 1280x720 frame is posed whole;
 - sit / stand / walk and the no-transition snapshot: only while exactly ONE
   person is seen (with several, whose posture changed cannot be told apart);
 - "person moving" says how many are moving in the room ("3 people moving in

@@ -25,6 +25,8 @@ phase is listed here by its code as it lands.
   three steps. `/system/health` no longer reports `gallery_size`; setup says
   `assigned` / `not_assigned`.
 
+- **1A — the replay videos draw the spine** (mid-hip to head, magenta).
+
 - **1A — replay test bench.** `--annotate` also writes a video per camera of
   what the AI saw (boxes, track numbers, postures, skeletons, zones, every
   event as it fires), to audit a run by eye.
@@ -46,6 +48,28 @@ phase is listed here by its code as it lands.
   the zone the person is on before the floor around it. The zones page shows
   each zone's role, the role of a name as it is typed and a legend, draws
   ignored zones dashed red and asks before saving one.
+
+- **1C — four ways into a fall** (owner, 2026-11-29: sensitivity first). One
+  machine, one FALLEN label, one alert per fall:
+  (a) a level body whose hips came down half a torso length — as before,
+  the hips' height before the fall now read robustly (one bad hip read no
+  longer turns a stoop into a drop);
+  (b) the head below the hips for 2 s, once the person was seen upright
+  within 10 s — bending to the floor, kneeling head down, crawling (someone
+  found lying in bed is no new fall);
+  (c) the hips at floor height — 1.3 torso lengths under the person's own
+  standing hip height there, taken within 15 s — for 1 s without travelling:
+  a slow collapse, a slide down a wall or off a chair, a fall toward or away
+  from the camera, sitting on the floor;
+  (d) seated, the torso tipped 60°+ for 5 s: slumped onto a desk or a table.
+  "Lying down" stays only in a rest zone at bed height.
+
+- **1C — sit and stand at 12 poses a second; one fall, one alert.** The
+  head, centroid and posture histories kept 8 samples: at 12 poses a second
+  the 1.5 s head window was 0.6 s, a 2–4 s sit-down never showed its head
+  drop, and the label stayed standing. They hold ~5 s now. A fall alerted
+  while the body is still coming down has no resting height (a fall wherever
+  it lands) and no longer alerts a second time on landing.
 
 - **1C — fall machine.** Hidden hips (a duvet, a bed edge, a carer) and jitter
   just under the angle threshold hold a fall streak instead of ending it
@@ -126,6 +150,14 @@ phase is listed here by its code as it lands.
 - **1F — power mode 15W.** `tune_os.sh` and `install.sh` set the 15W mode
   unless told otherwise (`--power-mode`): the bench counted ~10,800
   over-current events in 3 days at 25W, the board slowing itself.
+
+- **1G — each person posed on their own crop.** When posing the whole frame
+  would shrink it 3 times or more (the 4K and 1440p cameras), each person is
+  posed on their own padded crop — the close-up 1.1 gave only the locked care
+  recipient — up to 6 a second each and 12 a second per camera, shared. A
+  crop's skeletons are paired one to one with everyone reaching into it, so a
+  carer bending over someone never lends them a skeleton. A 1280x720 frame is
+  posed whole.
 
 - **3F — the device key changes only for a new care recipient** (owner,
   2026-11-29). A randomId from sendOtp is taken only at the first sign-in,
