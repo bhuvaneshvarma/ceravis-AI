@@ -17,7 +17,7 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from common import clock, event_snapshots
+from common import ai_switch, clock, event_snapshots
 from config.settings import APP_DIR, resolve_path, settings
 from config.account_config import account_recipient, effective_edge_id
 from config.camera_config import CameraConfig
@@ -377,6 +377,10 @@ def _warnings(g: dict) -> list[tuple[str, str | None, str]]:
         out.append(("time", None, "system clock is not NTP-synced"))
     if g["internet"]:
         out.append(("internet", None, g["internet"]))
+    switch = ai_switch.state()
+    if not switch["running"]:
+        out.append(("ai", None, f"AI is OFF — {switch['reason']}: no person, fall or "
+                                "no-motion detection"))
     st = g["state"]
     monitor = getattr(st, "system_monitor", None)
     if monitor is not None:
@@ -532,8 +536,11 @@ def _ai_part(st, cameras_running: bool, rule_warnings: list[str]) -> dict:
     last = getattr(runner, "last_inference_time", None)
     age = (clock.now() - last).total_seconds() if last else None
     warnings = list(rule_warnings)
+    switch = ai_switch.state()
     stopped = runner is None or not runner.is_running
-    stale = not stopped and cameras_running and (age is None or age > AI_STALE_SECS)
+    off = not stopped and not switch["running"]
+    stale = (not stopped and not off and cameras_running
+             and (age is None or age > AI_STALE_SECS))
     if stopped:
         warnings.insert(0, "AI detection is not running — no person, fall or no-motion "
                            "detection (restart the ceravis service)")
@@ -541,7 +548,8 @@ def _ai_part(st, cameras_running: bool, rule_warnings: list[str]) -> dict:
         warnings.insert(0, f"AI detection has analysed no frame for "
                            f"{(age or AI_STALE_SECS) / 60:.0f} min although cameras deliver video")
     return {
-        "state": OUTAGE if stopped or stale else _judged(warnings),
+        "state": OUTAGE if stopped or off or stale else _judged(warnings),
+        "switch": switch,
         "detector_running": not stopped,
         "last_analysis_age_secs": _rounded(age),
         "fall_detection": getattr(st, "rule_engine", None) is not None,

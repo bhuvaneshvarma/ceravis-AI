@@ -2,7 +2,9 @@ from __future__ import annotations
 
 
 from fastapi import APIRouter, Request
+from pydantic import BaseModel
 
+from common import ai_switch
 from common.freshness import TRACK_FRESH_SECS, is_fresh
 from ingestion import illumination
 from config.settings import settings
@@ -10,6 +12,26 @@ from common import clock
 
 
 router = APIRouter(prefix="/api/v1/ai", tags=["AI"])
+
+
+class SwitchBody(BaseModel):
+    on: bool
+
+
+@router.get("/switch")
+def ai_switch_state():
+    """Is the AI watching — and if not, why: no care recipient signed in, or
+    switched off on this device (common/ai_switch.py). The header of every
+    page shows it."""
+    return ai_switch.state()
+
+
+@router.put("/switch")
+def ai_switch_set(body: SwitchBody):
+    """Switch the AI on or off (kept across restarts). Off: nobody is watched
+    — no falls, no no-motion, no snapshots, no person-triggered recording —
+    until it is switched on again. Cameras and live view keep working."""
+    return ai_switch.set_operator(body.on)
 
 
 @router.get("/state")

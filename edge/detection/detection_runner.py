@@ -5,6 +5,7 @@ import threading
 import time
 from datetime import datetime
 
+from common import ai_switch
 from common.zone_resolver import ZoneResolver
 from config.settings import settings
 from detection.detection_buffer import DetectionBuffer
@@ -38,15 +39,18 @@ class DetectionRunner:
         frame_buffer: FrameBuffer,
         detection_buffer: DetectionBuffer,
         metrics_registry=None,
+        gate=None,
     ) -> None:
         self._frame_buffer = frame_buffer
         self._detection_buffer = detection_buffer
-        # Drawn IGNORE regions (a TV, a monitor wall, a framed photo, a mirror):
-        # a "person" whose FOOT point lands in one is dropped HERE, at the source,
-        # so it never becomes a track, a recording, a visitor snapshot or any
-        # event — one mechanism protecting the whole chain. Opt-in (no ignore
-        # zone drawn = no effect); foot-point, so a real person standing in FRONT
-        # of a wall screen is untouched.
+        # May the AI watch right now (common/ai_switch.py)? The replay tool
+        # passes its own, always on: it runs without an account.
+        self._gate = gate or ai_switch.running
+        # Zones marked IGNORE (a TV, a monitor wall, a framed photo, a mirror):
+        # a "person" drawn inside one is dropped HERE, at the source, so it never
+        # becomes a track, a recording, a snapshot or any event — one mechanism
+        # protecting the whole chain. Opt-in (no ignored zone = no effect); a
+        # real person in FRONT of a screen or mirror is kept (ZoneResolver.excludes).
         self._zones = ZoneResolver()
         self._metrics = (
             metrics_registry.get_or_create("detection")
@@ -105,6 +109,13 @@ class DetectionRunner:
     # ---- loop --------------------------------------------------------
     def _run(self) -> None:
         while self._running:
+            if not self._gate():
+                # The AI is off (no care recipient signed in, or the operator
+                # switched it off — common/ai_switch.py): nothing is analysed,
+                # so tracking, pose, the rules and person-triggered recording
+                # all go quiet. Cameras and live view are untouched.
+                time.sleep(0.5)
+                continue
             try:
                 wait = self._process_all_frames()
             except Exception:
@@ -195,13 +206,14 @@ class DetectionRunner:
         self._next_due[camera_id] = done + self._interval(camera_id, done)
 
     def _drop_excluded(self, result):
-        """Remove person boxes whose FOOT point falls in a drawn ignore zone —
-        the single, source-level place a TV/photo/mirror region is masked from
-        every downstream consumer. No zones drawn -> returns the result
-        unchanged (the common case, and a cheap cached lookup)."""
+        """Remove person boxes that lie inside a zone marked "Ignore" (a TV, a
+        photo, a mirror — ZoneResolver.excludes) — the single, source-level
+        place such a region is masked from every downstream consumer. No zones
+        drawn -> returns the result unchanged (the common case, and a cheap
+        cached lookup)."""
         kept = [d for d in result.detections
-                if not self._zones.is_excluded(
-                    result.camera_id, (d.bbox.x1 + d.bbox.x2) / 2.0, d.bbox.y2)]
+                if not self._zones.excludes(result.camera_id, d.bbox.x1, d.bbox.y1,
+                                            d.bbox.x2, d.bbox.y2)]
         if len(kept) != len(result.detections):
             result.detections = kept
         return result

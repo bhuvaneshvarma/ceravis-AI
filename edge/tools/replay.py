@@ -247,7 +247,8 @@ def main() -> int:
     if epoch is not None:
         print(f"recorded time: 0 s = {epoch:%Y-%m-%d %H:%M:%S}")
 
-    detector = DetectionRunner(frames, detections, metrics_registry=metrics)
+    detector = DetectionRunner(frames, detections, metrics_registry=metrics,
+                               gate=lambda: True)       # no account here: always on
     tracker = TrackingRunner(detections, tracks, metrics_registry=metrics)
     pose = PoseRunner(frames, poses, tracks, postures, metrics_registry=metrics)
     bus = EventBus()
