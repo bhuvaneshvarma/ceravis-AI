@@ -16,7 +16,9 @@ Covered:
                once; its photos are kept behind it; it survives a restart.
   Path clear — ANY answered app-server call (a recordingEvent) sends what was
                kept at once, falls first, in order, with the alert links intact;
-               a down server is probed one upload per pause, not flooded.
+               a down server is probed one upload per pause, not flooded; while
+               uploads are REFUSED an answered small call releases nothing and
+               the first accepted upload releases everything.
   Load       — an overload answer pauses: ambient photos raised meanwhile are
                kept without being fired at the server, an alarm is still tried.
   Never lost — a rejection retries and is stepped around; 400/401 raise
@@ -358,14 +360,23 @@ check(f"refused uploads are probed one per pause, not resent back to back "
       f"({calls} calls in ~2 s)", calls <= 20)
 check("the refusal raised the needs-attention note",
       (outbox.stats().get("attention") or {}).get("code") == 400)
+before = sum(server.tries(t) for t in REFUSED)
+for _ in range(5):
+    answered()                           # the heartbeat is answered meanwhile
+    time.sleep(0.1)
+after = sum(server.tries(t) for t in REFUSED)
+check(f"a small call answered does not release a refused backlog "
+      f"({after - before} calls in 0.5 s)", after - before <= 3)
+late = sender.queue_snapshot("photo while refused", "LOUNGE", image=b"j")
+check("a photo raised while refused waits on the SSD, not fired at the server",
+      outbox.job(late) is not None and server.tries("photo while refused") == 0)
+server.reject = {}
 sender.queue_alert("FALL", "fall while refused", priority=PRIORITY_FALL)
 check("an alarm is still tried live at once",
       until(lambda: "fall while refused" in server.texts(), 1.0))
-server.reject = {}
-answered()
-check("the first accepted call sends every kept upload at once",
+check("the first accepted upload releases everything kept",
       until(lambda: outbox.stats()["pending"] == 0, 3.0)
-      and set(REFUSED) <= set(server.texts()))
+      and set(REFUSED) | {"photo while refused"} <= set(server.texts()))
 settings.outbox_rejected_backoff_max_secs = 0.2
 settings.outbox_rejected_pause_max_secs = 0.2
 

@@ -148,6 +148,15 @@ phase is listed here by its code as it lands.
   needs-attention note. The bench drew 3,705 refused calls an hour from 141
   kept uploads before this.
 
+- **1F — while uploads fail, one probe at a time** (owner, 2026-11-30). Once
+  a send fails for the path (no answer, an overload, a refusal), nothing is
+  fired at the server but one kept upload per pause, falls first; photos
+  raised meanwhile wait on the SSD; an alarm is still tried live. The first
+  accepted upload releases everything waiting, falls first. An answered small
+  call (the heartbeat) releases the queue after an outage, never while uploads
+  are refused — on the bench each heartbeat had released the whole refused
+  backlog again.
+
 - **1F — power mode 15W.** `tune_os.sh` and `install.sh` set the 15W mode
   unless told otherwise (`--power-mode`): the bench counted ~10,800
   over-current events in 3 days at 25W, the board slowing itself.
