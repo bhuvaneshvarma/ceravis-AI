@@ -138,6 +138,15 @@ Pages under `edge/static` need no restart at all (served from disk).
   confirms the code. A device assigned to the signing-in user gets no
   randomId and keeps its key. So the API key signs only a device's very first
   sendOtp, and the key is renewed after each unassign.
+- **The edge enforces it** (owner, 2026-11-29): a randomId is taken only for
+  a NEW care recipient — the first sign-in, a sign-in after the care
+  recipient was removed, a hand-over to another one — or by a device with no
+  key yet. A sign-in (or a removal code) by the care recipient account.json
+  already holds keeps the device key: a randomId sent then anyway is ignored
+  and logged, and the code is checked with the key the device has
+  (`ceravis_api.send_otp(assigned_here=…)`, `account_routes._serves`). So a
+  server that renews without keeping the new key (2026-11-28) can no longer
+  strand a device; such a server refuses that sign-in instead.
 - Live app server (verified 2026-11-20 with the edge's own code): window
   ±60 s; replays refused; another user's sendOtp on an assigned device →
   "Device is assigned to another user. Unassign it first" (no code sent);
