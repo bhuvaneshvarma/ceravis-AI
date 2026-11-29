@@ -118,6 +118,14 @@ phase is listed here by its code as it lands.
   unless told otherwise (`--power-mode`): the bench counted ~10,800
   over-current events in 3 days at 25W, the board slowing itself.
 
+- **3F — the device key changes only for a new care recipient** (owner,
+  2026-11-29). A randomId from sendOtp is taken only at the first sign-in,
+  after the care recipient was removed, at a hand-over, or by a device with
+  no key yet. The care recipient already on the device (account.json)
+  signing in again, or asking for a removal code, keeps the key: a randomId
+  then is ignored and logged. A server that renews without keeping the new
+  key can no longer strand a device.
+
 - **3F stop-gap (2026-11-28, temporary):** `CERAVIS_API_DATA_CALLS_API_KEY=true`
   in `jetson.env`. The data calls (saveCamera, saveAlert, saveSnapshot,
   recordings/event …) carry the API key in `X-API-Key`, unsigned, as 1.4.0 did,
