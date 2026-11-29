@@ -10,6 +10,8 @@ just drains confirmations:
      per-track cooldown window.
   2. A confirmation fires even if the person has already gotten back up by
      this 1 Hz tick — a fall the person recovered from is still a fall.
+  3. A person lost from view while down (PostureTracker.check_vanished) is
+     marked at the start of each tick and drained the same way.
 
 Scans EVERY tracked person on every camera: a fall by anyone is an alert.
 """
@@ -31,6 +33,9 @@ class FallRule:
     def evaluate(self, ctx: RuleContext) -> list[Event]:
         events: list[Event] = []
         now = clock.now()
+        # A person the detector lost from view while down is marked first, so
+        # the loop below drains it like any other fall.
+        ctx.posture_tracker.check_vanished(now)
 
         for camera_id, per_track in ctx.postures.get_all().items():
             for track_id, rec in per_track.items():

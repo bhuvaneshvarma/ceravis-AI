@@ -30,6 +30,7 @@ Confidence is a calibration factor: keypoints with conf < 0.2 are
 treated as missing and their joint contributes only to the absent-flag.
 """
 
+import logging
 import math
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -39,6 +40,9 @@ from enum import Enum
 from config.settings import settings
 from pose.pose_schema import PoseEstimation
 from common import clock
+
+
+logger = logging.getLogger("pose")
 
 
 # ---- COCO indices ----------------------------------------------------
@@ -51,6 +55,7 @@ LEFT_KNEE, RIGHT_KNEE = 13, 14
 LEFT_ANKLE, RIGHT_ANKLE = 15, 16
 
 _MIN_KP_CONF = 0.20
+_EDGE = 0.03        # a skeleton this close to the picture's edge is leaving it
 
 
 class Posture(str, Enum):
@@ -366,6 +371,12 @@ class _TrackState:
     slump: tuple | None = None           # (d) seated, torso tipped
     floor_x: float = 0.0                 # (c) where the hips were when that run began
     cue_down: bool = False
+    # Lost from view while down (check_vanished / _found_down): the last frame
+    # with the head below a tipped torso, whether the last skeleton touched the
+    # picture's edge (a person leaving, not lost), and that the check was made.
+    down_at: datetime | None = None
+    at_edge: bool = False
+    vanish_done: bool = False
 
 
 class PostureTracker:
@@ -413,12 +424,14 @@ class PostureTracker:
         pose: PoseEstimation,
         floor_query=None,          # callable(head_x, head_y) -> bool|None, or None
         frame_h: int = 0,          # AI frame height — lets the classifier see truncation
+        frame_w: int = 0,          # AI frame width — a skeleton at the edge is leaving
     ) -> PostureResult:
         self._updates += 1
         if self._updates % 512 == 0:
             self._forget_stale(pose.timestamp)
         st = self._state[(camera_id, track_id)]
         raw = classify_frame(pose, frame_h)
+        self._note_down(camera_id, track_id, st, raw, pose, frame_w, frame_h)
 
         st.last_postures.append(raw.posture)
         st.last_centroids.append((pose.timestamp, *raw.centroid_xy, raw.body_ref_px))
@@ -784,6 +797,84 @@ class PostureTracker:
                 st.fall_confirmed_pending = True   # …alert NOW
         else:
             st.fall_alerted = False            # got up / only bending -> re-arm
+
+    # ---- lost from view while down -------------------------------------
+    # The detector loses a person face-down on the floor or lying behind a
+    # chair, often for the whole time they are down (bench, 2026-11-29, three
+    # falls: no box at all for 2-5 s, even at a 0.10 threshold, and the pose
+    # model on a crop of the spot found nothing either); the tracker then gives
+    # them a new id as they get up. The fall machine never had its frames. Two
+    # signs around such a gap are the same DOWN and the same one alert:
+    #   V1 (check_vanished) a track lost in the middle of the picture within
+    #      fall_vanish_down_secs of its head going below its hips;
+    #   V2 (_found_down) a track whose first skeleton is already down (tipped,
+    #      head at hip level or lower), born within fall_vanish_reborn_secs and
+    #      reach of where another was lost in the middle of the picture.
+    # On the night session's 46 mid-picture losses and four crowded clips they
+    # marked exactly the three falls, nothing else.
+    def _note_down(self, camera_id: str, track_id: int, st: _TrackState,
+                   raw: PostureResult, pose: PoseEstimation, frame_w: int, frame_h: int) -> None:
+        ts = pose.timestamp
+        tipped = raw.torso_angle_deg >= settings.fall_torso_angle_deg
+        if tipped and raw.hip_y > 0.0 and raw.head_y > raw.hip_y:
+            st.down_at = ts
+        if frame_w > 0 and frame_h > 0:
+            pts = [(k.x, k.y) for k in pose.keypoints if k.confidence >= _MIN_KP_CONF]
+            if pts:
+                st.at_edge = (min(p[0] for p in pts) < _EDGE * frame_w
+                              or max(p[0] for p in pts) > (1 - _EDGE) * frame_w
+                              or min(p[1] for p in pts) < _EDGE * frame_h
+                              or max(p[1] for p in pts) > (1 - _EDGE) * frame_h)
+        if (st.born is None and tipped and raw.hip_y > 0.0
+                and raw.head_y - raw.hip_y >= -settings.fall_vanish_reborn_head_frac
+                * max(raw.body_ref_px, 1.0)):
+            self._found_down(camera_id, track_id, st, raw, ts)
+
+    def _found_down(self, camera_id: str, track_id: int, st: _TrackState,
+                    raw: PostureResult, ts: datetime) -> None:
+        """V2: this new track's first skeleton is already down where another
+        was just lost in the middle of the picture — the person was on the
+        floor through the gap. Its own alert, unless the lost one alerted."""
+        for (cam, tid), other in self._state.items():
+            if cam != camera_id or tid == track_id or other.at_edge or not other.last_hips:
+                continue
+            seen, x, y, ref = other.last_hips[-1]
+            gone = (ts - seen).total_seconds()
+            if not settings.fall_vanish_lost_secs <= gone <= settings.fall_vanish_reborn_secs:
+                continue                       # still in view, or lost too long ago
+            if math.hypot(x - raw.hip_x, y - raw.hip_y) > 3.0 * max(ref, raw.body_ref_px, 1.0):
+                continue
+            other.vanish_done = True
+            last = self._last_fall.get((cam, tid))
+            if last is not None and (ts - last).total_seconds() < settings.fall_cooldown_secs:
+                return                         # its loss already alerted (V1)
+            st.fall_alerted = True
+            st.fall_drop = None
+            st.fall_confirmed_pending = True
+            logger.warning("fall: camera=%s track=%s found down where track %s was lost "
+                           "%.1f s before", camera_id, track_id, tid, gone)
+            return
+
+    def check_vanished(self, now: datetime) -> None:
+        """V1: a track lost for fall_vanish_secs in the middle of the picture,
+        whose head was below its hips within fall_vanish_down_secs of its last
+        skeleton — marked for its one alert (confirm_fall drains it). Called
+        by the fall rule every tick; each track is looked at once."""
+        for (cam, tid), st in self._state.items():
+            if st.vanish_done or not st.last_centroids:
+                continue
+            last = st.last_centroids[-1][0]
+            if (now - last).total_seconds() < settings.fall_vanish_secs:
+                continue
+            st.vanish_done = True
+            if (st.at_edge or st.down_at is None or st.fall_alerted
+                    or (last - st.down_at).total_seconds() > settings.fall_vanish_down_secs):
+                continue
+            st.fall_alerted = True
+            st.fall_drop = None
+            st.fall_confirmed_pending = True
+            logger.warning("fall: camera=%s track=%s lost from view with the head "
+                           "below the hips", cam, tid)
 
     def _fall_cues(self, camera_id: str, track_id: int, st: _TrackState,
                    raw: PostureResult, ts: datetime) -> bool:

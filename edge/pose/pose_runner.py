@@ -202,7 +202,7 @@ class PoseRunner:
             pose = self._pose_person(camera_id, fd, person, people)
             if pose is not None:
                 filed[person.track_id] = pose
-                self._classify(camera_id, person.track_id, pose, frame_h=fd.height)
+                self._classify(camera_id, person.track_id, pose, frame_h=fd.height, frame_w=fd.width)
         here = {p.track_id for p in people}
         for tid in [t for t in filed if t not in here]:
             del filed[tid]                       # gone from view: not theirs any more
@@ -221,7 +221,7 @@ class PoseRunner:
         for i, tid in _pair(result.poses, people):
             pose = result.poses[i].model_copy(update={"track_id": tid})
             filed.append(pose)
-            self._classify(camera_id, tid, pose, frame_h=fd.height)
+            self._classify(camera_id, tid, pose, frame_h=fd.height, frame_w=fd.width)
         self._skeletons[camera_id] = {p.track_id: p for p in filed}
         self._poses.update(result.model_copy(update={"poses": filed}))
 
@@ -264,12 +264,12 @@ class PoseRunner:
 
     # ---- shared posture write ---------------------------------------
     def _classify(self, camera_id: str, track_id: int,
-                  pose: PoseEstimation, frame_h: int = 0) -> None:
+                  pose: PoseEstimation, frame_h: int = 0, frame_w: int = 0) -> None:
         # "low" = on/near the floor OR below nearby furniture height (table/
         # chair/bed) — the scene-aware fall cue.
         low_q = lambda x, y: self._floor.is_low(camera_id, x, y)  # noqa: E731
-        res = self._tracker.update(camera_id, track_id, pose,
-                                   floor_query=low_q, frame_h=frame_h)
+        res = self._tracker.update(camera_id, track_id, pose, floor_query=low_q,
+                                   frame_h=frame_h, frame_w=frame_w)
         self._postures.update(
             PostureRecord(
                 camera_id=camera_id, track_id=track_id,

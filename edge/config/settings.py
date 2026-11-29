@@ -599,6 +599,19 @@ class Settings(BaseSettings):
     #     rest place (bed, sofa, recliner) at furniture height it is "lying
     #     down".
     fall_slump_secs: float = 5.0
+    # ...and a fall the detector loses sight of — face-down on the floor or
+    # lying behind a chair often has no box at all until the person gets up
+    # (bench 2026-11-29: three falls, 2-5 s gaps). V1: a track lost for
+    # fall_vanish_secs in the middle of the picture within
+    # fall_vanish_down_secs of its head going below its hips. V2: a new track
+    # already down at birth (tipped, head no more than
+    # fall_vanish_reborn_head_frac torso lengths above the hips) where another
+    # was lost fall_vanish_lost_secs to fall_vanish_reborn_secs before.
+    fall_vanish_secs: float = 1.5
+    fall_vanish_down_secs: float = 1.0
+    fall_vanish_lost_secs: float = 1.0
+    fall_vanish_reborn_secs: float = 5.0
+    fall_vanish_reborn_head_frac: float = 0.25
     # Furniture zones give a height reference: a fall also counts when the body
     # drops BELOW the height of nearby furniture (table/chair/bed/counter) — the
     # "whole body lower than a table/chair/bed" rule. Draw these as named zones

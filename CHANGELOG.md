@@ -49,6 +49,16 @@ phase is listed here by its code as it lands.
   each zone's role, the role of a name as it is typed and a legend, draws
   ignored zones dashed red and asks before saving one.
 
+- **1C — a fall the detector loses sight of.** Face-down on the floor or lying
+  behind a chair, a person often has no box at all until they get up (office
+  session 2026-11-29: three falls, 2-5 s gaps, invisible even at a 0.10
+  threshold). Two signs around such a gap are now the same fall and the same
+  one alert: a person lost in the middle of the picture within 1 s of their
+  head going below their hips (lost 1.5 s), and a new track whose first
+  skeleton is already down where someone was lost 1-5 s before. On that
+  session's 46 mid-picture losses and four crowded clips they marked exactly
+  the three falls.
+
 - **1C — four ways into a fall** (owner, 2026-11-29: sensitivity first). One
   machine, one FALLEN label, one alert per fall:
   (a) a level body whose hips came down half a torso length — as before,

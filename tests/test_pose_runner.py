@@ -100,7 +100,7 @@ def world(boxes: dict, size=(1080, 1920)):
     clk = Clock()
     pose_runner.time = clk
     read = []
-    runner._classify = lambda cam, tid, pose, frame_h=0: read.append((tid, pose))
+    runner._classify = lambda cam, tid, pose, **frame: read.append((tid, pose))
 
     def place(new: dict):
         tracks = [Track(track_id=t, camera_id="c", frame_id=1, timestamp=clock.now(),

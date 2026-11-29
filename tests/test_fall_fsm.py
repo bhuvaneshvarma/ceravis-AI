@@ -469,6 +469,82 @@ def test_a_fall_through_bed_height_alerts_once():
     print("[landing] PASS")
 
 
+# ---- lost from view while down (bench 2026-11-29: no box while on the floor) --
+def _vanish_fires(tr, cam, tid, at):
+    """The fall rule's tick at `at`: mark the lost-while-down, then drain."""
+    tr.check_vanished(at)
+    return tr.confirm_fall(cam, tid)
+
+
+def test_lost_with_the_head_below_the_hips_is_a_fall():
+    # V1: going down, two frames with the head below the hips (too few for a
+    # level fall), then no skeleton at all: one fall, once, after the gap.
+    no_ref = lambda x, y: None
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 50, STANDING, clock.now(), 10, fq=no_ref)
+    seen, t = _feed(tr, "c", 50, FALLEN, t, 2, fq=no_ref)
+    early = _vanish_fires(tr, "c", 50, t + timedelta(seconds=0.8))
+    fired = _vanish_fires(tr, "c", 50, t + timedelta(seconds=1.6))
+    again = _vanish_fires(tr, "c", 50, t + timedelta(seconds=3.0))
+    # lost while upright (walked behind furniture): nothing
+    tr2 = PostureTracker()
+    _, t2 = _feed(tr2, "c", 51, STANDING, clock.now(), 10, fq=no_ref)
+    upright = _vanish_fires(tr2, "c", 51, t2 + timedelta(seconds=2.0))
+    # lost at the picture's edge (leaving the view, not lost): nothing
+    tr3 = PostureTracker()
+    t3 = clock.now()
+    for coords in [STANDING] * 10 + [FALLEN] * 2:
+        tr3.update("c", 52, PoseEstimation(track_id=52, camera_id="c", frame_id=0, timestamp=t3,
+                                           keypoints=_kp(coords)), frame_h=1000, frame_w=440)
+        t3 += timedelta(seconds=0.1)
+    edge = _vanish_fires(tr3, "c", 52, t3 + timedelta(seconds=2.0))
+    print(f"[lost-down] seen={seen} 0.8 s={early} 1.6 s={fired} again={again} "
+          f"upright={upright} edge={edge}")
+    assert not seen and not early, "two frames are not a level fall, and the gap is too short"
+    assert fired and not again, "lost with the head below the hips is a fall, once"
+    assert not upright, "lost while upright is not a fall"
+    assert not edge, "lost at the picture's edge is someone leaving"
+    print("[lost-down] PASS")
+
+
+def test_found_down_where_someone_was_lost_is_a_fall():
+    # V2: lost while upright (the fall itself in the gap), then a new track
+    # already down at the same spot: that new track's fall.
+    no_ref = lambda x, y: None
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 60, STANDING, clock.now(), 10, fq=no_ref)
+    found, _ = _feed(tr, "c", 61, FALLEN, t + timedelta(seconds=2.0), 1, fq=no_ref)
+    # reborn upright (a tracker switch while walking): nothing
+    tr2 = PostureTracker()
+    _, t2 = _feed(tr2, "c", 62, STANDING, clock.now(), 10, fq=no_ref)
+    up, _ = _feed(tr2, "c", 63, STANDING, t2 + timedelta(seconds=2.0), 1, fq=no_ref)
+    # down, but the other was lost 6 s before — or is still in view
+    tr3 = PostureTracker()
+    _, t3 = _feed(tr3, "c", 64, STANDING, clock.now(), 10, fq=no_ref)
+    late, _ = _feed(tr3, "c", 65, FALLEN, t3 + timedelta(seconds=6.0), 1, fq=no_ref)
+    tr4 = PostureTracker()
+    _, t4 = _feed(tr4, "c", 66, STANDING, clock.now(), 10, fq=no_ref)
+    near, _ = _feed(tr4, "c", 67, FALLEN, t4 + timedelta(seconds=0.2), 1, fq=no_ref)
+    print(f"[found-down] found={found} upright={up} 6 s later={late} other still in view={near}")
+    assert found, "a person found down where someone was just lost is a fall"
+    assert not up and not late and not near
+    print("[found-down] PASS")
+
+
+def test_lost_then_found_down_is_one_alert():
+    # V1 for the lost track, then V2 for its successor at the same spot: the
+    # same fall — one alert.
+    no_ref = lambda x, y: None
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 70, STANDING, clock.now(), 10, fq=no_ref)
+    _, t = _feed(tr, "c", 70, FALLEN, t, 2, fq=no_ref)
+    v1 = _vanish_fires(tr, "c", 70, t + timedelta(seconds=1.6))
+    v2, _ = _feed(tr, "c", 71, FALLEN, t + timedelta(seconds=1.9), 1, fq=no_ref)
+    print(f"[one-alert] lost={v1} found={v2}")
+    assert v1 and not v2, "one fall across a tracker switch is one alert"
+    print("[one-alert] PASS")
+
+
 def test_standing_elsewhere_is_no_reference():
     # Last seen standing far across the room: perspective alone shifts the
     # height, so the reference is not used (the enricher then keeps a fall).
@@ -551,6 +627,9 @@ if __name__ == "__main__":
     test_height_a_body_lies_at()
     test_rolling_out_of_bed_alerts_again()
     test_a_fall_through_bed_height_alerts_once()
+    test_lost_with_the_head_below_the_hips_is_a_fall()
+    test_found_down_where_someone_was_lost_is_a_fall()
+    test_lost_then_found_down_is_one_alert()
     test_standing_elsewhere_is_no_reference()
     test_rest_zone_decision()
     print("ALL FALL-FSM TESTS PASSED")
