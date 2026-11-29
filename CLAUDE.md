@@ -29,6 +29,9 @@ again or undone.
 - **Never print a secret value** (CERAVIS API key, enrollment key, device key,
   frp token, master key, passwords), not even in logs or examples.
 - Keep this repository and the FMS repository (`ceravis-FMS`) separate.
+- **`docs/` is local only** (owner, 2026-11-30): never committed, on any
+  branch (`.gitignore`). Keep it to a few current files; the living plan is
+  `docs/plan-audit-log-2026-11-30.md` — update it whenever the plan changes.
 - Change only what the task needs; do not disturb other features.
 
 ## Branches (decided 2026-11-28)

@@ -7,9 +7,6 @@
    verification wall (click a tile → fullscreen + PTZ). Returns
    { refresh, syncCameras, destroy }. Depends on ceravis.js (api, toast,
    cvNotify, el, healthPill) and live-view.js (liveView).
-
-   Design notes (kept OUT of the page for a clean, professional UI) live in
-   docs/ui-architecture.md.
    ===================================================================== */
 function mountCameras(root, opts = {}) {
   const CAM_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>`;
