@@ -58,9 +58,10 @@ phase is listed here by its code as it lands.
   within 10 s — bending to the floor, kneeling head down, crawling (someone
   found lying in bed is no new fall);
   (c) the hips at floor height — 1.3 torso lengths under the person's own
-  standing hip height there, taken within 15 s — for 1 s without travelling:
-  a slow collapse, a slide down a wall or off a chair, a fall toward or away
-  from the camera, sitting on the floor;
+  standing hip height there, taken within 15 s and since they last walked
+  (walking toward a high camera lowers the hips in the picture) — for 1 s
+  without travelling: a slow collapse, a slide down a wall or off a chair, a
+  fall toward or away from the camera, sitting on the floor;
   (d) seated, the torso tipped 60°+ for 5 s: slumped onto a desk or a table.
   "Lying down" stays only in a rest zone at bed height.
 
