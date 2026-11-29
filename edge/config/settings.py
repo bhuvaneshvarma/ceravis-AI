@@ -785,6 +785,17 @@ class Settings(BaseSettings):
     outbox_overload_pause_max_secs: float = 60.0
     outbox_overload_pause_max_urgent_secs: float = 5.0
     outbox_bulk_min_interval_secs: float = 1.0
+    # A REFUSED upload — the server read it and answered 4xx (400 "Invalid
+    # Data", 401, 404, 422; not 408/429) — gets the same answer if the same
+    # bytes are sent again 30 s later. Such a job backs off up to
+    # outbox_rejected_backoff_max_secs, and while uploads are refused the kept
+    # ones are probed ONE per pause (doubling up to outbox_rejected_pause_max_
+    # secs), never back to back. Still never dropped for it (only the 48h
+    # window drops); an alarm is still tried live; the first accepted call sends
+    # everything kept at once. (Bench 2026-11-29: every upload refused with 400
+    # — 141 kept uploads retried every 30 s, 3,705 calls an hour.)
+    outbox_rejected_backoff_max_secs: float = 1800.0
+    outbox_rejected_pause_max_secs: float = 600.0
 
     # ---- Long-dwell welfare checks (StillnessRule) ------------------
     # A 75-min slot: WINDOW minutes quiet, then one snapshot per minute for

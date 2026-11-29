@@ -19,8 +19,10 @@ Covered:
                a down server is probed one upload per pause, not flooded.
   Load       — an overload answer pauses: ambient photos raised meanwhile are
                kept without being fired at the server, an alarm is still tried.
-  Never lost — a rejection retries and is stepped around; 401 raises attention;
-               a vanished file retries; shutdown keeps what was not sent.
+  Never lost — a rejection retries and is stepped around; 400/401 raise
+               attention; a server refusing everything is probed one upload per
+               pause, not flooded; a vanished file retries; shutdown keeps what
+               was not sent.
   Window     — the store's caps shed ambient first, never an alert something
                depends on; the age window; spool/orphan/history reclaim.
 
@@ -60,6 +62,8 @@ settings.outbox_backoff_base_secs = 0.05
 settings.outbox_backoff_max_secs = 0.2
 settings.outbox_overload_pause_max_urgent_secs = 0.2
 settings.outbox_overload_pause_max_secs = 0.5
+settings.outbox_rejected_backoff_max_secs = 0.2
+settings.outbox_rejected_pause_max_secs = 0.2
 settings.outbox_bulk_min_interval_secs = 0.0
 settings.outbox_poll_secs = 0.5
 
@@ -328,13 +332,42 @@ check("the good one is delivered around them",
 check("the rejected ones are kept and retried",
       until(lambda: outbox.job(bad) and outbox.job(bad)["attempts"] >= 2, 3.0)
       and outbox.job(bad)["state"] == "pending")
-check("the 401 raised the needs-attention note",
-      (outbox.stats().get("attention") or {}).get("code") == 401)
+check("the refusals raised the needs-attention note",
+      (outbox.stats().get("attention") or {}).get("code") in (400, 401))
 server.reject = {}
 answered()
 check("once accepted, both land and the note clears",
       until(lambda: outbox.stats()["pending"] == 0, 3.0)
       and outbox.stats().get("attention") is None)
+
+# --------------------------------------------------------------------------
+print("\n8b. a server refusing every upload is probed, not flooded")
+server.clear()
+settings.outbox_rejected_backoff_max_secs = 5.0
+settings.outbox_rejected_pause_max_secs = 0.4
+REFUSED = [f"refused {i}" for i in range(8)]
+server.reject = {text: 400 for text in REFUSED}
+for text in REFUSED:
+    sender.queue_snapshot(text, "LOUNGE", image=b"j")
+check("all 8 refused photos are kept",
+      until(lambda: outbox.stats()["pending"] == len(REFUSED), 2.0))
+time.sleep(2.0)
+calls = sum(server.tries(t) for t in REFUSED)
+# Retried on the 0.2 s backoff of a dead link, 8 uploads would draw ~80 calls.
+check(f"refused uploads are probed one per pause, not resent back to back "
+      f"({calls} calls in ~2 s)", calls <= 20)
+check("the refusal raised the needs-attention note",
+      (outbox.stats().get("attention") or {}).get("code") == 400)
+sender.queue_alert("FALL", "fall while refused", priority=PRIORITY_FALL)
+check("an alarm is still tried live at once",
+      until(lambda: "fall while refused" in server.texts(), 1.0))
+server.reject = {}
+answered()
+check("the first accepted call sends every kept upload at once",
+      until(lambda: outbox.stats()["pending"] == 0, 3.0)
+      and set(REFUSED) <= set(server.texts()))
+settings.outbox_rejected_backoff_max_secs = 0.2
+settings.outbox_rejected_pause_max_secs = 0.2
 
 # --------------------------------------------------------------------------
 print("\n9. a kept still whose file vanished retries, never drops")
