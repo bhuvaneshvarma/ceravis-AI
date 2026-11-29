@@ -1,51 +1,5 @@
 
 
-/* The AI switch in every page's header (common/ai_switch.py): is the AI
-   watching, switch it off or on, and — while it is off — a banner on the page
-   saying so and why. Off asks first: nobody is watched until it is on again.
-   Re-read every 30 s, so a switch made on another screen shows here too. */
-async function cvAiSwitch() {
-  const box = document.getElementById("cv-ai"), input = document.getElementById("cv-ai-input"),
-        text = document.getElementById("cv-ai-text"), banner = document.getElementById("cv-ai-banner");
-  if (!box || !input) return;
-  let st = null;
-  const render = () => {
-    box.hidden = false;
-    input.checked = st.running;
-    input.disabled = !st.signed_in;
-    text.textContent = st.running ? "AI on" : "AI off";
-    box.classList.toggle("off", !st.running);
-    box.title = st.running ? "The AI is watching: falls, no-motion and moves are detected"
-                           : `The AI is off — ${st.reason}`;
-    banner.hidden = st.running;
-    banner.textContent = st.running ? "" :
-      `AI is OFF — ${st.reason}. Falls, no-motion and moves are not detected` +
-      (st.signed_in ? " until it is switched on again." : ".");
-  };
-  const load = async () => {
-    const r = await api("/api/v1/ai/switch").catch(() => null);
-    if (r) { st = r; render(); }
-  };
-  input.addEventListener("change", async () => {
-    const on = input.checked;
-    if (!on && !(await cvConfirm(
-        "Nobody will be watched: no falls, no no-motion, no snapshots and no recordings " +
-        "until you switch it on again. Cameras and live view keep working.",
-        { title: "Switch the AI off?", danger: true, confirmText: "Switch off",
-          cancelText: "Keep it on" }))) { input.checked = true; return; }
-    try {
-      st = await api("/api/v1/ai/switch", { method: "PUT", body: JSON.stringify({ on }) });
-      render();
-      cvNotify(on ? "AI switched on — watching again" : "AI switched off", on);
-    } catch (_) {
-      input.checked = !on;
-      cvNotify("Couldn't change the AI switch — try again.", false);
-    }
-  });
-  await load();
-  setInterval(load, 30000);
-}
-
 async function api(path, opts = {}) {
   const r = await fetch(path, {
     headers: { "Content-Type": "application/json" }, ...opts,
@@ -413,25 +367,13 @@ function renderNav(active) {
     <div class="app-eyebrow">Edge Console</div>
     <div class="spacer"></div>
     <span class="session-timer" id="cv-session" hidden></span>
-    <label class="ai-toggle" id="cv-ai" hidden>
-      <span class="ai-toggle-text" id="cv-ai-text">AI</span>
-      <span class="cv-switch"><input type="checkbox" role="switch" id="cv-ai-input"
-        aria-label="AI on or off" /><span class="cv-switch-track" aria-hidden="true"></span></span>
-    </label>
     <span class="dev-pill"><span class="dev-dot"></span>Edge device</span>
     <span class="clock" id="cv-clock"></span>`;
-  const aiBanner = document.createElement("div");
-  aiBanner.className = "ai-off-banner";
-  aiBanner.id = "cv-ai-banner";
-  aiBanner.setAttribute("role", "status");
-  aiBanner.hidden = true;
 
   document.body.prepend(header);
   document.body.prepend(aside);
-  header.after(aiBanner);
   document.body.classList.add("has-sidebar");
   cvArmIdle();
-  cvAiSwitch();
 
   const activeIcon = (items.find(i => i[0] === active) || [])[2] || NAV_ICONS.setup;
   const ph = document.querySelector(".page-head");

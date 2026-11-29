@@ -91,13 +91,15 @@ _CLOUD = [
 _LOCAL_READ = [("GET", r"/api/v1/system/(status|health)"),
                ("GET", r"/api/v1/metrics(/(system|pipelines|postures))?")]
 # BENCH / TEST DEVICES ONLY (UI_TESTING_OPEN): the reads the /ui/ui-testing
-# consoles — recordings.html, monitor.html — make, open without a session, on
+# consoles — recordings.html, monitor.html (its AI switch's state too; changing
+# it needs a session) — make, open without a session, on
 # the LAN and through the tunnel. Reads only: no change, no other screen. The
 # camera list then leaves the credentials out (api/camera_routes). Their
 # recordings, snapshot and talk-back calls are already _CLOUD.
 _TESTING = [("GET", r"/api/v1/cameras(/status)?"),
             ("GET", r"/api/v1/system/status"),
             ("GET", r"/api/v1/(ai|recordings)/state"),
+            ("GET", r"/api/v1/ai/switch"),
             ("GET", r"/api/v1/cloud/activity"),
             ("GET", r"/api/v1/logs/(incoming|mediamtx)")]
 _PUBLIC_RE = [(m, re.compile(p + r"/?")) for m, p in _PUBLIC]

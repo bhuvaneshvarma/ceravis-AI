@@ -19,6 +19,26 @@
     color: var(--ok); background: rgba(52,211,153,.12); border: 1px solid rgba(52,211,153,.35);
     padding: 3px 10px; border-radius: 999px; }
   .mon-topbar .sp { flex: 1; }
+  /* The AI switch (common/ai_switch.py) — orange when the AI is watching — and
+     the line under the controls while it is off. */
+  .ai-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+    font-size: 12px; font-weight: 700; color: var(--text); white-space: nowrap; }
+  .ai-toggle.off .ai-text { color: var(--bad); }
+  .cv-switch { position: relative; display: inline-flex; flex: 0 0 auto; width: 44px; height: 26px; }
+  .cv-switch input { position: absolute; inset: 0; z-index: 1; margin: 0; opacity: 0; cursor: pointer; }
+  .cv-switch-track { position: relative; width: 100%; height: 100%; border-radius: 999px;
+    background: #3a465a; transition: background .2s ease; }
+  .cv-switch-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px;
+    height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4);
+    transition: transform .2s ease; }
+  .cv-switch input:checked + .cv-switch-track { background: #ff6600; }
+  .cv-switch input:checked + .cv-switch-track::after { transform: translateX(18px); }
+  .cv-switch input:focus-visible + .cv-switch-track { box-shadow: 0 0 0 4px rgba(255,102,0,.3); }
+  .cv-switch input:disabled { cursor: not-allowed; }
+  .cv-switch input:disabled + .cv-switch-track { opacity: .45; }
+  .ai-off { margin: -4px 0 12px; padding: 8px 12px; border-radius: 10px; font-size: 13px;
+    font-weight: 600; color: var(--bad); background: rgba(248,113,113,.1);
+    border: 1px solid rgba(248,113,113,.35); }
   .mon-clock { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   .mon { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: stretch; }
   /* The other cameras, beside the main one and never taller than it: the column
@@ -195,7 +215,13 @@ moment you clicked.">📸 Snapshot</button>
     <button id="rec-toggle" class="btn btn-ghost btn-sm"
             title="Person-triggered video recording. OFF = nothing is saved to disk
 (frees space); alerts &amp; snapshots are unaffected.">⏺ Recording: …</button>
+    <label class="ai-toggle" id="ai-toggle" hidden>
+      <span class="ai-text" id="ai-text">AI</span>
+      <span class="cv-switch"><input type="checkbox" role="switch" id="ai-input"
+        aria-label="AI on or off" /><span class="cv-switch-track" aria-hidden="true"></span></span>
+    </label>
   </div>
+  <div class="ai-off" id="ai-off" role="status" hidden></div>
 
   <div class="mon">
     <div>
@@ -844,12 +870,52 @@ document.getElementById("rec-toggle").onclick = async () => {
 };
 
 
+/* ---- the AI switch (common/ai_switch.py) ---------------------------- */
+/* Is the AI watching; switch it off or on. Off asks first — nobody is
+   watched until it is on again — and a red line says so, and why. Changing it
+   needs this browser to be signed in (like the recording toggle). */
+let AI = null;
+function renderAi() {
+  const box = document.getElementById("ai-toggle"), input = document.getElementById("ai-input"),
+        off = document.getElementById("ai-off");
+  box.hidden = false;
+  input.checked = AI.running;
+  input.disabled = !AI.signed_in;
+  document.getElementById("ai-text").textContent = AI.running ? "AI on" : "AI off";
+  box.classList.toggle("off", !AI.running);
+  box.title = AI.running ? "The AI is watching: falls, no-motion and moves are detected"
+                         : `The AI is off — ${AI.reason}`;
+  off.hidden = AI.running;
+  off.textContent = AI.running ? "" : `AI is OFF — ${AI.reason}. Falls, no-motion and moves ` +
+    `are not detected${AI.signed_in ? " until it is switched on again." : "."}`;
+}
+async function refreshAi() {
+  try { AI = await api("/api/v1/ai/switch"); renderAi(); } catch { /* not readable here */ }
+}
+document.getElementById("ai-input").addEventListener("change", async (e) => {
+  const on = e.target.checked;
+  if (!on && !(await cvConfirm(
+      "Nobody will be watched: no falls, no no-motion, no snapshots and no recordings " +
+      "until you switch it on again. Cameras and live view keep working.",
+      { title: "Switch the AI off?", danger: true, confirmText: "Switch off",
+        cancelText: "Keep it on" }))) { e.target.checked = true; return; }
+  try {
+    AI = await api("/api/v1/ai/switch", { method: "PUT", body: JSON.stringify({ on }) });
+    renderAi();
+    toast(on ? "AI switched on — watching again" : "AI switched off", on ? "ok" : "warn");
+  } catch (err) {
+    e.target.checked = !on;
+    toast((err && err.detail) || "Sign in to change the AI switch", "err");
+  }
+});
+
 /* ---- start ---- */
 applyView();
 renderTabs();
 initCamNames();
 every(400, pollState, false);          // the AI overlay keeps up even while logs are paused
 every(5000, refreshRec, false);
+every(5000, refreshAi, false);
 every(2000, pollOut);
 every(3000, pollIn);
 every(3000, pollIncoming);

@@ -213,15 +213,17 @@ from fastapi.encoders import jsonable_encoder   # noqa: E402
 from schemas.cameras import Camera              # noqa: E402
 from starlette.requests import Request          # noqa: E402
 READS = ("/api/v1/cameras", "/api/v1/cameras/status", "/api/v1/system/status",
-         "/api/v1/ai/state", "/api/v1/recordings/state", "/api/v1/cloud/activity")
+         "/api/v1/ai/state", "/api/v1/recordings/state", "/api/v1/cloud/activity",
+         "/api/v1/ai/switch")
 check("off by default", settings.ui_testing_open is False)
 check("off: the testing reads -> 401", all(call(p)[0] == 401 for p in READS))
 settings.ui_testing_open = True
 check("on: the testing reads open on the LAN", all(call(p)[0] == 200 for p in READS))
 check("on: …and through the tunnel (/<edge_id> prefix)",
       all(call(p, client="127.0.0.1", fleet="E1")[0] == 200 for p in READS))
-check("on: a change is still 401 (recording on/off, a camera edit)",
+check("on: a change is still 401 (recording on/off, the AI switch, a camera edit)",
       call("/api/v1/recordings/toggle", "POST")[0] == 401
+      and call("/api/v1/ai/switch", "PUT", answer={"on": False})[0] == 401
       and call("/api/v1/cameras", "POST")[0] == 401
       and call("/api/v1/cameras/LOUNGE", "PUT", fleet="E1")[0] == 401)
 check("on: every other screen's data is still 401",

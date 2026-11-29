@@ -523,9 +523,9 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .zone-ign-sw { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
   font-size: 11.5px; font-weight: 600; color: var(--muted); cursor: pointer; }
 
-/* The on/off switch (orange when on) — shared by the AI switch in the header and
-   the zones page. A native checkbox underneath, so a keyboard and a screen
-   reader work it like any other; only the track and the knob are drawn. */
+/* The on/off switch (orange when on) — the zones page's "Ignore this zone". A
+   native checkbox underneath, so a keyboard and a screen reader work it like
+   any other; only the track and the knob are drawn. */
 .cv-switch { position: relative; display: inline-flex; flex: 0 0 auto; width: 44px; height: 26px; }
 .cv-switch input { position: absolute; inset: 0; z-index: 1; margin: 0; opacity: 0; cursor: pointer; }
 .cv-switch-track { position: relative; width: 100%; height: 100%; border-radius: 999px;
@@ -542,14 +542,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .cv-switch.sm .cv-switch-track::after { top: 3px; left: 3px; width: 15px; height: 15px; }
 .cv-switch.sm input:checked + .cv-switch-track::after { transform: translateX(15px); }
 
-/* The AI switch in the header, and the banner under it while the AI is off. */
-.ai-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
-  font-size: 12px; font-weight: 700; color: var(--navy); white-space: nowrap; }
-.ai-toggle.off .ai-toggle-text { color: var(--bad); }
-.ai-off-banner { position: sticky; top: 64px; z-index: 39; padding: 9px 22px;
-  font-size: 13px; font-weight: 600; color: var(--bad);
-  background: #fff1f1; border-bottom: 1px solid rgba(251,44,54,.25); }
-@media (max-width: 640px) { .dev-pill { display: none; } .ai-off-banner { padding: 8px 16px; } }
 .zone-legend { margin-top: 14px; font-size: 12px; }
 .zone-legend summary { cursor: pointer; color: var(--teal-dim); font-weight: 600; }
 .zone-legend-row { display: flex; gap: 9px; align-items: flex-start; margin-top: 9px;
