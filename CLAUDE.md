@@ -62,7 +62,10 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
 - sit / stand / walk and the no-transition snapshot: only while exactly ONE
   person is seen (with several, whose posture changed cannot be told apart);
 - room / area moves and "person moving" snapshots: everyone, also with several
-  people (a room move is read from timing, `room_transition_max_gap_secs`);
+  people (a room move is read from timing, `room_transition_max_gap_secs`, and
+  claimed only when its origin room is certain: one origin room, a handover in
+  the same tick at most, never a camera going blind; no two cameras may see the
+  same spot — owner, 2026-11-29);
 - texts never name or label anyone: "· N other people in view";
 - frame rate: two levels only — nobody there / someone there — never changed
   during an event.

@@ -56,6 +56,20 @@ phase is listed here by its code as it lands.
   found in it, so a chair or a coat never does. A weak box inside someone
   already tracked (their upper body behind a desk) is that person.
 
+- **P0 — room moves only when the origin is certain.** A track id never
+  crosses cameras (nobody is recognised), so a move is read from timing, and
+  is now claimed only when it cannot be someone else's. Leaving one camera and
+  settling on another in the same tick is a handover (a doorway, one camera a
+  frame behind). Departures from several rooms are no move, and are dropped.
+  An arrival never waits for a later departure (with several people it may be
+  someone else). A camera that goes blind (offline, stream dropped) is not its
+  people leaving. Two cameras must not see the same spot: mask it on one with
+  an ignored zone.
+
+- **1F — power mode 15W.** `tune_os.sh` and `install.sh` set the 15W mode
+  unless told otherwise (`--power-mode`): the bench counted ~10,800
+  over-current events in 3 days at 25W, the board slowing itself.
+
 - **3F stop-gap (2026-11-28, temporary):** `CERAVIS_API_DATA_CALLS_API_KEY=true`
   in `jetson.env`. The data calls (saveCamera, saveAlert, saveSnapshot,
   recordings/event …) carry the API key in `X-API-Key`, unsigned, as 1.4.0 did,
