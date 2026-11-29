@@ -76,17 +76,17 @@ phase is listed here by its code as it lands.
   (`system_alerts_enabled`).
 
 - **P0 — the AI switch, and the AI only with a signed-in care recipient.**
-  Every page's header has an orange on/off switch for the AI (a bench in a busy
-  office): off, nothing is analysed — no falls, no-motion, moves, snapshots or
-  person-triggered recording; cameras and live view keep working. Switching off
-  asks first, and a red banner says "AI is OFF" on every page until it is on
-  again; the choice survives a restart. With no care recipient signed in (a
+  The AI monitor page (`ui-testing/monitor.html`) has an orange on/off switch
+  for the AI (a bench in a busy office): off, nothing is analysed — no falls,
+  no-motion, moves, snapshots or person-triggered recording; cameras and live
+  view keep working. Switching off asks first, and a red line on the monitor
+  says "AI is OFF" until it is on again; the choice survives a restart. With no care recipient signed in (a
   clean setup, or after a removal) the AI is off too, since the app server
   accepts nothing then. The status reports say why (`common/ai_switch.py`,
   `GET/PUT /api/v1/ai/switch`).
 
 - **1B — an ignored zone drops only a person drawn inside it.** A box is
-  dropped when at least 85% of its area lies inside a zone switched to Ignore
+  dropped when at least 95% of its area lies inside a zone switched to Ignore
   (`ignore_zone_min_inside`): a reflection in a mirror, someone on a TV. A
   person standing in front of the mirror or the TV is larger than it or reaches
   below it, and is kept (before: the foot point decided, so a person standing

@@ -74,13 +74,14 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
   person is seen (with several, whose posture changed cannot be told apart);
 - "person moving" says how many are moving in the room ("3 people moving in
   Lounge · 1 other person in view"; owner, 2026-11-29);
-- the AI runs only while a care recipient is signed in AND the AI switch (every
-  page's header) is on (`common/ai_switch.py`): with nobody assigned the app
-  server accepts nothing (owner, 2026-11-29 — replaces review AI-45); off, a
-  red banner says so on every page;
+- the AI runs only while a care recipient is signed in on the DEVICE (its
+  account, kept until the recipient is removed — a browser's sign-in or its
+  15-minute idle sign-out changes nothing) AND the AI switch on the AI monitor
+  page is on (`common/ai_switch.py`): with nobody assigned the app server
+  accepts nothing (owner, 2026-11-29 — replaces review AI-45);
 - a zone is ignored only when the installer switches on "Ignore this zone", and
-  it drops only a person drawn inside it (≥ `ignore_zone_min_inside` of the
-  box) — someone standing in front of a mirror or a TV is kept (owner,
+  it drops only a person drawn inside it (≥ `ignore_zone_min_inside`, 95%,
+  of the box) — someone standing in front of a mirror or a TV is kept (owner,
   2026-11-29); a name only suggests ignoring;
 - room / area moves and "person moving" snapshots: everyone, also with several
   people (a room move is read from timing, `room_transition_max_gap_secs`, and
