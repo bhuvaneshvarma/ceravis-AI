@@ -569,6 +569,37 @@ class Settings(BaseSettings):
     # 0 = off (any confirmed horizontal torso is a fall).
     fall_min_hip_drop: float = 0.5
     fall_descent_window_secs: float = 4.0
+    # Where the hips were before the fall: this quantile of the window's hip
+    # heights (0 = the single highest read), so one hip read too high does not
+    # make a stoop look like a drop.
+    fall_hip_peak_quantile: float = 0.2
+    # Three more ways into the same fall machine (owner, 2026-11-29: "safe
+    # only" — sensitivity first). Each holds for its time AND at least
+    # fall_confirmation_frames skeletons, then raises the same FALLEN label
+    # and the same one alert:
+    # (b) the HEAD BELOW THE HIPS — bending to the floor, kneeling head down,
+    #     crawling — for fall_head_low_secs, once the person was seen upright
+    #     (head at least fall_upright_head_frac torso lengths above the hips)
+    #     within fall_upright_recent_secs: someone found lying in bed with the
+    #     head lower than the hips in the picture is no new fall.
+    fall_head_low_secs: float = 2.0
+    fall_upright_head_frac: float = 0.5
+    fall_upright_recent_secs: float = 10.0
+    # (c) the HIPS AT FLOOR HEIGHT — at least fall_floor_drop torso lengths
+    #     below the person's own standing hip height at that spot, taken within
+    #     fall_floor_ref_secs — for fall_floor_secs without travelling: a slow
+    #     collapse, a slide down a wall or off a chair, a fall straight toward
+    #     or away from the camera, and sitting on the floor (it looks the
+    #     same). A chair or sofa seat is well under it (tonight: 0.2-0.7).
+    fall_floor_drop: float = 1.3
+    fall_floor_secs: float = 1.0
+    fall_floor_ref_secs: float = 15.0
+    # (d) a SEATED SLUMP — seated, the torso tipped fall_torso_angle_deg or
+    #     more (head down onto a desk or a table, or sideways in a chair) for
+    #     fall_slump_secs: fainting or dozing off where nobody lies down. In a
+    #     rest place (bed, sofa, recliner) at furniture height it is "lying
+    #     down".
+    fall_slump_secs: float = 5.0
     # Furniture zones give a height reference: a fall also counts when the body
     # drops BELOW the height of nearby furniture (table/chair/bed/counter) — the
     # "whole body lower than a table/chair/bed" rule. Draw these as named zones
@@ -621,6 +652,14 @@ class Settings(BaseSettings):
     # floor; "Lounge floor" is a floor). Lying down is sent as a snapshot.
     rest_zone_keywords: str = "bed,couch,sofa,recliner"
     rest_lying_max_drop: float = 1.0
+    # A fall alerted while the body, already horizontal, is still coming down
+    # (hips at least fall_landing_drop torso lengths lower over the last
+    # fall_landing_window_secs) has no resting height yet: it is a fall
+    # wherever it is, never "lying down", and it cannot alert a second time as
+    # "rolled out of bed" when it lands (a falling body drops ~2-4 torso
+    # lengths a second; settling into bed is far slower).
+    fall_landing_window_secs: float = 0.5
+    fall_landing_drop: float = 0.25
     # Room-to-room moves (LocationRule): after a person leaves view, the room
     # they left stays a possible origin for this long — the walk through an
     # uncovered hallway between two cameras. Nobody is recognised, so the move

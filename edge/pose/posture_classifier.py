@@ -297,6 +297,23 @@ def _held(streak: int, since, ts, frames: int, secs: float) -> bool:
             and (ts - since).total_seconds() >= secs)
 
 
+def _run(run: tuple | None, on: bool, ts) -> tuple | None:
+    """A run of skeletons showing one sign: (since, frames, last), None once
+    broken. Frames with the body hidden are skipped by the caller; a sign seen
+    again only after more than fall_hold_secs starts a new run (as a level
+    streak does)."""
+    if not on:
+        return None
+    if run is None or (ts - run[2]).total_seconds() > settings.fall_hold_secs:
+        return (ts, 1, ts)
+    return (run[0], run[1] + 1, ts)
+
+
+def _run_held(run: tuple | None, ts, secs: float) -> bool:
+    return run is not None and _held(run[1], run[0], ts,
+                                     settings.fall_confirmation_frames, secs)
+
+
 # =====================================================================
 # Per-track stateful tracker — adds walking + N-frame fall confirmation
 # =====================================================================
@@ -338,7 +355,16 @@ class _TrackState:
     fall_drop: float | None = None       # at the alert: hips below the standing height (torso lengths)
     fall_deeper: bool = False            # this alert: from furniture height down to the floor
     stand_hip: tuple | None = None       # (hip x, hip y, torso px) the last time seen standing
+    stand_hip_at: datetime | None = None # ...and when
     born: datetime | None = None         # first pose seen for this track
+    # The other ways into a fall (_fall_cues): each a run (since, frames) of
+    # skeletons that show it, and the DOWN they raise together.
+    upright_at: datetime | None = None   # last seen upright, head well above the hips
+    head_low: tuple | None = None        # (b) head below the hips
+    floor: tuple | None = None           # (c) hips at floor height
+    slump: tuple | None = None           # (d) seated, torso tipped
+    floor_x: float = 0.0                 # (c) where the hips were when that run began
+    cue_down: bool = False
 
 
 class PostureTracker:
@@ -354,10 +380,16 @@ class PostureTracker:
     Every change is decided over a short WINDOW, never a single frame: a new
     posture needs its frame count AND posture_confirm_secs (a fall,
     fall_confirm_secs). Frame counts alone meant 0.25 s at 12 poses/s but 0.7 s
-    at 4.5, and the pose rate varies with load and with the lock.
+    at 4.5, and the pose rate varies with load and with the people in view.
+
+    The head, centroid and posture histories are TIME windows too: they hold
+    far more samples than any window needs, and every check reads the samples
+    of its own window (_window_start). Held to 8 samples, the 1.5 s head window
+    was 0.6 s at 12 poses/s — a sit-down taking 2-4 s never showed the head
+    drop it needs, and the label stayed STANDING (bench, 2026-11-29).
     """
 
-    HISTORY = 8
+    HISTORY = 64         # ~5 s at pose rate: covers walking_motion_window_secs
     HIP_HISTORY = 64     # ~5 s at pose rate: covers fall_descent_window_secs
     STALE_SECS = 60.0    # a track unseen this long is gone (ids never repeat)
 
@@ -411,7 +443,7 @@ class PostureTracker:
                                  raw.body_ref_px, raw.head_y, raw.head_x)
 
         # ---- fall label from the FSM (highest priority) -------------
-        if st.fall_down:
+        if st.fall_down or st.cue_down:
             st.stable = Posture.FALLEN
             return out(Posture.FALLEN)
 
@@ -506,6 +538,7 @@ class PostureTracker:
         if (stable == Posture.STANDING and raw.posture == Posture.STANDING
                 and raw.hip_y > 0.0):
             st.stand_hip = (raw.hip_x, raw.hip_y, raw.body_ref_px)
+            st.stand_hip_at = ts
 
         # ---- walking: confirmed standing + sustained, scale-normalized motion
         if stable == Posture.STANDING:
@@ -719,6 +752,7 @@ class PostureTracker:
                   settings.fall_confirm_secs) and not st.fall_down and not no_torso):
             need = settings.fall_min_hip_drop
             st.fall_down = need <= 0 or self._hip_drop(camera_id, track_id, st, raw, ts) >= need
+        cue = self._fall_cues(camera_id, track_id, st, raw, ts)
         if no_torso:
             return                             # no head/hip to judge: change nothing
 
@@ -727,20 +761,95 @@ class PostureTracker:
 
         # ---- immediate, prioritised trigger -------------------------
         # fall_drop: how low the body lies, for telling the floor from a bed or
-        # a sofa (the enricher's rest-zone decision). A DOWN that was alerted at
-        # furniture height (lying ON the bed) and now lies at floor height is a
-        # new fall — rolled out of bed — and alerts again, once.
-        if st.fall_down and near_ok:
+        # a sofa (the enricher's rest-zone decision) — None ("cannot tell", so
+        # a fall) when the hips are still coming down: the alert is raised the
+        # instant the body is horizontal, often before it has landed, and a
+        # height read mid-fall is not where it ends. A DOWN that was alerted
+        # lying at furniture height (ON the bed) and now lies at floor height
+        # is a new fall — rolled out of bed — and alerts again, once; a fall
+        # alerted mid-way down never does (bench 2026-11-29: one fall in the
+        # office alerted twice, 1 s apart). The near-floor check gates only the
+        # level body: the other ways in are about the head and the hips.
+        if (st.fall_down and near_ok) or cue:
             below = self._below_standing(st, raw)
             deeper = (st.fall_alerted and st.fall_drop is not None and below is not None
                       and st.fall_drop < settings.rest_lying_max_drop <= below)
             if not st.fall_alerted or deeper:  # rising edge of a fall episode…
                 st.fall_alerted = True
-                st.fall_drop = below
+                # (a roll out of bed is read on the floor: its height is known)
+                st.fall_drop = below if deeper or not self._landing(st, ts) else None
                 st.fall_deeper = deeper
                 st.fall_confirmed_pending = True   # …alert NOW
         else:
             st.fall_alerted = False            # got up / only bending -> re-arm
+
+    def _fall_cues(self, camera_id: str, track_id: int, st: _TrackState,
+                   raw: PostureResult, ts: datetime) -> bool:
+        """The ways into a fall besides a level body that came down (owner,
+        2026-11-29: sensitivity first). Each is a run of skeletons that shows
+        it, held for its own time and fall_confirmation_frames; while one has
+        held, it is the same DOWN — the FALLEN label and one alert:
+
+          (b) the head below the hips (fall_head_low_secs) — bending to the
+              floor, kneeling head down, crawling — once seen upright lately;
+          (c) the hips at floor height, below the person's own recent
+              standing hip height at that spot (fall_floor_secs), not
+              travelling — a slow collapse, a slide down a wall or off a
+              chair, a fall along the camera's line of sight, sitting on the
+              floor;
+          (d) seated, the torso tipped to a fall angle (fall_slump_secs) —
+              slumped onto a desk or a table, or sideways in a chair.
+
+        A frame with no hips seen advances no run and ends none."""
+        if raw.hip_y <= 0.0:
+            return st.cue_down
+        ref = max(raw.body_ref_px, 1.0)
+        if (raw.hip_y - raw.head_y >= settings.fall_upright_head_frac * ref
+                and raw.torso_angle_deg < (settings.fall_torso_angle_deg
+                                           - settings.fall_angle_hysteresis_deg)):
+            st.upright_at = ts
+        # (b) the head below the hips
+        low = raw.head_y > raw.hip_y and self._seen_upright(camera_id, track_id, st, raw, ts)
+        st.head_low = _run(st.head_low, low, ts)
+        # (c) the hips at floor height, where the person last stood
+        below = self._below_standing(st, raw)
+        on_floor = (below is not None and below >= settings.fall_floor_drop
+                    and st.stand_hip_at is not None
+                    and (ts - st.stand_hip_at).total_seconds() <= settings.fall_floor_ref_secs)
+        if not on_floor or (st.floor is not None and abs(raw.hip_x - st.floor_x) > 0.5 * ref):
+            st.floor = None                    # off the floor, or travelling: start again
+        if on_floor:
+            if st.floor is None:
+                st.floor_x = raw.hip_x
+            st.floor = _run(st.floor, True, ts)
+        # (d) seated, then slumped
+        seated = (st.stable == Posture.SITTING or st.slump is not None
+                  or (below is not None
+                      and settings.fall_min_hip_drop <= below < settings.fall_floor_drop))
+        st.slump = _run(st.slump, seated and raw.torso_angle_deg >= settings.fall_torso_angle_deg, ts)
+        st.cue_down = (_run_held(st.head_low, ts, settings.fall_head_low_secs)
+                       or _run_held(st.floor, ts, settings.fall_floor_secs)
+                       or _run_held(st.slump, ts, settings.fall_slump_secs))
+        return st.cue_down
+
+    def _seen_upright(self, camera_id: str, track_id: int, st: _TrackState,
+                      raw: PostureResult, ts: datetime) -> bool:
+        """Seen upright (head well above the hips) within fall_upright_recent_
+        secs — by this track, or, for a track younger than that (a fall is
+        exactly when a tracker tends to swap ids), by a track of this camera
+        last seen before it appeared, its hips within reach of this spot."""
+        horizon = ts - timedelta(seconds=settings.fall_upright_recent_secs)
+        if st.upright_at is not None and st.upright_at >= horizon:
+            return True
+        born = st.born or ts
+        if born <= horizon:
+            return False
+        reach = 1.5 * max(raw.body_ref_px, 1.0)
+        return any(cam == camera_id and tid != track_id and other.upright_at is not None
+                   and other.upright_at >= horizon and other.last_hips
+                   and other.last_hips[-1][0] < born
+                   and abs(other.last_hips[-1][1] - raw.hip_x) <= reach
+                   for (cam, tid), other in self._state.items())
 
     def _hip_drop(self, camera_id: str, track_id: int, st: _TrackState,
                   raw: PostureResult, ts: datetime) -> float:
@@ -750,6 +859,20 @@ class PostureTracker:
         slumping onto a desk pivots about hips that stay put."""
         top, ref = st.fall_peak or self._hip_peak(camera_id, track_id, st, raw, ts)
         return (raw.hip_y - top) / max(ref, raw.body_ref_px, 1.0)
+
+    @staticmethod
+    def _landing(st: _TrackState, ts: datetime) -> bool:
+        """The body is horizontal but has not landed: the hips dropped at least
+        fall_landing_drop torso lengths over the last fall_landing_window_secs
+        of the horizontal streak (frames before it are the fall itself)."""
+        start = ts - timedelta(seconds=settings.fall_landing_window_secs)
+        if st.fall_since is not None:
+            start = max(start, st.fall_since)
+        hips = [h for h in st.last_hips if h[0] >= start]
+        if len(hips) < 2:
+            return False
+        return ((hips[-1][2] - hips[0][2]) / max(hips[-1][3], 1.0)
+                >= settings.fall_landing_drop)
 
     @staticmethod
     def _below_standing(st: _TrackState, raw: PostureResult) -> float | None:
@@ -768,7 +891,11 @@ class PostureTracker:
 
     def _hip_peak(self, camera_id: str, track_id: int, st: _TrackState,
                   raw: PostureResult, ts: datetime) -> tuple[float, float]:
-        """(highest hip y, torso px) over the last fall_descent_window_secs. A
+        """(high hip y, torso px) over the last fall_descent_window_secs: the
+        fall_hip_peak_quantile of the hip heights, not the single highest — one
+        hip read a torso too high (a stooped body, half behind a desk, read
+        twice differently: bench 2026-11-29, 258 vs 290 px a frame apart) is
+        not where the hips were, and would turn a stoop into a "drop". A
         track younger than the window — a fall is exactly when a tracker tends
         to swap ids — also reads the tracks it may have replaced: this camera's
         tracks last seen before it appeared, with hips within reach of this
@@ -778,7 +905,7 @@ class PostureTracker:
         young = st.born is None or st.born > horizon
         born = st.born or ts
         reach = 1.5 * raw.body_ref_px
-        top, ref = raw.hip_y, raw.body_ref_px
+        ys, ref = [raw.hip_y], raw.body_ref_px
         for (cam, tid), other in self._state.items():
             if cam != camera_id or not other.last_hips:
                 continue
@@ -786,8 +913,10 @@ class PostureTracker:
                 continue
             for t, x, y, r in other.last_hips:
                 if t >= horizon and (tid == track_id or abs(x - raw.hip_x) <= reach):
-                    top, ref = min(top, y), max(ref, r)
-        return top, ref
+                    ys.append(y)
+                    ref = max(ref, r)
+        ys.sort()
+        return ys[int(settings.fall_hip_peak_quantile * (len(ys) - 1))], ref
 
     def _forget_stale(self, now: datetime) -> None:
         """Drop tracks unseen for STALE_SECS. Track ids only grow (hundreds a

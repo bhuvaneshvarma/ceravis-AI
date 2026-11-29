@@ -109,6 +109,35 @@ last, _ = feed(trw, 12, walk, t1, dt=SLOW)
 check("at 4.5 frames/s a steady walk is read as WALKING", last == Posture.WALKING, str(last))
 
 
+print("\n1c. a FAST pose rate (12 frames/s) still sees a slow sit-down and stand-up")
+# 2.0 poses up to 12 frames/s: held to 8 samples, the 1.5 s head window was
+# 0.6 s, and a sit-down taking 3 s never showed the head drop it needs — the
+# label stayed STANDING (bench, 2026-11-29). The windows hold their full time.
+FAST = 1 / 12
+
+
+def seated(f: float) -> list:
+    """f = 0 standing (STAND) .. 1 seated on a chair, side-on, legs seen."""
+    lerp = lambda a, b: a + (b - a) * f  # noqa: E731
+    hip, knee_x = lerp(330, 430), lerp(0, 90)
+    return _kp({0: (200, lerp(100, 200)), 1: (191, lerp(98, 198)), 2: (209, lerp(98, 198)),
+                3: (185, lerp(100, 200)), 4: (215, lerp(100, 200)),
+                5: (178, lerp(165, 265)), 6: (222, lerp(165, 265)),
+                11: (184, hip), 12: (216, hip),
+                13: (184 + knee_x, lerp(450, 440)), 14: (216 + knee_x, lerp(450, 440)),
+                15: (184 + knee_x, 560), 16: (216 + knee_x, 560)})
+
+
+trf = PostureTracker()
+_, t1 = feed(trf, 13, [STAND] * 24, clock.now(), dt=FAST)
+down = [seated(i / 36) for i in range(37)] + [seated(1.0)] * 24     # 3 s down, 2 s seated
+last, t2 = feed(trf, 13, down, t1, dt=FAST)
+check("at 12 frames/s a 3 s sit-down is read as SITTING", last == Posture.SITTING, str(last))
+up = [seated(1 - i / 36) for i in range(37)] + [STAND] * 24          # 3 s up, 2 s standing
+last, _ = feed(trf, 13, up, t2, dt=FAST)
+check("...and a 3 s stand-up as STANDING", last == Posture.STANDING, str(last))
+
+
 print("\n2. sitting behind a TABLE (legs hidden, body inside frame) IS a sit")
 tr2 = PostureTracker()
 t0 = clock.now()

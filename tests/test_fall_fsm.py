@@ -122,8 +122,9 @@ SLUMPED = {0: (330, 300), 1: (328, 298), 2: (332, 298), 3: (326, 300), 4: (334, 
            5: (300, 305), 6: (305, 312), 11: (200, 330), 12: (210, 330)}
 
 
-def test_slump_at_desk_is_not_a_fall():
-    # No floor zone (the bench): only the hip descent can tell this apart.
+def test_slump_at_desk_is_not_a_level_fall():
+    # Never seen seated (first sight, legs hidden): a forward lean onto a desk
+    # with the hips on the seat is not a level fall — no hip descent.
     from pose.posture_classifier import Posture
     tr = PostureTracker()
     no_ref = lambda x, y: None
@@ -133,9 +134,86 @@ def test_slump_at_desk_is_not_a_fall():
                           keypoints=_kp(SLUMPED))
     label = tr.update("c", 6, pose, floor_query=no_ref).posture
     print(f"[slump] confirmed={fired} label={label.value}")
-    assert not fired, "slumping onto a desk (hips on the seat) must NOT be a fall"
+    assert not fired, "a lean onto a desk by someone not known seated is not a level fall"
     assert label != Posture.FALLEN, "and must not be labelled FALLEN either"
     print("[slump] PASS")
+
+
+# ---- the other ways into a fall (owner, 2026-11-29) ------------------------
+# Side-on, seated on a chair, knees bent (the knee angle reads SITTING).
+SIT = {0: (200, 200), 1: (195, 198), 2: (205, 198), 3: (190, 200), 4: (210, 200),
+       5: (178, 265), 6: (222, 265), 11: (184, 430), 12: (216, 430),
+       13: (274, 440), 14: (306, 440), 15: (274, 560), 16: (306, 560)}
+# ...then slumped forward onto the desk: torso ~70 deg, hips still on the seat,
+# the head ahead of the body but above the hips.
+SIT_SLUMP = {**SIT, 0: (420, 380), 1: (415, 378), 2: (425, 378), 3: (410, 380), 4: (430, 380),
+             5: (345, 370), 6: (365, 378)}
+# Bent at the waist, legs straight, hips at standing height, the HEAD BELOW THE
+# HIPS (picking something up from the floor).
+DEEP_BEND = {**STANDING, 0: (360, 380), 1: (356, 378), 2: (364, 378), 3: (352, 380),
+             4: (368, 380), 5: (320, 325), 6: (340, 335)}
+# Stooped over a cabinet, legs straight: torso level, the head ABOVE the hips.
+STOOP = {**STANDING, 0: (340, 270), 1: (336, 268), 2: (344, 268), 3: (332, 270),
+         4: (348, 270), 5: (320, 285), 6: (340, 292)}
+
+
+def _upright_at(hip_y):
+    """Upright, legs hidden (behind furniture), hips at hip_y."""
+    return {0: (200, hip_y - 200), 1: (195, hip_y - 202), 2: (205, hip_y - 202),
+            3: (190, hip_y - 200), 4: (210, hip_y - 200),
+            5: (190, hip_y - 150), 6: (210, hip_y - 150),
+            11: (195, hip_y), 12: (205, hip_y)}
+
+
+def test_head_below_hips_held_is_a_fall():
+    no_ref = lambda x, y: None
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 40, STANDING, clock.now(), 10, fq=no_ref)
+    quick, t = _feed(tr, "c", 40, DEEP_BEND, t, 15, fq=no_ref)      # 1.5 s, then up
+    _, t = _feed(tr, "c", 40, STANDING, t, 10, fq=no_ref)
+    held, _ = _feed(tr, "c", 40, DEEP_BEND, t, 25, fq=no_ref)       # 2.5 s
+    tr2 = PostureTracker()
+    _, t = _feed(tr2, "c", 41, STANDING, clock.now(), 10, fq=no_ref)
+    stoop, _ = _feed(tr2, "c", 41, STOOP, t, 100, fq=no_ref)        # 10 s, head above hips
+    print(f"[head-low] 1.5 s={quick} 2.5 s={held} stoop 10 s={stoop}")
+    assert not quick, "a quick pick-up (head below hips 1.5 s) is not a fall"
+    assert held, "the head below the hips for 2 s is a fall"
+    assert not stoop, "a stoop with the head above the hips is not a fall"
+    print("[head-low] PASS")
+
+
+def test_hips_at_floor_height_is_a_fall():
+    # A slow slide down a wall: upright all the way, the hips 1.5 torso lengths
+    # under the standing height after 5 s. A chair seat (0.8) is not a fall.
+    no_ref = lambda x, y: None
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 42, STANDING, clock.now(), 10, fq=no_ref)
+    fired = False
+    for i in range(1, 51):
+        f, t = _feed(tr, "c", 42, _upright_at(300 + 225 * i / 50), t, 1, fq=no_ref)
+        fired = fired or f
+    f, _ = _feed(tr, "c", 42, _upright_at(525), t, 20, fq=no_ref)
+    slide = fired or f
+    tr2 = PostureTracker()
+    _, t = _feed(tr2, "c", 43, STANDING, clock.now(), 10, fq=no_ref)
+    seat, _ = _feed(tr2, "c", 43, _upright_at(420), t, 60, fq=no_ref)
+    print(f"[floor] slow slide={slide} chair seat={seat}")
+    assert slide, "the hips sinking to floor height is a fall, even upright and slow"
+    assert not seat, "sitting down on a chair is not a fall"
+    print("[floor] PASS")
+
+
+def test_seated_slump_held_is_a_fall():
+    no_ref = lambda x, y: None
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 44, SIT, clock.now(), 20, fq=no_ref)
+    brief, t = _feed(tr, "c", 44, SIT_SLUMP, t, 30, fq=no_ref)      # 3 s, then up
+    _, t = _feed(tr, "c", 44, SIT, t, 20, fq=no_ref)
+    held, _ = _feed(tr, "c", 44, SIT_SLUMP, t, 60, fq=no_ref)       # 6 s
+    print(f"[seated-slump] 3 s={brief} 6 s={held}")
+    assert not brief, "leaning onto the desk for 3 s is not a fall"
+    assert held, "seated, slumped onto the desk for 5 s is a fall"
+    print("[seated-slump] PASS")
 
 
 def test_fall_across_an_id_switch_fires():
@@ -363,6 +441,22 @@ def test_rolling_out_of_bed_alerts_again():
     print("[out-of-bed] PASS")
 
 
+def test_a_fall_through_bed_height_alerts_once():
+    # Horizontal while still coming down (alerted at about bed height, 0.6
+    # torso lengths below standing), landing on the floor 0.3 s later: one fall,
+    # one alert, and its height is unknown (a fall wherever it is) — not "lying
+    # on the bed, then rolled out" (bench 2026-11-29: alerted twice, 1 s apart).
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 34, STANDING, clock.now(), 10, fq=no_zone)
+    drops = []
+    for dy in (-110, -95, -80, -70, -60, -20, 20, 40, 40, 40, 40, 40, 40, 40):
+        d, t = _fall_drops(tr, "c", 34, {k: (x, y + dy) for k, (x, y) in FALLEN.items()}, t, 1)
+        drops += d
+    print(f"[landing] alerts={drops}")
+    assert drops == [None], "one fall passing through bed height is one alert, height unknown"
+    print("[landing] PASS")
+
+
 def test_standing_elsewhere_is_no_reference():
     # Last seen standing far across the room: perspective alone shifts the
     # height, so the reference is not used (the enricher then keeps a fall).
@@ -427,7 +521,10 @@ if __name__ == "__main__":
     test_bending_does_not_fire()
     test_no_zone_horizontal_fires()
     test_require_near_floor_suppresses_no_zone()
-    test_slump_at_desk_is_not_a_fall()
+    test_slump_at_desk_is_not_a_level_fall()
+    test_head_below_hips_held_is_a_fall()
+    test_hips_at_floor_height_is_a_fall()
+    test_seated_slump_held_is_a_fall()
     test_fall_across_an_id_switch_fires()
     test_neighbour_standing_beside_does_not_lend_height()
     test_found_lying_alone_does_not_fire()
@@ -441,6 +538,7 @@ if __name__ == "__main__":
     test_torso_angle()
     test_height_a_body_lies_at()
     test_rolling_out_of_bed_alerts_again()
+    test_a_fall_through_bed_height_alerts_once()
     test_standing_elsewhere_is_no_reference()
     test_rest_zone_decision()
     print("ALL FALL-FSM TESTS PASSED")
