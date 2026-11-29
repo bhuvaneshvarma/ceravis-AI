@@ -37,7 +37,7 @@
 # ALLOW_MISSING_SECRETS=1 to install without them, e.g. on a test bench).
 #
 # Run:  sudo bash install.sh [--secrets FILE] [--admin-keys FILE] [--admin USER]
-#                            [--power-mode 25W|MAXN_SUPER|15W] [--keep-desktop]
+#                            [--power-mode 15W|25W|MAXN_SUPER] [--keep-desktop]
 #       sudo bash /opt/ceravis/current/setup/install.sh --secrets-only --secrets FILE
 #            (add or replace keys on an installed device; nothing else changes)
 #
@@ -52,7 +52,7 @@ set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"     # the release folder, real path
 SECRETS=""; ADMIN_KEYS=""; ADMIN="${SUDO_USER:-}"
-POWER="${POWER_MODE:-25W}"; HEADLESS=1; SECRETS_ONLY=0
+POWER="${POWER_MODE:-15W}"; HEADLESS=1; SECRETS_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --secrets) SECRETS="$2"; shift 2 ;;
