@@ -3,6 +3,7 @@
 Replay a video through the REAL pipeline, as if it were a camera.
 
     python3 tools/replay.py VIDEO|FOLDER [...] [--mirror] [--rooms A,B] [--out DIR]
+                            [--annotate]
 
 Run from edge/ on a device with the TensorRT engines (the bench). Each video
 becomes a camera ("REPLAY1", "REPLAY2", …) played at real-time speed: the
@@ -40,6 +41,12 @@ Prints one line per second of video (people seen, their postures; "#7?" is a
 track born from a weak box that the rules do not count until a skeleton is
 found in it) and every event as it fires; writes report.json (timeline, events, pipeline speed) and
 keeps each event's snapshot in --out.
+
+--annotate also writes <out>/<camera>.mp4 per camera, at 10 fps: the picture
+with every person's box, track number and posture (coloured: standing green,
+sitting blue, walking teal, FALLEN red), their skeleton, the camera's zones, a
+header (camera, video time, night vision) and each event as it fires (6 s on
+screen) — what the AI saw, to audit by eye.
 """
 from __future__ import annotations
 
@@ -67,10 +74,13 @@ os.environ["ILLUMINATION_ONVIF"] = "false"              # replay cameras are fil
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cv2                                              # noqa: E402
+import numpy as np                                      # noqa: E402
 
 from common import clock                                # noqa: E402
 from common.freshness import TRACK_FRESH_SECS, is_fresh  # noqa: E402
+from common import zone_roles                            # noqa: E402
 from config.camera_config import CameraConfig            # noqa: E402
+from config.zone_config import ZoneConfig                # noqa: E402
 from detection.detection_buffer import DetectionBuffer  # noqa: E402
 from detection.detection_runner import DetectionRunner  # noqa: E402
 from events.event_bus import EventBus                   # noqa: E402
@@ -108,6 +118,111 @@ def segments(path: Path) -> list[tuple[datetime | None, Path]]:
 
 
 _TORSO = (5, 6, 11, 12)                               # COCO shoulders + hips
+# --annotate: posture colours (BGR), the COCO skeleton, event colours.
+_POSTURE_BGR = {"standing": (153, 211, 52), "sitting": (250, 165, 96),
+                "walking": (191, 212, 45), "fallen": (80, 80, 248),
+                "unknown": (191, 163, 143)}
+_LIMBS = ((5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12),
+          (11, 13), (13, 15), (12, 14), (14, 16), (0, 5), (0, 6))
+_SEVERITY_BGR = {"critical": (60, 60, 230), "warning": (0, 140, 255), "info": (200, 140, 40)}
+_ASCII = str.maketrans({"·": "|", "→": "->", "—": "-", "–": "-", "“": '"', "”": '"', "’": "'"})
+
+
+def _plain(text: str) -> str:
+    """The video font draws ASCII only: the texts' few other marks, mapped."""
+    return text.translate(_ASCII).encode("ascii", "replace").decode("ascii")
+
+
+class Annotator:
+    """--annotate: one video per camera of what the AI saw, at FPS."""
+
+    FPS, WIDTH, EVENT_SECS = 10, 1280, 6.0
+
+    def __init__(self, out_dir: Path) -> None:
+        self.dir = out_dir
+        self.writers: dict[str, cv2.VideoWriter] = {}
+        self.events: list[tuple[float, str, str, str]] = []   # (monotonic, camera, severity, text)
+        self._zones = ZoneConfig()
+
+    def event(self, camera: str, severity: str | None, text: str) -> None:
+        self.events.append((time.monotonic(), camera, severity or "info", _plain(text)))
+
+    def frame(self, cam: "VideoCamera", frames: FrameBuffer, tracks: TrackBuffer,
+              poses: PoseBuffer, postures: PostureBuffer, ctx: RuleContext) -> None:
+        now = clock.now()
+        fd = frames.get(cam.camera_id)
+        if fd is None or not is_fresh(fd.timestamp, now, 1.0):
+            return                                   # a gap: nothing on camera
+        img = fd.image.copy()
+        h, w = img.shape[:2]
+        s = max(1.0, w / 960.0)                      # line and text scale
+        for z in self._zones.get_for_camera(cam.camera_id):
+            poly = np.asarray(z.get("polygon") or [], np.int32)
+            if len(poly) >= 3:
+                ign = zone_roles.of(z) == zone_roles.IGNORED
+                cv2.polylines(img, [poly], True, (80, 80, 240) if ign else (200, 200, 200),
+                              max(1, int(s)))
+                cv2.putText(img, _plain(z.get("zone_name", "")) + (" (ignored)" if ign else ""),
+                            tuple(int(v) for v in poly[0]), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.5 * s, (220, 220, 220), max(1, int(s)))
+        pr = poses.get(cam.camera_id)
+        if pr is not None and is_fresh(pr.timestamp, now, 1.0):
+            for pose in pr.poses:
+                kps = pose.keypoints
+                if len(kps) < 17:
+                    continue
+                for a, b in _LIMBS:
+                    if kps[a].confidence > 0.3 and kps[b].confidence > 0.3:
+                        cv2.line(img, (int(kps[a].x), int(kps[a].y)),
+                                 (int(kps[b].x), int(kps[b].y)), (255, 255, 255), max(1, int(s)))
+                for k in kps:
+                    if k.confidence > 0.3:
+                        cv2.circle(img, (int(k.x), int(k.y)), max(2, int(2 * s)), (0, 215, 255), -1)
+        res = tracks.get(cam.camera_id)
+        people = 0
+        if res is not None and is_fresh(res.timestamp, now, 1.0):
+            for t in res.tracks:
+                rec = postures.get(cam.camera_id, t.track_id)
+                posture = rec.posture.value if rec is not None else "unknown"
+                person = ctx.is_person(cam.camera_id, t)
+                people += person
+                color = _POSTURE_BGR.get(posture, _POSTURE_BGR["unknown"]) if person else (150, 150, 150)
+                p1, p2 = (int(t.bbox.x1), int(t.bbox.y1)), (int(t.bbox.x2), int(t.bbox.y2))
+                cv2.rectangle(img, p1, p2, color, max(2, int(2 * s)))
+                label = f"#{t.track_id}{'' if person else '?'} {posture.upper()}"
+                (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6 * s, max(1, int(s)))
+                cv2.rectangle(img, (p1[0], p1[1] - th - int(8 * s)), (p1[0] + tw + int(8 * s), p1[1]),
+                              color, -1)
+                cv2.putText(img, label, (p1[0] + int(4 * s), p1[1] - int(5 * s)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6 * s, (20, 20, 20), max(1, int(s)))
+        night = illumination.is_ir(cam.camera_id)
+        head = (f"{_plain(cam.path.name)}  |  {cam.camera_id}  |  {cam.position:6.1f} s  |  "
+                f"{people} {'person' if people == 1 else 'people'}"
+                + ("  |  NIGHT VISION" if night else ""))
+        cv2.rectangle(img, (0, 0), (w, int(34 * s)), (25, 25, 25), -1)
+        cv2.putText(img, head, (int(10 * s), int(24 * s)), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.65 * s, (255, 255, 255), max(1, int(s)))
+        mono = time.monotonic()
+        shown = [e for e in self.events if e[1] == cam.camera_id and mono - e[0] <= self.EVENT_SECS]
+        for i, (_, _, sev, text) in enumerate(reversed(shown[-4:])):
+            y = h - int((14 + 40 * i) * s)
+            (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.75 * s, max(2, int(2 * s)))
+            cv2.rectangle(img, (int(8 * s), y - th - int(12 * s)), (int(20 * s) + tw, y + int(8 * s)),
+                          _SEVERITY_BGR.get(sev, _SEVERITY_BGR["info"]), -1)
+            cv2.putText(img, text, (int(14 * s), y), cv2.FONT_HERSHEY_SIMPLEX, 0.75 * s,
+                        (255, 255, 255), max(2, int(2 * s)))
+        if w > self.WIDTH:
+            img = cv2.resize(img, (self.WIDTH, int(h * self.WIDTH / w)), interpolation=cv2.INTER_AREA)
+        writer = self.writers.get(cam.camera_id)
+        if writer is None:
+            writer = self.writers[cam.camera_id] = cv2.VideoWriter(
+                str(self.dir / f"{cam.camera_id}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),
+                self.FPS, (img.shape[1], img.shape[0]))
+        writer.write(img)
+
+    def close(self) -> None:
+        for writer in self.writers.values():
+            writer.release()
 
 
 class Measures:
@@ -220,6 +335,8 @@ def main() -> int:
                     help="comma-separated room of each video, in order (default: none)")
     ap.add_argument("--settle", type=float, default=3.0,
                     help="seconds to keep the rules running after the videos end")
+    ap.add_argument("--annotate", action="store_true",
+                    help="also write <out>/<camera>.mp4: what the AI saw, at 10 fps")
     args = ap.parse_args()
 
     frames, detections, tracks = FrameBuffer(), DetectionBuffer(), TrackBuffer()
@@ -267,6 +384,8 @@ def main() -> int:
 
     timeline, events = [], []
     measures = Measures()
+    annot = Annotator(_OUT) if args.annotate else None
+    next_frame = 0.0
     last_second, ended_at = -1, None
     while True:
         measures.sample(detections, poses)
@@ -280,9 +399,15 @@ def main() -> int:
                    "severity": e.severity, "text": (e.message or "").split("\n")[0],
                    "track": e.track_id, "snapshot": e.snapshot_path}
             events.append(row)
+            if annot is not None:
+                annot.event(e.camera_id, e.severity, row["text"])
             print(f"  [{at:6.1f}s{' ' + wall if wall else ''}] {e.camera_id} "
                   f"EVENT {e.event_type} ({e.severity}) "
                   f"track {e.track_id} — {row['text']}")
+        if annot is not None and time.monotonic() >= next_frame:
+            next_frame = time.monotonic() + 1.0 / Annotator.FPS
+            for c in cams:
+                annot.frame(c, frames, tracks, poses, postures, ctx)
         now = clock.now()
         second = int(max((c.position for c in cams), default=0))
         if second != last_second:
@@ -309,8 +434,10 @@ def main() -> int:
             ended_at = ended_at or time.monotonic()
             if time.monotonic() - ended_at >= args.settle:
                 break
-        time.sleep(0.1)
+        time.sleep(0.02 if annot is not None else 0.1)
 
+    if annot is not None:
+        annot.close()
     for runner in (engine, pose, tracker, detector, light):
         runner.stop()
     for runner in (engine, pose, tracker, detector, light):
@@ -340,6 +467,8 @@ def main() -> int:
               f"{b.get('p10')}/{b.get('p50')}/{b.get('p90')}  torso n={t['n']} "
               f"p10/50/90={t.get('p10')}/{t.get('p50')}/{t.get('p90')}")
     print(f"report: {_OUT / 'report.json'}  (snapshots under {_OUT / 'data'})")
+    if annot is not None:
+        print("videos: " + ", ".join(str(_OUT / f"{c}.mp4") for c in annot.writers))
     return 0
 
 

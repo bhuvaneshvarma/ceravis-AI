@@ -25,7 +25,11 @@ phase is listed here by its code as it lands.
   three steps. `/system/health` no longer reports `gallery_size`; setup says
   `assigned` / `not_assigned`.
 
-- **1A — replay test bench.** `edge/tools/replay.py` plays videos — or a
+- **1A — replay test bench.** `--annotate` also writes a video per camera of
+  what the AI saw (boxes, track numbers, postures, skeletons, zones, every
+  event as it fires), to audit a run by eye.
+
+- **1A — replay test bench (first version).** `edge/tools/replay.py` plays videos — or a
   camera's recorded segments at their true times, every camera on one clock —
   through the real pipeline into a throwaway folder; nothing is sent. Left-right
   mirroring, rooms per camera, infrared clips run the night rule set, and the
