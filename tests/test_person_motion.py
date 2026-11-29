@@ -9,7 +9,9 @@ Person-moving snapshots — everyone is "a person" (2.0).
   5. it is a cloud SNAPSHOT type, titled, never an alert, and nothing gates it;
      one event that fails to publish never stops the ones after it;
   6. one frame produces ONE picture: the ambient snapshot gives way;
-  7. the text counts the others in view, and never names anyone.
+  7. the text counts the others in view, and never names anyone;
+  8. it says how many are moving: "3 people moving in Lounge", and the still
+     ones are the others in view.
 
 Run:  PYTHONPATH=edge python tests/test_person_motion.py
 """
@@ -239,6 +241,35 @@ check("the line is about a person, in the room", line.startswith("Person moving 
 check("the count rides into the line", "· 1 other person in view" in line, line)
 check("the cloud sends the ONE wording", "describe(event)" in pub)
 check("no first name is read for the text", "firstName" not in pub)
+
+print("\n8. it says how many people are moving in the room")
+crowd = _walk(PersonMotionRule(), _world(), 8,
+              lambda k: {1: 100 + k * 30, 2: 600 + k * 30, 3: 1100 + k * 30, 4: 1600})
+check("three walking, one standing: one snapshot counting the three",
+      bool(crowd) and crowd[0].people == 3, str([e.people for e in crowd]))
+solo = _walk(PersonMotionRule(), _world(), 8, lambda k: {7: 100 + k * 30, 8: 900})
+check("one walking: counted as one", bool(solo) and solo[0].people == 1)
+ctx, tracks, _, _ = bufs = _world()
+_tick(bufs, {1: 100, 2: 600, 3: 1100, 4: 1600})
+ev = _evt("person_motion_snapshot", "camA", 1)
+ev.people = 3
+check("the others in view are the still ones only",
+      enricher._co_present(ev, ctx) == "1 other person in view")
+_tick(bufs, {1: 100, 2: 600, 3: 1100})
+check("all of them moving -> nobody else in view", enricher._co_present(ev, ctx) is None)
+
+
+def _line(people, co=None):
+    return describe(SimpleNamespace(
+        event_type="person_motion_snapshot", title="Person moving", room_name="LOUNGE",
+        zone_name=None, detail=None, co_present=co, people=people,
+        timestamp="2026-09-09T08:33:00+05:30"))
+
+
+check("three moving", _line(3, "1 other person in view").startswith(
+    "3 people moving in Lounge · 1 other person in view"), _line(3, "1 other person in view"))
+check("one moving reads as before", _line(1).startswith("Person moving in Lounge")
+      and _line(None).startswith("Person moving in Lounge"))
 
 
 if failures:

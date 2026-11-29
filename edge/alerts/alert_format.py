@@ -82,6 +82,9 @@ def headline(event) -> str:
     else:
         if et in _HELD and getattr(event, "duration_secs", None):
             title = f"{title} for {duration(event.duration_secs)}"
+        people = getattr(event, "people", None) or 1
+        if et == "person_motion_snapshot" and people > 1:
+            title = f"{people} people moving"
         where = f"{room} ({zone})" if room and zone else room or zone
         text = f"{title} in {where}" if where else title
         if et == "no_transition_snapshot" and event.detail:

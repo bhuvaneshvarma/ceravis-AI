@@ -76,10 +76,10 @@ class PersonMotionRule:
         for camera_id in {cam for cam, _ in candidates}:
             if not self._due(camera_id):
                 continue
-            # Fairness: the person photographed least recently (never = first).
-            _, track_id = min(
-                (k for k in candidates if k[0] == camera_id),
-                key=lambda k: self._last_snap.get(k, float("-inf")))
+            # Fairness: the person photographed least recently (never = first);
+            # the text counts everyone moving here ("3 people moving in Lounge").
+            movers = [k for k in candidates if k[0] == camera_id]
+            _, track_id = min(movers, key=lambda k: self._last_snap.get(k, float("-inf")))
             self._mark((camera_id, track_id))
             events.append(Event(
                 event_id=str(uuid.uuid4()),
@@ -88,6 +88,7 @@ class PersonMotionRule:
                 room_name="",                      # filled by EventEnricher
                 timestamp=now.isoformat(),
                 track_id=track_id,
+                people=len(movers),
             ))
         return events
 

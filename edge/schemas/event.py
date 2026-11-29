@@ -42,10 +42,14 @@ class Event(BaseModel):
     # ("No motion for 1 h 2 min") instead of a snapshot counter. Transient.
     duration_secs: float | None = None
 
+    # How many people the event is about — person moving: everyone moving on
+    # that camera at that instant ("3 people moving in Lounge"). None = one.
+    # Set by the rule. Transient.
+    people: int | None = None
+
     # Who ELSE was in frame at this instant, as an operator-facing phrase
-    # ("with Ravi", "with 2 visitors"). Filled by EventEnricher from the live
-    # track set, so one snapshot can say that the recipient and a visitor were
-    # both there instead of two events describing the same frame separately.
+    # ("1 other person in view"). Filled by EventEnricher from the live track
+    # set, so one snapshot says plainly that the subject was not alone.
     co_present: str | None = None
 
     # Filled by EventEnricher: operator-facing alert fields.
