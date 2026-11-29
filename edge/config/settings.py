@@ -349,13 +349,31 @@ class Settings(BaseSettings):
     detection_active_hold_secs: float = 10.0
 
     # ---- Pose (YOLO26m-Pose) ---------------------------------------
-    # Pose only runs when a person is present (idle-gated), and once a target
-    # is locked it runs on the target's CROP only (smaller, sharper, focused).
+    # Pose only runs when a person is present (idle-gated), on each person's
+    # own padded CROP when the frame is big (pose/pose_runner.py): posed whole,
+    # a 4K frame is shrunk 6 times and someone across the room is ~100 px tall
+    # to the model.
     pose_weights: str = "yolo26m-pose.pt"     # ultralytics auto-downloads
     pose_model_path: str = "models/pose/yolo26m-pose.engine"
     pose_input_size: int = 640
     pose_confidence_threshold: float = 0.35
+    # Pose inferences per second for one camera, shared by the people in view
+    # (the one waiting longest first), and at most pose_person_fps for each —
+    # the rate 1.1 posed its locked care recipient at. Pose is the largest GPU
+    # user with the AI on.
     pose_fps: float = 12.0
+    pose_person_fps: float = 6.0
+    # Crops only when posing the whole frame would shrink it at least this many
+    # times (a frame of 1920 px or more): a crop of a smaller frame only
+    # enlarges pixels the camera never had (a 1280x720 frame is posed whole).
+    pose_crop_min_scale: float = 3.0
+    # The crop: the tracker's box padded by this fraction on every side (raised
+    # arms, a foot mid-stride and a body tipping over all leave the box), then
+    # letterboxed by the model.
+    pose_crop_padding_frac: float = 0.25
+    # A skeleton is a person's when its keypoint box fits their box by at least
+    # this IoU, paired one to one with everyone it could belong to.
+    pose_match_min_iou: float = 0.2
 
     # ---- Person-moving snapshots (rules/person_motion_rule.py) --------
     # A snapshot of anyone who is MOVING — everyone is "a person" (2.0).
@@ -500,7 +518,7 @@ class Settings(BaseSettings):
     # ...and every posture change (first commit, sit<->stand, walking) must
     # ALSO have held this long: a short time window instead of a bare frame
     # count, which meant 0.25 s at 12 poses/s but 0.7 s at 4.5 (the pose rate
-    # varies with load, and is pose_locked_fps once the target is locked).
+    # varies with load and with the number of people in view).
     posture_confirm_secs: float = 0.4
     # A posture CHANGE is only announced (standing_up, sitting_down, walking_
     # started/stopped — each a cloud snapshot) once the new posture has held

@@ -4,11 +4,12 @@ import logging
 import threading
 import time
 
+from common.crops import crop_person
 from common.floor_reference import FloorReference
 from config.settings import settings
 from ingestion.frame_buffer import FrameBuffer
 from pose.pose_buffer import PoseBuffer
-from pose.pose_schema import PoseEstimation
+from pose.pose_schema import Keypoint, PoseEstimation, PoseResult
 from pose.posture_buffer import PostureBuffer, PostureRecord
 from pose.posture_classifier import PostureTracker
 from pose.yolo_pose import YOLOPose
@@ -36,16 +37,70 @@ def _iou(a, b) -> float:
     return inter / ua if ua > 0 else 0.0
 
 
+def _box(track) -> tuple[float, float, float, float]:
+    b = track.bbox
+    return (b.x1, b.y1, b.x2, b.y2)
+
+
+def _overlaps(a, b) -> bool:
+    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
+
+
+def _pair(skeletons: list[PoseEstimation], people) -> list[tuple[int, int]]:
+    """(skeleton index, track id): one skeleton per person and one person per
+    skeleton, the best fits first (IoU of the skeleton's keypoint box with the
+    person's box, at least pose_match_min_iou). Two skeletons used to be able
+    to land on the same person, the second overwriting the first's posture."""
+    pairs = []
+    for i, pose in enumerate(skeletons):
+        pbox = _kp_box(pose)
+        if pbox is None:
+            continue
+        for p in people:
+            fit = _iou(pbox, _box(p))
+            if fit >= settings.pose_match_min_iou:
+                pairs.append((fit, i, p.track_id))
+    used_s, used_p, out = set(), set(), []
+    for _fit, i, tid in sorted(pairs, reverse=True):
+        if i not in used_s and tid not in used_p:
+            used_s.add(i)
+            used_p.add(tid)
+            out.append((i, tid))
+    return out
+
+
 class PoseRunner:
     """
-    Pose estimation @ settings.pose_fps for EVERY person on every camera.
+    Pose for EVERY person on every camera — on their OWN padded crop when the
+    camera's frame is big.
 
-    Idle gating: pose inference runs only for a camera that currently has
-    tracked people, so an empty room costs nothing. Each frame is posed whole
-    and every skeleton is matched to the track it fits best (one skeleton per
-    person, one person per skeleton); the skeleton is then filed under that
-    track, so each person's posture, fall machine and stillness read their
-    own body points.
+    Why a crop per person (1.1 gave it only to the locked care recipient, and
+    it left with the lock): the pose model sees 640 px. Posed whole, a 3840x2160
+    frame is shrunk 6 times and a 2560x1440 one 4 times, so someone across the
+    room is ~100 px tall to the model and their knees, ankles and face fall
+    under the keypoint floor. On their own crop the model sees the camera's
+    real pixels of them. A frame shrunk less than pose_crop_min_scale times (a
+    1280x720 one) is posed whole: a crop of it only enlarges pixels the camera
+    never had, and enlarged, a stooped body's hips were read a torso length
+    apart frame to frame (bench replay, 2026-11-29).
+
+    Rate (crops): each person is posed at up to pose_person_fps, and a camera
+    at most pose_fps in all — shared, the one waiting longest first: about the
+    GPU load of posing the whole frame. Every posture and fall decision is made
+    over a time window, never a frame count, so the rate changes no rule.
+
+    The crop is padded by pose_crop_padding_frac (raised arms, a foot
+    mid-stride, a body tipping over all leave the tracker's box) and
+    letterboxed by the model. Anyone else inside it is matched too: the crop's
+    skeletons and the people whose boxes reach into it are paired one to one,
+    best fit first (_pair), and only the skeleton paired with THIS person is
+    read — a carer bending over someone never lends them a skeleton. No
+    skeleton of theirs that time: their posture holds. A whole frame's
+    skeletons are paired with everyone the same way.
+
+    Each person's latest skeleton is filed in the pose buffer under their
+    track, so every rule reads that person's own body points. Idle gating: a
+    camera with nobody tracked costs nothing.
     """
 
     def __init__(
@@ -69,6 +124,8 @@ class PoseRunner:
         self._running = False
         self._thread: threading.Thread | None = None
         self._last_seen: dict[str, int] = {}
+        self._posed_at: dict[tuple[str, int], float] = {}           # monotonic
+        self._skeletons: dict[str, dict[int, PoseEstimation]] = {}  # camera -> track -> latest
 
     @property
     def is_running(self) -> bool:
@@ -123,42 +180,87 @@ class PoseRunner:
             if track_result is None or not track_result.tracks:
                 continue   # idle gate — nobody here, skip pose inference
             self._last_seen[camera_id] = fd.frame_id
-            self._pose_frame(camera_id, fd, track_result)
+            self._pose_people(camera_id, fd, track_result.tracks)
 
-    def _pose_frame(self, camera_id: str, fd, track_result) -> None:
+    def _pose_people(self, camera_id: str, fd, people) -> None:
+        """Pose the people who are due, the one waiting longest first, and
+        file every person's latest skeleton under their track."""
+        if max(fd.width, fd.height) < settings.pose_crop_min_scale * settings.pose_input_size:
+            self._pose_whole(camera_id, fd, people)
+            return
+        now = time.monotonic()
+        rate = min(settings.pose_person_fps, settings.pose_fps / len(people))
+        # Due once 1/rate has passed, give or take half a tick of this loop,
+        # so 6 a second on a 12-a-second loop is every other tick, not every
+        # third one when a tick runs a hair early.
+        gap = 1.0 / rate - 0.5 / settings.pose_fps
+        last = lambda p: self._posed_at.get((camera_id, p.track_id), 0.0)  # noqa: E731
+        due = sorted((p for p in people if now - last(p) >= gap), key=last)
+        filed = self._skeletons.setdefault(camera_id, {})
+        for person in due:
+            self._posed_at[(camera_id, person.track_id)] = now
+            pose = self._pose_person(camera_id, fd, person, people)
+            if pose is not None:
+                filed[person.track_id] = pose
+                self._classify(camera_id, person.track_id, pose, frame_h=fd.height)
+        here = {p.track_id for p in people}
+        for tid in [t for t in filed if t not in here]:
+            del filed[tid]                       # gone from view: not theirs any more
+        for key in [k for k in self._posed_at if k[0] == camera_id and k[1] not in here]:
+            del self._posed_at[key]
+        if due:
+            self._poses.update(PoseResult(camera_id=camera_id, frame_id=fd.frame_id,
+                                          timestamp=fd.timestamp,
+                                          poses=list(filed.values())))
+
+    def _pose_whole(self, camera_id: str, fd, people) -> None:
+        """A small frame: posed whole, once, every skeleton to the person it
+        fits (_pair)."""
+        result = self._infer(camera_id, fd, fd.image)
+        filed = []
+        for i, tid in _pair(result.poses, people):
+            pose = result.poses[i].model_copy(update={"track_id": tid})
+            filed.append(pose)
+            self._classify(camera_id, tid, pose, frame_h=fd.height)
+        self._skeletons[camera_id] = {p.track_id: p for p in filed}
+        self._poses.update(result.model_copy(update={"poses": filed}))
+
+    def _infer(self, camera_id: str, fd, image):
         t = time.perf_counter()
         result = self._estimator.estimate(
-            frame=fd.image, camera_id=camera_id,
+            frame=image, camera_id=camera_id,
             frame_id=fd.frame_id, timestamp=fd.timestamp,
         )
         if self._metrics:
             self._metrics.record(time.perf_counter() - t)
+        return result
 
-        # One skeleton per person and one person per skeleton: the best-
-        # fitting pairs first. Two skeletons used to be able to land on the
-        # same track, the second overwriting the first's posture.
-        pairs = []
-        for i, pose in enumerate(result.poses):
-            pbox = _kp_box(pose)
-            if pbox is None:
-                continue
-            for tr in track_result.tracks:
-                iou = _iou(pbox, (tr.bbox.x1, tr.bbox.y1, tr.bbox.x2, tr.bbox.y2))
-                if iou >= 0.2:
-                    pairs.append((iou, i, tr.track_id))
-        used_p, used_t = set(), set()
-        matched: list[PoseEstimation] = []
-        for iou, i, tid in sorted(pairs, reverse=True):
-            if i in used_p or tid in used_t:
-                continue
-            used_p.add(i)
-            used_t.add(tid)
-            pose = result.poses[i].model_copy(update={"track_id": tid})
-            matched.append(pose)
-            self._classify(camera_id, tid, pose, frame_h=fd.height)
-        # The buffer holds the skeletons that belong to someone, each filed
-        # under its person (RuleContext.keypoints reads them by track).
-        self._poses.update(result.model_copy(update={"poses": matched}))
+    def _pose_person(self, camera_id: str, fd, person, people) -> PoseEstimation | None:
+        """This person's skeleton from their own padded crop, in frame
+        coordinates and filed under their track — or None (no skeleton of
+        theirs this time)."""
+        b = person.bbox
+        crop, ox, oy = crop_person(fd.image, b.x1, b.y1, b.x2, b.y2,
+                                   settings.pose_crop_padding_frac)
+        if crop.size == 0:
+            return None
+        result = self._infer(camera_id, fd, crop)
+        if not result.poses:
+            return None
+        skeletons = [self._shift(p, ox, oy) for p in result.poses]
+        region = (ox, oy, ox + crop.shape[1], oy + crop.shape[0])
+        near = [p for p in people if _overlaps(region, _box(p))]
+        for i, tid in _pair(skeletons, near):
+            if tid == person.track_id:
+                return skeletons[i].model_copy(update={"track_id": tid})
+        return None
+
+    @staticmethod
+    def _shift(pose: PoseEstimation, ox: int, oy: int) -> PoseEstimation:
+        """Crop coordinates -> frame coordinates."""
+        return pose.model_copy(update={"keypoints": [
+            Keypoint(x=k.x + ox, y=k.y + oy, confidence=k.confidence)
+            for k in pose.keypoints]})
 
     # ---- shared posture write ---------------------------------------
     def _classify(self, camera_id: str, track_id: int,
