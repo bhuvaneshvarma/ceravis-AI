@@ -28,6 +28,8 @@ _ALERT_MAP: dict[str, tuple[str, str]] = {
     "no_motion_snapshot": ("info", "No motion"),
     "no_transition_snapshot": ("info", "No transition"),
     "person_motion_snapshot": ("info", "Person moving"),
+    "system_alert": ("critical", "System problem"),
+    "system_restored": ("info", "System back to normal"),
     "area_transition": ("info", "Moved area"),
     "room_transition": ("info", "Changed room"),
 }

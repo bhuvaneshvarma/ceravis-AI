@@ -47,7 +47,7 @@ logger = logging.getLogger("alerts")
 # event_type -> the backend AlertType enum. Explicit so the wire value is a
 # deliberate contract, not an artifact of upper-casing the internal event name
 # (fall -> FALL, no_motion -> NO_MOTION). Anything unmapped falls back to upper().
-_ALERT_TYPE = {"fall": "FALL", "no_motion": "NO_MOTION"}
+_ALERT_TYPE = {"fall": "FALL", "no_motion": "NO_MOTION", "system_alert": "SYSTEM"}
 
 # How many people's open no_motion slots are remembered for linking their
 # follow-up snapshots. A slot lasts minutes, so a handful is plenty; the cap
@@ -142,7 +142,10 @@ class CloudAlertPublisher:
     def _publish(self, event) -> None:
         """Queue one event's alert, snapshot and clip in the outbox."""
         etype = (event.event_type or "").lower()
-        is_alert = etype in self._event_types          # saveAlert + saveSnapshot
+        # A SYSTEM alert goes out only once the app server has the type
+        # (settings.system_alerts_to_cloud; CLAUDE.md, "Reminders").
+        is_alert = (etype in self._event_types          # saveAlert + saveSnapshot
+                    or (etype == "system_alert" and settings.system_alerts_to_cloud))
         is_snap = etype in self._snapshot_types         # saveSnapshot only
         if not (is_alert or is_snap):
             return

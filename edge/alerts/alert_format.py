@@ -36,6 +36,8 @@ from datetime import datetime
 
 # Stillness signals, whose headline carries how long the condition has held.
 _HELD = {"no_motion", "no_motion_snapshot", "no_transition_snapshot"}
+# The device's own problems (rules/system_rule.py): the detail says it all.
+_SYSTEM = {"system_alert", "system_restored"}
 # Moves, whose detail is 'from → to' and which name their own rooms/areas.
 _MOVES = {"room_transition", "area_transition"}
 
@@ -75,7 +77,11 @@ def headline(event) -> str:
     frm, _, to = (event.detail or "").partition("→")
     frm, to = place(frm), place(to)
 
-    if et in _MOVES and frm and to:
+    if et in _SYSTEM and event.detail:
+        text = f"{title}: {event.detail}"
+        if getattr(event, "duration_secs", None):
+            text += f" (for {duration(event.duration_secs)})"
+    elif et in _MOVES and frm and to:
         text = f"Moved from {frm} to {to}"
         if et == "area_transition" and room:
             text += f" in {room}"            # the areas are inside this room

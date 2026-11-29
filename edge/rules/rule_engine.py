@@ -12,6 +12,7 @@ from rules.person_motion_rule import PersonMotionRule
 from rules.posture_rule import PostureRule
 from rules.rule_context import RuleContext
 from rules.stillness_rule import StillnessRule
+from rules.system_rule import SystemRule
 
 
 logger = logging.getLogger("rules")
@@ -38,7 +39,7 @@ class RuleEngine:
         self._enricher = enricher          # EventEnricher | None
         self.stillness = StillnessRule()      # held by name for /ai/stillness
         self._rules = [FallRule(), PostureRule(), self.stillness,
-                       LocationRule(), PersonMotionRule()]
+                       LocationRule(), PersonMotionRule(), SystemRule()]
         self._running = False
         self._thread: threading.Thread | None = None
 

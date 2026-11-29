@@ -610,6 +610,16 @@ class Settings(BaseSettings):
     # different person arriving much later is not taken for the one who left.
     room_transition_max_gap_secs: float = 120.0
 
+    # ---- SYSTEM problems (rules/system_rule.py, plan 1E) --------------
+    # A camera with no picture, a blank / covered picture, or an AI that stops
+    # analysing raises ONE system_alert after this long, and one
+    # system_restored when it is over — stored and shown on the device.
+    system_alerts_enabled: bool = True
+    system_blind_secs: float = 60.0
+    # Send them to the app server as a "SYSTEM" alert. OFF until the Java team
+    # confirms the SYSTEM alert type (CLAUDE.md, "Reminders for the owner").
+    system_alerts_to_cloud: bool = False
+
     # ---- CERAVIS application server (cloud) ------------------------
     # The Spring app that owns user accounts. Setup verifies the operator's email
     # against it before onboarding continues. Configure the server's address +
