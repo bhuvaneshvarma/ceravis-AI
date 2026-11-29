@@ -66,6 +66,15 @@ phase is listed here by its code as it lands.
   people leaving. Two cameras must not see the same spot: mask it on one with
   an ignored zone.
 
+- **1E — the device says when it stops seeing** (review AI-07, AI-49). A
+  camera with no picture, a blank or covered picture (black, flat grey), or an
+  AI that stops analysing while the cameras deliver raises one "System
+  problem: …" event after 60 s, and one "System back to normal: …" when it is
+  over (`rules/system_rule.py`). Stored and shown on the device; **not sent to
+  the app server** until the Java team adds a SYSTEM alert type
+  (`system_alerts_to_cloud`, off). One setting turns it off
+  (`system_alerts_enabled`).
+
 - **P0 — the AI switch, and the AI only with a signed-in care recipient.**
   Every page's header has an orange on/off switch for the AI (a bench in a busy
   office): off, nothing is analysed — no falls, no-motion, moves, snapshots or

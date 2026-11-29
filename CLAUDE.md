@@ -5,11 +5,14 @@ again or undone.
 
 ## Reminders for the owner (keep until the owner says to remove each)
 
-- **SYSTEM alerts are NOT sent to the app server yet.** A blind camera or a
-  stopped AI must reach the carer as a "SYSTEM" alert, but the Java app server
-  has no SYSTEM alert type: the owner confirms it with the Java team (asked
-  2026-11-29). Remind the owner at the start of every session until it is
-  settled.
+- **SYSTEM alerts are NOT sent to the app server yet.** A camera with no
+  picture, a blank / covered picture, or a stopped AI raises a `system_alert`
+  on the device (rules/system_rule.py, 1E — stored and on the console), but
+  the Java app server has no SYSTEM alert type: the owner confirms it with the
+  Java team (asked 2026-11-29). Once confirmed: `SYSTEM_ALERTS_TO_CLOUD=true`
+  sends them (alert type "SYSTEM"). Remind the owner at the start of every
+  session until it is settled. 1E is built to be removed on request: the rule
+  and its `system_alerts_*` / `system_blind_secs` settings.
 
 ## Working rules (from the owner — always)
 
