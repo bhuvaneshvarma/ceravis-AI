@@ -335,6 +335,11 @@ class Settings(BaseSettings):
     # phantoms across the WHOLE chain (recording, tracking, pose, rules).
     detection_confidence_threshold: float = 0.45
     detection_input_size: int = 640
+    # How the frame is shrunk to the model's input (common/letterbox.py):
+    # "linear" (the Ultralytics default) or "area" (averages the pixels a 4K
+    # frame loses). Enlarging is always linear. To be settled by the measured
+    # grid on the replay bench (plan 1G-b).
+    letterbox_interpolation: str = "linear"
     # Per camera. A camera runs at detection_fps while a person is in view (or
     # was within detection_active_hold_secs) and at detection_idle_fps while its
     # room is empty — the way a smart camera spends its compute on activity, not

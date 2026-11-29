@@ -40,16 +40,17 @@ class YOLODetector:
         self._engine = TensorRTEngine(
             settings.detection_model_path,
             max_batch=settings.detection_max_batch if max_batch is None else max_batch)
-        # The engine was built for one input size; it, not the setting, decides.
-        built = int(self._engine.input_shape[-1])
-        if built != self._size:
-            logger.warning("detection engine is built for %d px, DETECTION_INPUT_SIZE "
-                           "says %d — using %d", built, self._size, built)
-            self._size = built
+        # The engine was built for one input size — square, or rectangular
+        # (width, height) — and it, not the setting, decides.
+        bh, bw = (int(d) for d in self._engine.input_shape[-2:])
+        if (bw, bh) != (self._size, self._size):
+            logger.warning("detection engine is built for %dx%d px, DETECTION_INPUT_SIZE "
+                           "says %d — using %dx%d", bw, bh, self._size, bw, bh)
+            self._size = bw if bw == bh else (bw, bh)
         self._layout: str | None = None
         self._score_col: int | None = None
         self._logged = False
-        logger.info("YOLODetector initialized (input=%d, conf>=%.2f, batch<=%d)",
+        logger.info("YOLODetector initialized (input=%s, conf>=%.2f, batch<=%d)",
                     self._size, self._thr, self.max_batch)
 
     @property
@@ -89,7 +90,10 @@ class YOLODetector:
             return []
 
         if self._layout is None:
-            self._layout = "e2e" if min(preds.shape) == 6 else "raw"
+            # End-to-end rows: [x1,y1,x2,y2, score, class] — and a POSE model's
+            # rows carry its 17 keypoints after them (57 columns), so the pose
+            # engine can serve as the detector (one model for both, plan 1G-a).
+            self._layout = "e2e" if min(preds.shape) in (6, 6 + 17 * 3) else "raw"
             logger.info("detector output shape=%s -> layout=%s",
                         tuple(np.shape(outputs[0])), self._layout)
 

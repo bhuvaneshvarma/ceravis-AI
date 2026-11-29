@@ -186,6 +186,13 @@ phase is listed here by its code as it lands.
   carer bending over someone never lends them a skeleton. A 1280x720 frame is
   posed whole.
 
+- **1G — the inputs the model grid compares** (plan 1G-a / 1G-b; nothing
+  changes by default). The detector takes a rectangular engine (640x384: a
+  16:9 frame with almost no padding) as well as a square one, the shrink can
+  average pixels (`LETTERBOX_INTERPOLATION=area`; enlarging stays linear), and
+  the pose engine can serve as the detector (its boxes are read), so "one
+  model for both" can be measured before it is built.
+
 - **1H — "person moving" only when people change posture** (owner,
   2026-11-30). It fired on any box movement — a hand, a lean — once a minute
   per camera, also for one person alone. Now it is sent only while two or
