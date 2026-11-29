@@ -44,9 +44,10 @@ keeps each event's snapshot in --out.
 
 --annotate also writes <out>/<camera>.mp4 per camera, at 10 fps: the picture
 with every person's box, track number and posture (coloured: standing green,
-sitting blue, walking teal, FALLEN red), their skeleton, the camera's zones, a
-header (camera, video time, night vision) and each event as it fires (6 s on
-screen) — what the AI saw, to audit by eye.
+sitting blue, walking teal, FALLEN red), their skeleton with the spine (mid-hip
+to head) in magenta, the camera's zones, a header (camera, video time, night
+vision) and each event as it fires (6 s on screen) — what the AI saw, to audit
+by eye.
 """
 from __future__ import annotations
 
@@ -131,6 +132,14 @@ _SEVERITY_BGR = {"critical": (60, 60, 230), "warning": (0, 140, 255), "info": (2
 _ASCII = str.maketrans({"·": "|", "→": "->", "—": "-", "–": "-", "“": '"', "”": '"', "’": "'"})
 
 
+def _mid(kps, idx) -> tuple[int, int] | None:
+    """The mean of the confident keypoints among idx, or None."""
+    pts = [kps[i] for i in idx if kps[i].confidence > 0.3]
+    if not pts:
+        return None
+    return (int(sum(k.x for k in pts) / len(pts)), int(sum(k.y for k in pts) / len(pts)))
+
+
 def _plain(text: str) -> str:
     """The video font draws ASCII only: the texts' few other marks, mapped."""
     return text.translate(_ASCII).encode("ascii", "replace").decode("ascii")
@@ -178,6 +187,11 @@ class Annotator:
                     if kps[a].confidence > 0.3 and kps[b].confidence > 0.3:
                         cv2.line(img, (int(kps[a].x), int(kps[a].y)),
                                  (int(kps[b].x), int(kps[b].y)), (255, 255, 255), max(1, int(s)))
+                # The spine: mid-hip to the head (nose, eyes, ears), in magenta
+                # — the body's axis the sit and fall rules read.
+                spine = [_mid(kps, (11, 12)), _mid(kps, range(5))]
+                if None not in spine:
+                    cv2.line(img, spine[0], spine[1], (255, 0, 255), max(2, int(3 * s)))
                 for k in kps:
                     if k.confidence > 0.3:
                         cv2.circle(img, (int(k.x), int(k.y)), max(2, int(2 * s)), (0, 215, 255), -1)
