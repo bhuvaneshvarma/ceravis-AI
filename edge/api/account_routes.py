@@ -225,6 +225,13 @@ def _span(secs: float) -> str:
 code_limits = CodeLimits()
 
 
+def _serves(email: str) -> bool:
+    """Is `email` the care recipient this device already serves (account.json)?
+    Their sign-in keeps the device's key (ceravis_api.send_otp, assigned_here)."""
+    stored = (account_config.get().get("email") or "").strip().casefold()
+    return bool(stored) and stored == email.strip().casefold()
+
+
 @router.post("/request-otp")
 def request_otp(req: RequestOtpRequest):
     """Kick off the login one-time-code for a care recipient signing in on this
@@ -242,7 +249,7 @@ def request_otp(req: RequestOtpRequest):
         logger.warning("login code for %s not asked for: %s", email, refusal["reason"])
         return {"sent": False, **refusal}
     try:
-        ok, reason = send_otp(email)
+        ok, reason = send_otp(email, assigned_here=_serves(email))
     except CeravisApiError as exc:
         logger.warning("sendOtp failed for %s: %s", email, exc)
         return {"sent": False, "reason": _login_error(exc)}
@@ -409,7 +416,7 @@ def remove_recipient_code():
     if refusal:
         return {"sent": False, **refusal}
     try:
-        ok, reason = send_otp(email)
+        ok, reason = send_otp(email, assigned_here=True)     # the care recipient served here
     except CeravisApiError as exc:
         logger.warning("removal code not sent to %s: %s", email, exc)
         return {"sent": False, "reason": _login_error(exc)}

@@ -24,9 +24,11 @@ Checked, against a stand-in HTTP session (no network):
      server must reproduce byte for byte);
   7. the whole signed sign-in over REAL HTTP against a stand-in app server
      that follows the same rules: the first sign-in signed with the API key;
-     an assigned device signs in with the key it has (no randomId); an
-     unassigned one gets a randomId that makes the next key from the current
-     one, which replaces it only once the code checks out; another user is
+     an assigned device signs in with the key it has (no randomId); a
+     randomId sent anyway to the care recipient the device already serves is
+     IGNORED, so the device keeps its key; a new care recipient (after a
+     removal, a hand-over) gets a randomId that makes the next key from the
+     current one, which replaces it only once the code checks out; another user is
      refused on an assigned device; a lost verifyOtp reply never locks the
      device out; a forged, unsigned or altered reply never acted on; a device
      that lost its key cannot fall back to the API key;
@@ -534,6 +536,9 @@ class AppServer:
         self.used: set[str] = set()
         self.calls: list[tuple[str, str]] = []   # (endpoint, which key / verdict)
         self.tamper = self.unsigned = self.fail_after_verify = self.unassign_refuses = False
+        # The live app server's bug of 2026-11-28: a randomId (and a new key it then
+        # expects) even for a device already assigned to the user signing in.
+        self.renew_assigned = False
 
     def _match_code(self, ts: str, sig: str):
         """verifyOtp carries no deviceId: the open code whose expected signature
@@ -623,7 +628,7 @@ class AppServer:
         otp = f"{secrets.randbelow(100000):05d}"
         data = {"email": body["email"], "message": "2 More Send Otp Attempts!",
                 "userMemberId": "CARERECIPIENT"}
-        if assigned is None:                          # a new or unassigned device: a new key
+        if assigned is None or self.renew_assigned:   # a new or unassigned device: a new key
             data["randomId"] = str(uuid.uuid4())
             next_key = ceravis_api._derive_edge_key(key, data["randomId"])
         else:                                         # assigned to this user: the key it has
@@ -726,15 +731,43 @@ r = _verify(APP.pending[DEVICE]["otp"])
 check("...verifyOtp signed with the device key it has: in, the key unchanged on both sides",
       r["verified"] is True and r["fresh"] is False and _key() == first_key
       and APP.keys[DEVICE] == first_key, str(r)[:160])
+APP.renew_assigned = True                         # the app server's 2026-11-28 bug
+r = account_routes.request_otp(Req(email="care@example.com"))
+check("the care recipient served here signs in again and the server sends a randomId anyway: "
+      "IGNORED — nothing held, the key on file unchanged",
+      r["sent"] is True and ceravis_api._pending_key("care@example.com") is None
+      and APP.pending[DEVICE]["next_key"] != first_key and _key() == first_key, str(r))
+r = _verify(APP.pending[DEVICE]["otp"])
+APP.renew_assigned = False
+check("...the code is checked with the key the device has (such a server refuses it): the "
+      "device is never stranded — its key unchanged on both sides",
+      r["verified"] is False and APP.calls[-1] == ("verifyOtp", "no open code matches")
+      and _key() == first_key and APP.keys[DEVICE] == first_key, str(r)[:160])
+r = account_routes.request_otp(Req(email="care@example.com"))
+r2 = _verify(APP.pending[DEVICE]["otp"])
+check("...and once the server keeps to the rule, the same sign-in goes through with that key",
+      r["sent"] is True and r2["verified"] is True and r2["fresh"] is False
+      and _key() == first_key == APP.keys[DEVICE], str(r2)[:160])
 r = account_routes.request_otp(Req(email="next@example.com"))
 check("another person's email on this assigned device: refused with the server's words, no code",
       r == {"sent": False, "reason": "Device is assigned to another user. Unassign it first"}
       and APP.pending.get(DEVICE) is None, str(r))
+APP.patient[DEVICE] = None                        # let go on the server; care@ still stored here
+r = account_routes.request_otp(Req(email="next@example.com"))
+check("a hand-over (another person's email, the device let go on the server): a new care "
+      "recipient, so its randomId IS taken — the next key held",
+      r["sent"] is True and ceravis_api._pending_key("next@example.com")
+      == APP.pending[DEVICE]["next_key"] != first_key and _key() == first_key, str(r))
+APP.pending.pop(DEVICE)                           # not taken further here
+ceravis_api._drop_pending()
+APP.patient[DEVICE] = USERS["care@example.com"]["ceravisUserId"]
 
 APP.patient[DEVICE] = None                            # unassigned (as unassignDevice does)
+account_routes.account_config.clear()                # ...and the care recipient left the device
 r = account_routes.request_otp(Req(email="care@example.com"))
 renewed = ceravis_api._pending_key("care@example.com")
-check("an UNASSIGNED device: its randomId makes the NEXT key from the device key, held — the "
+check("a device whose care recipient was removed: its randomId makes the NEXT key from the "
+      "device key, held — the "
       "key on file unchanged until the code checks out",
       r["sent"] is True and APP.calls[-1] == ("sendOtp", "device key")
       and renewed == APP.pending[DEVICE]["next_key"] and renewed != first_key
@@ -746,6 +779,7 @@ check("...and the very next call is signed with the new key",
       APP.calls[-1] == ("userDetails", "device key") and DEVICE not in APP.previous)
 
 APP.patient[DEVICE] = None
+account_routes.account_config.clear()
 r = account_routes.request_otp(Req(email="care@example.com"))
 lost = APP.pending[DEVICE]["next_key"]
 APP.fail_after_verify = True
@@ -874,6 +908,13 @@ check("the right code but the server will not unassign: NOTHING removed, a new c
       and APP.patient[DEVICE] == 5012, str(r))
 check("...the code was checked with the device's own key (it is assigned: no randomId), the key "
       "unchanged on both sides", _key() == key_before == APP.keys[DEVICE])
+APP.renew_assigned = True
+r = account_routes.remove_recipient_code()
+APP.renew_assigned = False
+check("a removal code while the server sends a randomId anyway: ignored, nothing held — the "
+      "removal is checked with the device's own key",
+      r["sent"] is True and ceravis_api._pending_key("care@example.com") is None
+      and APP.pending[DEVICE]["next_key"] != _key() == key_before, str(r))
 account_routes.remove_recipient_code()
 r, tasks = _remove(APP.pending[DEVICE]["otp"])
 check("the right code: unassignDevice signed with the device key, the server lets the device go",

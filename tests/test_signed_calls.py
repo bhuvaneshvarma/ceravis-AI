@@ -404,7 +404,7 @@ check("...each carried the API key in X-API-Key, and no timestamp, no signature"
 check("...still naming the device by deviceId (body, and the snapshot's form field)",
       all(s["body"]["deviceId"] == DEVICE for s in sent[:3]) and sent[3]["fields"]["deviceId"] == DEVICE)
 KEY_FILE.write_text(stranded, encoding="utf-8")
-ceravis_api.send_otp("carer@example.com")
+ceravis_api.send_otp("carer@example.com", assigned_here=True)
 check("sign-in (sendOtp) stays signed with the device key: no API key on it",
       APP.seen[-1]["path"] == "sendOtp" and not APP.seen[-1]["api_key"] and APP.seen[-1]["sig"]
       and APP.seen[-1]["ts"])

@@ -304,9 +304,14 @@ def _headers() -> dict[str, str]:
 # sign-in. K' is held in memory and signs that sign-in's verifyOtp; once the
 # server confirms the code it replaces the device key (<data>/edge_api.key,
 # mode 0600) and signs every call after. Until then the old key stays. So the
-# API key signs only a device's very first sendOtp, and the key is renewed at
-# every sign-in. It belongs to the device: removing the care recipient keeps
-# it, setup/seal.sh removes it. A randomId, a code and a key never reach a log.
+# API key signs only a device's very first sendOtp, and the key changes only
+# when the device gets a new care recipient: its first sign-in, a sign-in after
+# the care recipient was removed, a hand-over to another one. A sign-in by the
+# care recipient already assigned here keeps the key: a randomId the server
+# sends then anyway is ignored (send_otp, `assigned_here`), so a server that
+# renews without keeping the new key can never strand the device. The key
+# belongs to the device: removing the care recipient keeps it, setup/seal.sh
+# removes it. A randomId, a code and a key never reach a log.
 #
 # The clock. The server accepts a timestamp within a few seconds of its own
 # clock. A device clock that is off (no NTP yet, a dead clock battery) is
@@ -773,13 +778,19 @@ def get_user_details(email: str) -> dict | None:
     return data
 
 
-def send_otp(email: str) -> tuple[bool, str | None]:
+def send_otp(email: str, *, assigned_here: bool) -> tuple[bool, str | None]:
     """
     POST /v1/ai/sendOtp — ask the app server to email a one-time code (to sign
     in, or to confirm removing the care recipient). Body: {"email": "...",
     "deviceId": "ceravis-<code>"}, signed with this device's key — with the API
     key before its first sign-in. The reply's randomId makes the device's next
     key from that same key, held until the code checks out (verify_otp).
+
+    `assigned_here`: `email` is the care recipient this device already serves
+    (account.json). Then the device keeps its key: a randomId in the reply is
+    ignored and the code is checked with the key the device has. A randomId is
+    taken only for a new care recipient — the first sign-in, a sign-in after
+    the care recipient was removed, a hand-over — or by a device with no key yet.
 
     Returns (True, None) when the server takes it, (False, reason) when it
     refuses — a 4xx, or a 2xx whose body says it failed or whose signature does
@@ -819,7 +830,12 @@ def send_otp(email: str) -> tuple[bool, str | None]:
     elif _send_refused(body):
         reason = ((message if message and not _GENERIC_OK.match(message) else None)
                   or "The CERAVIS server did not send the code")
-    elif random_id := _random_id(body):
+    elif (random_id := _random_id(body)) and device_key and assigned_here:
+        _drop_pending()                  # this code is checked with the device's key
+        logger.warning("sendOtp: the app server sent a new key (randomId) for %s, the care "
+                       "recipient already assigned to this device — ignored: the device keeps "
+                       "its key (a new key belongs only to a new care recipient)", email)
+    elif random_id:
         _hold_pending(email, _derive_edge_key(device_key or api_key, random_id))
     elif device_key is None:
         reason = "The CERAVIS server sent no key for this device. Please try again."

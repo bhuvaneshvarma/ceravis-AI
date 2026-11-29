@@ -3,6 +3,16 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
+## 1.5.1 + key rule — 2026-11-29 (`dev_ceravis1.1`)
+
+**3F — the device key changes only for a new care recipient** (owner,
+2026-11-29). A randomId from sendOtp is taken only at the first sign-in,
+after the care recipient was removed, at a hand-over, or by a device with
+no key yet. The care recipient already on the device (account.json)
+signing in again, or asking for a removal code, keeps the key: a randomId
+then is ignored and logged. A server that renews without keeping the new
+key can no longer strand a device.
+
 ## 1.5.1 + night without recognition — 2026-11-29 (`dev_ceravis1.1`)
 
 The owner's call: night recognition did not give good results, so **an
