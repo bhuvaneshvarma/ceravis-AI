@@ -66,6 +66,28 @@ phase is listed here by its code as it lands.
   people leaving. Two cameras must not see the same spot: mask it on one with
   an ignored zone.
 
+- **P0 — the AI switch, and the AI only with a signed-in care recipient.**
+  Every page's header has an orange on/off switch for the AI (a bench in a busy
+  office): off, nothing is analysed — no falls, no-motion, moves, snapshots or
+  person-triggered recording; cameras and live view keep working. Switching off
+  asks first, and a red banner says "AI is OFF" on every page until it is on
+  again; the choice survives a restart. With no care recipient signed in (a
+  clean setup, or after a removal) the AI is off too, since the app server
+  accepts nothing then. The status reports say why (`common/ai_switch.py`,
+  `GET/PUT /api/v1/ai/switch`).
+
+- **1B — an ignored zone drops only a person drawn inside it.** A box is
+  dropped when at least 85% of its area lies inside a zone switched to Ignore
+  (`ignore_zone_min_inside`): a reflection in a mirror, someone on a TV. A
+  person standing in front of the mirror or the TV is larger than it or reaches
+  below it, and is kept (before: the foot point decided, so a person standing
+  in front of a full-length mirror was dropped). "Ignore this zone" is now the
+  orange on/off switch, on the zone being drawn and on every saved zone.
+
+- **P0 — person moving counts the people moving.** "3 people moving in Lounge
+  · 1 other person in view": everyone moving on that camera, and the ones
+  standing still are the others in view.
+
 - **1B — Watch or Ignore, the installer's choice.** Naming a zone, the zones
   page asks "People in this zone: Watch / Ignore", and every saved zone has
   its own Watch / Ignore switch (`Zone.ignored`). Ignoring asks first and

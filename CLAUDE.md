@@ -3,6 +3,14 @@
 Read this first. It records decisions already made, so they are not argued
 again or undone.
 
+## Reminders for the owner (keep until the owner says to remove each)
+
+- **SYSTEM alerts are NOT sent to the app server yet.** A blind camera or a
+  stopped AI must reach the carer as a "SYSTEM" alert, but the Java app server
+  has no SYSTEM alert type: the owner confirms it with the Java team (asked
+  2026-11-29). Remind the owner at the start of every session until it is
+  settled.
+
 ## Working rules (from the owner — always)
 
 - **No attribution, ever,** in commit messages, tag messages or pull request
@@ -61,6 +69,16 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
   (owner, 2026-11-29);
 - sit / stand / walk and the no-transition snapshot: only while exactly ONE
   person is seen (with several, whose posture changed cannot be told apart);
+- "person moving" says how many are moving in the room ("3 people moving in
+  Lounge · 1 other person in view"; owner, 2026-11-29);
+- the AI runs only while a care recipient is signed in AND the AI switch (every
+  page's header) is on (`common/ai_switch.py`): with nobody assigned the app
+  server accepts nothing (owner, 2026-11-29 — replaces review AI-45); off, a
+  red banner says so on every page;
+- a zone is ignored only when the installer switches on "Ignore this zone", and
+  it drops only a person drawn inside it (≥ `ignore_zone_min_inside` of the
+  box) — someone standing in front of a mirror or a TV is kept (owner,
+  2026-11-29); a name only suggests ignoring;
 - room / area moves and "person moving" snapshots: everyone, also with several
   people (a room move is read from timing, `room_transition_max_gap_secs`, and
   claimed only when its origin room is certain: one origin room, a handover in
@@ -72,6 +90,9 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
 
 Identity may come back one day only as an opt-in LABEL that never removes,
 delays or downgrades an alert — never as a gate.
+
+The YOLO26 detection and pose models: the Ultralytics team approved their use
+(owner, 2026-11-29) — the licence question (review AI-15, plan 4A) is closed.
 
 ## Devices
 
