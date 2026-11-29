@@ -13,6 +13,9 @@ place that asks it.
   4. The fall on a bed drawn over the floor is lying down (at bed height),
      drawn in either order.
   5. The zones page's /roles answer.
+  6. The installer's choice decides: "ignore" always ignores, "watch" never
+     does whatever the name; a zone saved before the choice is read from its
+     name as before; a name with an ignore word only suggests it.
 
 Run:  PYTHONPATH=edge python tests/test_zone_roles.py
 """
@@ -37,9 +40,12 @@ class _Zones:
     def get_for_camera(self, cam): return [z for z in self._z if z["camera_id"] == cam]
 
 
-def zone(name, x1, y1, x2, y2):
-    return {"camera_id": "c", "zone_name": name,
-            "polygon": [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]}
+def zone(name, x1, y1, x2, y2, ignored=None):
+    z = {"camera_id": "c", "zone_name": name,
+         "polygon": [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]}
+    if ignored is not None:
+        z["ignored"] = ignored
+    return z
 
 
 print("1. roles from whole words")
@@ -109,12 +115,56 @@ for order, zones in (("floor first", [floor, bed]), ("bed first", [bed, floor]))
 print("\n5. the zones page's answer")
 from api.zone_routes import zone_name_roles      # noqa: E402
 
-out = zone_name_roles(name=["TV wall", "Bed", "Kitchen"])
+out = zone_name_roles(name=["TV wall", "Bed", "Kitchen"], ignored=[])
 check("each name's role", [z["role"] for z in out["zones"]] == ["ignored", "rest", "area"])
+out = zone_name_roles(name=["TV wall", "Kitchen", "Bed"], ignored=["false", "true", ""])
+check("each name's role with the installer's choice, in order",
+      [z["role"] for z in out["zones"]] == ["area", "ignored", "rest"]
+      and [z["ignored"] for z in out["zones"]] == [False, True, None])
+check("the page is told which names suggest ignoring",
+      [z["suggest_ignore"] for z in out["zones"]] == [True, False, False])
+check("the ignore words are marked as suggestions, the choice is the installer's",
+      out["roles"][0]["chosen"] is True and not any(r["chosen"] for r in out["roles"][1:]))
 check("every role with its words",
       [r["role"] for r in out["roles"]] == ["ignored", "floor", "rest", "area"]
       and "tv" in out["roles"][0]["words"] and "bed" in out["roles"][2]["words"]
       and "chair" not in out["roles"][2]["words"])
+
+print("\n6. the installer's choice decides")
+for name, ignored, want in [
+        ("Kitchen", True, "ignored"), ("Bed", True, "ignored"),
+        ("TV wall", False, "area"), ("Mirror", False, "area"),
+        ("TV floor", False, "floor"), ("Sofa by the TV", False, "rest"),
+        ("TV wall", None, "ignored"), ("Kitchen", None, "area")]:
+    got = zone_roles.role(name, ignored)
+    check(f"{name!r} marked {ignored} -> {want}", got == want, got)
+check("a watched 'TV table' is a height reference again",
+      zone_roles.is_furniture("TV table", False) and not zone_roles.is_furniture("TV table"))
+check("an ignored 'Bed' is no height reference", not zone_roles.is_furniture("Bed", True))
+check("a non-bool choice from a hand-edited file counts as not chosen",
+      zone_roles.role("TV wall", "no") == "ignored" and zone_roles.role("Kitchen", 1) == "area")
+mixed = ZoneResolver(_Zones([zone("Bedroom floor", 0, 0, 1000, 1000),
+                             zone("TV", 600, 100, 800, 300, ignored=False),
+                             zone("Wardrobe mirror", 100, 100, 300, 300, ignored=True),
+                             zone("Old TV", 400, 600, 500, 700)]))
+check("a TV zone marked 'watch' keeps its people and is named",
+      not mixed.is_excluded("c", 700, 200) and mixed.area_for("c", 700, 200) == "TV")
+check("a zone marked 'ignore' drops its people and names nothing",
+      mixed.is_excluded("c", 200, 200) and mixed.area_for("c", 200, 200) == "Bedroom floor")
+check("a zone saved before the choice is read from its name, as before",
+      mixed.is_excluded("c", 450, 650))
+ref = FloorReference(_Zones([zone("Floor", 0, 500, 1000, 1000, ignored=True),
+                             zone("TV table", 300, 200, 500, 400, ignored=False)]))
+fl, furn = ref._polys("c")
+check("the floor reference follows the choice (ignored floor: none; watched TV table: one)",
+      len(fl) == 0 and len(furn) == 1)
+
+from schemas.zone import Zone                    # noqa: E402
+check("a zone without the choice still loads (saved before it existed)",
+      Zone(zone_id="z", camera_id="c", zone_name="Bed", polygon=[[0, 0], [1, 0], [1, 1]]).ignored is None)
+check("the choice is stored with the zone",
+      Zone(zone_id="z", camera_id="c", zone_name="TV", polygon=[[0, 0], [1, 0], [1, 1]],
+           ignored=True).model_dump()["ignored"] is True)
 
 if failures:
     print(f"\n{len(failures)} FAILED: " + "; ".join(failures))

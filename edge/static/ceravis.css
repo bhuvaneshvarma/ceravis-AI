@@ -509,6 +509,35 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
   font-size: 12px; line-height: 1.45; }
 .zone-role:empty { display: none; }
 .zone-role .pill, .zone-legend-row .pill { flex: 0 0 auto; }
+/* Watch / Ignore — the installer's choice for each zone (common/zone_roles.py).
+   Native radios (keyboard and screen-reader ready) drawn as two cards; red is
+   kept for "Ignore", as everywhere on this page. */
+.zone-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.zone-mode-opt { position: relative; display: block; cursor: pointer; }
+.zone-mode-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.zone-mode-body { display: flex; flex-direction: column; gap: 2px; height: 100%;
+  padding: 9px 11px; border: 1.5px solid var(--line); border-radius: 12px; background: #fff;
+  transition: border-color .15s, background .15s, box-shadow .15s; }
+.zone-mode-body b { font-size: 13px; color: var(--navy); }
+.zone-mode-body small { font-size: 11.5px; line-height: 1.35; color: var(--muted); }
+.zone-mode-opt:hover .zone-mode-body { border-color: var(--faint); }
+.zone-mode-opt input:checked + .zone-mode-body { border-color: var(--teal);
+  background: rgba(53,152,157,.07); box-shadow: var(--ring); }
+.zone-mode-opt.is-ignore input:checked + .zone-mode-body { border-color: var(--bad);
+  background: rgba(251,44,54,.05); box-shadow: 0 0 0 4px rgba(251,44,54,.10); }
+.zone-mode-opt.is-ignore input:checked + .zone-mode-body b { color: var(--bad); }
+.zone-mode-opt input:focus-visible + .zone-mode-body { outline: 2px solid var(--teal);
+  outline-offset: 2px; }
+.zone-hint { margin-top: 5px; color: var(--warn); }
+.zone-mini { display: inline-flex; flex: 0 0 auto; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 999px; background: #fff; }
+.zone-mini button { border: 0; background: transparent; cursor: pointer;
+  font: 600 11.5px var(--font-sans); color: var(--muted); padding: 4px 10px; }
+.zone-mini button + button { border-left: 1px solid var(--line); }
+.zone-mini button:hover { color: var(--navy); }
+.zone-mini button.on { background: rgba(53,152,157,.12); color: var(--teal-dim); }
+.zone-mini button.on.is-ignore { background: rgba(251,44,54,.10); color: var(--bad); }
+.zone-mini button:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
 .zone-legend { margin-top: 14px; font-size: 12px; }
 .zone-legend summary { cursor: pointer; color: var(--teal-dim); font-weight: 600; }
 .zone-legend-row { display: flex; gap: 9px; align-items: flex-start; margin-top: 9px;

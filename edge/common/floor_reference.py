@@ -61,9 +61,9 @@ class FloorReference:
             if len(poly) < 3:
                 continue
             arr = np.asarray(poly, dtype=np.int32).reshape(-1, 1, 2)
-            if zone_roles.role(name) == zone_roles.FLOOR:     # whole words
+            if zone_roles.of(z) == zone_roles.FLOOR:          # whole words
                 floor.append(arr)
-            if zone_roles.is_furniture(name):
+            if zone_roles.is_furniture(name, z.get("ignored")):
                 furn.append(arr)
         self._cache[camera_id] = (floor, furn)
         self._cache_at[camera_id] = now

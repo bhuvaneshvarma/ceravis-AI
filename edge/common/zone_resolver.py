@@ -62,7 +62,7 @@ class ZoneResolver:
         drawn over the bedroom floor is "Bed"). An ignored zone names nothing."""
         floor = None
         for z in self._zones_for(camera_id):
-            role = zone_roles.role(z.get("zone_name"))
+            role = zone_roles.of(z)
             if role == zone_roles.IGNORED or not self._contains(z, x, y):
                 continue
             if role != zone_roles.FLOOR:
@@ -73,13 +73,13 @@ class ZoneResolver:
     def is_rest(self, camera_id: str, x: float, y: float) -> bool:
         """(x, y) is inside a rest place (a bed, a sofa — zone_roles.REST),
         whatever other zone it is also in."""
-        return any(zone_roles.role(z.get("zone_name")) == zone_roles.REST
+        return any(zone_roles.of(z) == zone_roles.REST
                    and self._contains(z, x, y) for z in self._zones_for(camera_id))
 
     def is_excluded(self, camera_id: str, x: float, y: float) -> bool:
         """True if (x, y) falls in an IGNORED zone — a drawn region the analytics
         must never treat as a person (a TV, a monitor wall, a framed photo, a
-        mirror). Read from the zone's name, as whole words (zone_roles): "TV
-        wall" is ignored, "Monitoring desk" is not."""
-        return any(zone_roles.role(z.get("zone_name")) == zone_roles.IGNORED
+        mirror): the installer chose "Ignore" for it (zone_roles; a zone saved
+        before that choice existed is read from its name, as whole words)."""
+        return any(zone_roles.of(z) == zone_roles.IGNORED
                    and self._contains(z, x, y) for z in self._zones_for(camera_id))

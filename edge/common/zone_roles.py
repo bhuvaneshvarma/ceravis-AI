@@ -1,21 +1,29 @@
 from __future__ import annotations
 
 """
-What a zone's NAME means to the analytics — the one place that reads it.
+What a zone means to the analytics — the one place that decides it.
 
-A zone is a polygon drawn on a camera and named by the installer (the zones
-page, the setup wizard). Its name, read as WHOLE words (a plural counts:
-"TVs", "couches"; "bedside" is not "bed"), gives it one role, in this order:
+A zone is a polygon drawn on a camera and named by the installer, who also
+chooses on the zones page whether people in it are WATCHED or the area is
+IGNORED (Zone.ignored). It has one role, in this order:
 
-  IGNORED  a TV, a mirror, a poster… (ignore_zone_keywords): a person whose
-           FEET are inside is not a person — the detector drops the box, so
-           nothing downstream (tracking, falls, no-motion, recording) sees it.
-           Never draw one where people walk or sit.
-  FLOOR    the ground (floor_zone_keyword): a fallen person's head lands in it.
-  REST     a bed, couch, sofa, recliner (rest_zone_keywords): lying ON it, at
-           bed height, is "Lying down" (a warning snapshot), not a fall; a fall
-           out of it onto the floor is a fall.
+  IGNORED  chosen "Ignore" (a TV, a mirror, a poster…): a person whose FEET are
+           inside is not a person — the detector drops the box, so nothing
+           downstream (tracking, falls, no-motion, recording) sees it. Never for
+           a place where people walk, sit or lie.
+  FLOOR    the ground, by name (floor_zone_keyword): a fallen person's head
+           lands in it.
+  REST     a bed, couch, sofa, recliner, by name (rest_zone_keywords): lying ON
+           it, at bed height, is "Lying down" (a warning snapshot), not a fall;
+           a fall out of it onto the floor is a fall.
   AREA     any other name: a place.
+
+Ignoring is the installer's choice, never a guess from a name: a zone marked
+"watch" is never ignored whatever it is called, and one marked "ignore" always
+is. A name with an ignore word (ignore_zone_keywords: "TV wall", "Mirror") only
+SUGGESTS it on the page — and decides it for a zone saved before the choice
+existed (ignored unset), exactly as it did then. Names are read as WHOLE words
+(a plural counts: "TVs", "couches"; "bedside" is not "bed").
 
 Every zone that is not ignored is a place named in the alert and snapshot texts
 ("Fall detected in Bedroom (Bed)"). A furniture name (furniture_zone_keywords —
@@ -23,7 +31,7 @@ a bed, a table, a chair…) also gives the fall test a height reference.
 
 Readers: common/zone_resolver.py (ignored, rest, the place to name),
 common/floor_reference.py (floor, furniture), api/zone_routes.py (the zones
-page shows each zone's role, and the role of a name as it is typed).
+page shows each zone's role, and the role a name and choice will give).
 """
 
 import re
@@ -36,8 +44,8 @@ IGNORED, FLOOR, REST, AREA = "ignored", "floor", "rest", "area"
 # role -> (label, what it does) — the zones page shows exactly these words.
 _MEANING = {
     IGNORED: ("Ignored",
-              "Nobody with their feet inside it is detected: for a TV, a mirror or "
-              "a picture of people. Never draw it where people walk or sit."),
+              "Nobody with their feet inside it is detected — no falls, no alerts "
+              "there. For a TV, a mirror or a picture of people only."),
     FLOOR: ("Floor",
             "The ground: a fall is confirmed when the head reaches it. Named in "
             "alert and snapshot texts."),
@@ -64,9 +72,9 @@ def _named(words: frozenset[str], keywords: tuple[str, ...]) -> bool:
 
 
 @lru_cache(maxsize=512)
-def _role(name: str, ignore: str, floor: str, rest: str) -> str:
+def _role(name: str, ignored: bool | None, ignore: str, floor: str, rest: str) -> str:
     words = _words(name)
-    if _named(words, _keywords(ignore)):
+    if ignored is True or (ignored is None and _named(words, _keywords(ignore))):
         return IGNORED
     if _named(words, _keywords(floor)):
         return FLOOR
@@ -75,36 +83,53 @@ def _role(name: str, ignore: str, floor: str, rest: str) -> str:
     return AREA
 
 
-def role(name: str | None) -> str:
-    """IGNORED, FLOOR, REST or AREA for a zone name (the settings are read on
-    every call, so a changed keyword list applies at once)."""
-    return _role(name or "", settings.ignore_zone_keywords,
-                 settings.floor_zone_keyword, settings.rest_zone_keywords)
+def role(name: str | None, ignored: bool | None = None) -> str:
+    """IGNORED, FLOOR, REST or AREA for a zone's name and the installer's
+    ignore choice (None = not chosen: the name decides). The settings are read
+    on every call, so a changed keyword list applies at once."""
+    return _role(name or "", ignored if isinstance(ignored, bool) else None,
+                 settings.ignore_zone_keywords, settings.floor_zone_keyword,
+                 settings.rest_zone_keywords)
 
 
-def is_furniture(name: str | None) -> bool:
+def of(zone: dict) -> str:
+    """The role of a stored zone (a zones.json entry)."""
+    return role(zone.get("zone_name"), zone.get("ignored"))
+
+
+def suggests_ignore(name: str | None) -> bool:
+    """The name reads like a screen, a mirror or a picture — the page proposes
+    "Ignore" for it."""
+    return _named(_words(name or ""), _keywords(settings.ignore_zone_keywords))
+
+
+def is_furniture(name: str | None, ignored: bool | None = None) -> bool:
     """A height reference for the fall test (furniture_zone_keywords). An
     ignored zone never is one."""
-    return (role(name) != IGNORED
+    return (role(name, ignored) != IGNORED
             and _named(_words(name or ""), _keywords(settings.furniture_zone_keywords)))
 
 
-def describe(name: str | None) -> dict:
-    """A zone name as the zones page shows it."""
-    r = role(name)
+def describe(name: str | None, ignored: bool | None = None) -> dict:
+    """A zone's name and ignore choice as the zones page shows them."""
+    r = role(name, ignored)
     label, note = _MEANING[r]
-    return {"name": name or "", "role": r, "label": label, "note": note,
-            "named_in_texts": r != IGNORED, "height_reference": is_furniture(name)}
+    return {"name": name or "", "ignored": ignored if isinstance(ignored, bool) else None,
+            "role": r, "label": label, "note": note,
+            "named_in_texts": r != IGNORED, "height_reference": is_furniture(name, ignored),
+            "suggest_ignore": suggests_ignore(name)}
 
 
 def legend() -> list[dict]:
-    """Every role, what it does, and the words that give it."""
+    """Every role, what it does, and the words that give it (for IGNORED, the
+    words that SUGGEST it — the installer chooses)."""
     words = {IGNORED: _keywords(settings.ignore_zone_keywords),
              FLOOR: _keywords(settings.floor_zone_keyword),
              REST: _keywords(settings.rest_zone_keywords),
              AREA: ()}
     return [{"role": r, "label": _MEANING[r][0], "note": _MEANING[r][1],
-             "words": list(words[r])} for r in (IGNORED, FLOOR, REST, AREA)]
+             "words": list(words[r]), "chosen": r == IGNORED}
+            for r in (IGNORED, FLOOR, REST, AREA)]
 
 
 def height_words() -> list[str]:
