@@ -152,6 +152,13 @@ phase is listed here by its code as it lands.
   unless told otherwise (`--power-mode`): the bench counted ~10,800
   over-current events in 3 days at 25W, the board slowing itself.
 
+- **1G — the device keeps its own load history.** Once a minute the app
+  writes one journal line: CPU (average and busiest core), GPU, RAM, the
+  hottest sensor, board power, and each AI stage's inferences a second over
+  that minute (`journalctl -u ceravis | grep "load:"`, see `edge/LOGS.md`).
+  Nothing kept the load of a past hour since the fleet agent's health.jsonl
+  went (2026-11-23). `SYSTEM_LOAD_LOG_SECS` (60; 0 = off).
+
 - **1G — each person posed on their own crop.** When posing the whole frame
   would shrink it 3 times or more (the 4K and 1440p cameras), each person is
   posed on their own padded crop — the close-up 1.1 gave only the locked care

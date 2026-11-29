@@ -52,6 +52,18 @@ journalctl -u NetworkManager -n 100 --no-pager          # the hotspot and the Et
 journalctl -k -n 100 --no-pager                         # the kernel (disk, memory, Wi-Fi driver)
 ```
 
+How hard the device worked, minute by minute (the application writes both):
+
+```bash
+journalctl -u ceravis --since "-2 h" --no-pager | grep "load:"        # CPU, GPU, RAM, temperature, power, AI speed
+journalctl -u ceravis --since "-2 h" --no-pager | grep "fps=.*frames="  # each camera's frame rate
+```
+
+A `load:` line reads `cpu=33% (busiest core 61%) gpu=52% ram=2510/7620MB
+temp=57C power=9.6W | detection=7.9/s pose=11.6/s`: the board's load at that
+moment and each AI stage's inferences a second over the past minute (0/s when
+nobody was in view). `SYSTEM_LOAD_LOG_SECS` sets the interval (60; 0 = off).
+
 ## States
 
 Every part — the device, the hardware, the networks, each service, each camera —

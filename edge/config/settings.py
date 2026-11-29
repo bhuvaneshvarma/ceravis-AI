@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     # Warn when the hottest sensor (junction, CPU or GPU) reaches this. The
     # Orin slows itself near 99 °C; the warning comes early enough to act.
     thermal_warn_c: float = 85.0
+    # One journal line ("load: cpu=.. gpu=.. | detection=../s pose=../s") this
+    # often: the device's own history of how hard it worked. 0 = never.
+    system_load_log_secs: float = 60.0
 
     # ---- Ingestion (RTSP) -------------------------------------------
     # This is the AI's frame path and nothing else's — no viewer is ever served

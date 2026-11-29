@@ -108,7 +108,7 @@ class Pipeline:
 
         # ---- monitoring --------------------------------------------
         metrics_registry = MetricsRegistry()
-        system_monitor = SystemMonitor()
+        system_monitor = SystemMonitor(metrics_registry)
         system_monitor.start()
         self._system_monitor = system_monitor
 

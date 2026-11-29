@@ -50,12 +50,22 @@ class SystemMonitor:
     every 2s, and the over-current counters. `problems()` turns them into plain
     warnings (too hot, over-current) for the status page and the logs.
 
+    Once every system_load_log_secs it also writes ONE journal line with the
+    board's load and the AI's speed over that same span (each pipeline's
+    inferences a second, counted, not the last burst's rate) — the device's own
+    history of how hard it worked; each camera's frame rate has its own line
+    (ingestion). Before this nothing kept the load of a past hour (the per-
+    minute health.jsonl left with the fleet agent, 2026-11-23).
+
     On non-Jetson hosts it returns empty stats — safe in dev.
     """
 
     POLL_SECS = 2.0
 
-    def __init__(self) -> None:
+    def __init__(self, metrics_registry=None) -> None:
+        self._metrics = metrics_registry
+        self._load_at = 0.0                   # monotonic time of the last load line
+        self._load_totals: dict[str, int] = {}
         self._lock = threading.Lock()
         self._stats: dict = {}
         self._proc: subprocess.Popen | None = None
@@ -167,6 +177,33 @@ class SystemMonitor:
         with self._lock:
             self._stats = stats
         self._log_changes()
+        self._log_load(stats)
+
+    def _log_load(self, s: dict) -> None:
+        """One journal line every system_load_log_secs: CPU (average and the
+        busiest core), GPU, RAM, the hottest sensor, board power, and each AI
+        pipeline's inferences a second over the span since the last line."""
+        now = time.monotonic()
+        span = now - self._load_at
+        if settings.system_load_log_secs <= 0 or span < settings.system_load_log_secs:
+            return
+        first = self._load_at == 0.0
+        self._load_at = now
+        speeds = []
+        for m in sorted(self._metrics.snapshot_all() if self._metrics else [],
+                        key=lambda m: m["name"]):
+            done = m.get("total", 0) - self._load_totals.get(m["name"], 0)
+            self._load_totals[m["name"]] = m.get("total", 0)
+            if not first:
+                speeds.append(f"{m['name']}={done / span:.1f}/s")
+        cores = s.get("cpu_pct_per_core") or [0.0]
+        hottest = max((s.get(k) or 0.0) for k in
+                      ("junction_temp_c", "cpu_temp_c", "gpu_temp_c"))
+        logger.info("load: cpu=%s%% (busiest core %s%%) gpu=%s%% ram=%s/%sMB "
+                    "temp=%.0fC power=%sW%s",
+                    s.get("cpu_pct_avg"), max(cores), s.get("gpu_pct"),
+                    s.get("ram_used_mb"), s.get("ram_total_mb"), hottest,
+                    s.get("power_in_w"), (" | " + " ".join(speeds)) if speeds else "")
 
     def problems(self) -> list[str]:
         """Plain warnings for what is wrong right now (empty = fine)."""
