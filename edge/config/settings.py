@@ -378,22 +378,18 @@ class Settings(BaseSettings):
     # this IoU, paired one to one with everyone it could belong to.
     pose_match_min_iou: float = 0.2
 
-    # ---- Person-moving snapshots (rules/person_motion_rule.py) --------
-    # A snapshot of anyone who is MOVING — everyone is "a person" (2.0).
-    # Motion is the trigger, not the clock: someone asleep on the sofa sends
-    # nothing, someone walking around is seen.
+    # ---- Person moving (rules/person_motion_rule.py) ------------------
+    # With TWO OR MORE people in view, one merged snapshot when people change
+    # posture (standing, sitting, walking, lying), held for
+    # posture_event_dwell_secs — a hand movement changes no posture and sends
+    # nothing (owner, 2026-11-30). With one person, PostureRule narrates.
     person_motion_snapshots_enabled: bool = True
-    # Box-centre displacement as a fraction of box HEIGHT. Normalising by
-    # height is what lets one threshold work at both ends of a room.
-    person_motion_frac: float = 0.04
-    # M-of-N, not N-consecutive: real movement is intermittent (someone pauses
-    # mid-stride) while box jitter is independent tick to tick and cancels.
-    person_motion_window: int = 5
-    person_motion_hits: int = 2
-    # At most ONE snapshot per this many seconds PER CAMERA, however many
-    # people are moving in that room (the least-recently-captured person takes
-    # the slot). Per camera, not per track: a busy room or one tracker ID
-    # switch would otherwise restart a per-track clock. Also caps outbox load.
+    # The first change opens a burst; changes on every camera in the next
+    # this many seconds join it, so the home's movement is ONE alert.
+    person_motion_gather_secs: float = 5.0
+    # At most ONE person-moving alert per this many seconds OVERALL, all
+    # cameras merged; changes in between are not saved up (the alert is about
+    # the moment its photo shows). Also caps outbox load.
     # Override on a device with PERSON_MOTION_INTERVAL_SECS in jetson.env.
     person_motion_interval_secs: float = 60.0
 

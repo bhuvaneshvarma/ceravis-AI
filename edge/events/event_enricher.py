@@ -5,7 +5,7 @@ from pathlib import Path
 
 import cv2
 
-from alerts.alert_format import describe
+from alerts.alert_format import describe, place
 from common import clock, event_snapshots
 from common.zone_resolver import ZoneResolver
 from config.settings import settings
@@ -82,6 +82,7 @@ class EventEnricher:
         event.severity = severity
         event.title = title
         event.co_present = self._co_present(event, ctx)
+        self._name_other_rooms(event)
         # The ONE wording (alerts.alert_format) — the same text the cloud gets.
         event.message = describe(event)
 
@@ -121,6 +122,24 @@ class EventEnricher:
         if others == 0:
             return None
         return f"{others} other {'person' if others == 1 else 'people'} in view"
+
+    def _name_other_rooms(self, event: Event) -> None:
+        """Person moving: the other rooms of the same merged alert, by name
+        ("1 moving in Living Room"). A camera in the SAME room adds to this
+        room's count instead of being listed as somewhere else."""
+        counts = event.moving_elsewhere
+        if not counts:
+            return
+        rooms: dict[str, int] = {}
+        for camera_id, n in counts.items():
+            cam = self._cams.get_by_id(camera_id)
+            room = (cam.room_name if cam is not None else "") or camera_id
+            if room == event.room_name:
+                event.people = (event.people or 1) + n
+            else:
+                rooms[room] = rooms.get(room, 0) + n
+        event.detail = " · ".join(
+            f"{n} moving in {place(room)}" for room, n in rooms.items()) or None
 
 
     # ---- helpers -----------------------------------------------------

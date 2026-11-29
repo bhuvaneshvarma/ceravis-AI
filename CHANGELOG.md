@@ -167,6 +167,18 @@ phase is listed here by its code as it lands.
   carer bending over someone never lends them a skeleton. A 1280x720 frame is
   posed whole.
 
+- **1H — "person moving" only when people change posture** (owner,
+  2026-11-30). It fired on any box movement — a hand, a lean — once a minute
+  per camera, also for one person alone. Now it is sent only while two or
+  more people are in view (with one, the sit / stand / walk events speak),
+  only for a posture change — standing, sitting, walking, lying — held 3 s
+  (the same check the one-person events use, `PostureChanges`), and the whole
+  home is one alert: the changes on every camera within 5 s
+  (`person_motion_gather_secs`), its photo from the busiest room ("2 people
+  moving in Lounge · 1 moving in Living Room"), at most one a minute overall
+  (`PERSON_MOTION_INTERVAL_SECS`). A lying down whose fall already alerted is
+  not counted again. `person_motion_frac`, `_window` and `_hits` are gone.
+
 - **3F — the device key changes only for a new care recipient** (owner,
   2026-11-29). A randomId from sendOtp is taken only at the first sign-in,
   after the care recipient was removed, at a hand-over, or by a device with

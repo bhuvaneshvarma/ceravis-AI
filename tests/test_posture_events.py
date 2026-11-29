@@ -95,7 +95,7 @@ check("standing_up after it held", out == ["standing_up"])
 print("\n4. the person is remembered, not the tracker's id")
 for tid in range(2, 50):
     see(ctx, rule, Posture.STANDING, track=tid)
-check("state holds one entry, not 49", len(rule._state) == 1)
+check("state holds one entry, not 49", len(rule._changes._state) == 1)
 out = []
 for i in range(8):                       # sits down while the id keeps switching
     out += see(ctx, rule, Posture.SITTING, track=100 + i)
@@ -117,7 +117,7 @@ out = []
 for _ in range(8):
     out += see(ctx, rule, Posture.SITTING)                  # sits while another is seen
 check("two people seen: their sitting down is not narrated", out == [])
-check("…and nothing is remembered", rule._state == {} and rule._pending == {})
+check("…and nothing is remembered", rule._changes._state == {} and rule._changes._pending == {})
 ctx.others = []
 out = []
 for _ in range(8):

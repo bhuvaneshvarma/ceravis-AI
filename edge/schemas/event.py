@@ -42,10 +42,15 @@ class Event(BaseModel):
     # ("No motion for 1 h 2 min") instead of a snapshot counter. Transient.
     duration_secs: float | None = None
 
-    # How many people the event is about — person moving: everyone moving on
-    # that camera at that instant ("3 people moving in Lounge"). None = one.
-    # Set by the rule. Transient.
+    # How many people the event is about — person moving: everyone on that
+    # camera who changed posture in the burst ("3 people moving in Lounge").
+    # None = one. Set by the rule. Transient.
     people: int | None = None
+
+    # Person moving only: how many changed posture on the OTHER cameras in the
+    # same burst, by camera id — one merged alert for the whole home. The
+    # enricher names their rooms ("1 moving in Living Room"). Transient.
+    moving_elsewhere: dict[str, int] | None = None
 
     # Who ELSE was in frame at this instant, as an operator-facing phrase
     # ("1 other person in view"). Filled by EventEnricher from the live track

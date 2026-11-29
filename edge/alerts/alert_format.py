@@ -91,12 +91,15 @@ def headline(event) -> str:
         people = getattr(event, "people", None) or 1
         if et == "person_motion_snapshot" and people > 1:
             title = f"{people} people moving"
+            zone = ""                    # one person's area is not all of theirs
         where = f"{room} ({zone})" if room and zone else room or zone
         text = f"{title} in {where}" if where else title
         if et == "no_transition_snapshot" and event.detail:
             text += f" · still {event.detail}"          # the posture held
     if event.co_present:
         text += f" · {event.co_present}"
+    if et == "person_motion_snapshot" and event.detail:
+        text += f" · {event.detail}"                 # the other rooms, merged
     return text
 
 

@@ -962,3 +962,9 @@ class PostureTracker:
             return False
         self._last_fall[key] = now
         return True
+
+    def fall_alerted(self, camera_id: str, track_id: int) -> bool:
+        """This person's fall (or lying down) has alerted and they have not got
+        up since: FallRule's alert already reports that moment."""
+        st = self._state.get((camera_id, track_id))
+        return bool(st is not None and st.fall_alerted)

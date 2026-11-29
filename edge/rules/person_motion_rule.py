@@ -1,155 +1,131 @@
 from __future__ import annotations
 
 """
-Snapshots of people while they are MOVING — everyone is "a person" (2.0).
+"Person moving" — with SEVERAL people in view, ONE merged snapshot when people
+change posture (owner, 2026-11-30).
 
-Motion is the trigger, not the clock: someone asleep on the sofa sends nothing,
-someone walking around is seen. With several people in the home this keeps the
-activity picture that the one-person posture events cannot give (owner,
-2026-11-28).
+With one person in view, PostureRule narrates each change ("Sat down",
+"Started walking"). With two or more, whose posture changed cannot be told
+apart reliably, so this rule says instead how many people moved, room by room,
+in ONE alert:
 
-Three gates, each answering a different way this can go wrong:
+    "2 people moving in Lounge · 1 moving in Living Room"
 
-  FRESH       a track from a frozen buffer is not somebody standing there;
-              idle cameras keep their last TrackResult forever.
-  MOVING      scale-normalised box displacement over a short window, with
-              M-of-N hysteresis so one noisy box is not "motion".
-  BIG ENOUGH  the person's box covers at least record_min_person_area_frac of
-              the frame — the recorder's own "this is someone" bar, so a figure
-              too small to see in the picture is not sent as evidence.
+Moving means a posture CHANGE between standing, sitting, walking and lying
+(the FALLEN label), held for posture_event_dwell_secs — the same confirmation
+PostureRule uses (PostureChanges), so a brief flip is nothing. A hand
+movement, a lean or a turn of the head changes no posture and sends nothing;
+a first sighting is not a change. A lying down whose fall (or lying-down)
+alert already went out is not counted again: falls alert for everyone,
+separately (FallRule).
 
-And one budget: at most ONE snapshot per `person_motion_interval_secs` PER
-CAMERA (default 60 s), however many people move in that room and however often
-the tracker re-numbers them — a per-track limit cannot bound volume, since one
-id switch mints a fresh "never snapped" track. When several people are eligible
-on one camera in the same tick, the one photographed least recently takes the
-slot, so two people walking around alternate instead of one being captured
-forever. The rule engine drops this snapshot when the same camera produced
-another event in the same tick: one moment, one picture.
+One alert per burst, at most one per person_motion_interval_secs overall:
+the first confirmed change opens a burst; changes on every camera in the next
+person_motion_gather_secs join it; then ONE event goes out, its photo from the
+busiest room (the most people moving there). Changes during the cooldown after
+it are not saved up — the alert is about the moment its photo shows. The rule
+engine drops it when the same camera produced another event in the same tick:
+one moment, one picture.
 """
 
 import time
 import uuid
-from collections import deque
+from collections import Counter
 
 from common import clock
 from config.settings import settings
+from pose.posture_classifier import Posture
+from rules.posture_rule import PostureChanges
 from rules.rule_context import RuleContext
 from schemas.event import Event
 
 
 class PersonMotionRule:
-    """Motion-gated snapshots of anyone moving, one per interval per camera."""
+    """One merged snapshot of posture changes while several people are seen."""
 
     def __init__(self) -> None:
-        # (camera_id, track_id) -> state. Pruned against the live track set every
-        # tick — a per-track dict keyed on a rising track_id is the leak shape
-        # that already bit PostureBuffer.
-        self._boxes: dict[tuple, tuple] = {}        # last seen box centre
-        self._moves: dict[tuple, deque] = {}        # recent moving/still verdicts
-        self._last_snap: dict[tuple, float] = {}    # monotonic, per track (fairness)
-        self._last_cam: dict[str, float] = {}       # monotonic, per-camera budget
+        # Keyed (camera_id, track_id): with several people, each is followed on
+        # their own. Forgotten once unseen longer than the tracker keeps a lost
+        # track — someone hidden for a moment comes back under the same id.
+        self._changes = PostureChanges()
+        self._seen: dict[tuple, float] = {}      # key -> monotonic, last seen
+        self._burst: dict[tuple, float] = {}     # key -> monotonic of its change
+        self._burst_at: float | None = None      # monotonic, the burst opened
+        self._last_sent = float("-inf")          # monotonic, the overall budget
 
     # ---- main ---------------------------------------------------------
     def evaluate(self, ctx: RuleContext) -> list[Event]:
         if not settings.person_motion_snapshots_enabled:
             return []
         now = clock.now()
-        candidates: list[tuple] = []
-        seen: set[tuple] = set()
+        mono = time.monotonic()
+        people = ctx.people(now)
 
-        for camera_id, result in ctx.fresh_tracks(now).items():
-            frame_area = self._frame_area(ctx, camera_id)
-            for track in result.tracks:
-                key = (camera_id, track.track_id)
-                seen.add(key)
-                if not ctx.is_person(camera_id, track):
-                    continue
-                if not self._moving(key, track.bbox):
-                    continue
-                if not self._big_enough(track.bbox, frame_area):
-                    continue
-                candidates.append(key)
-
-        self._prune(seen)
-        events: list[Event] = []
-        for camera_id in {cam for cam, _ in candidates}:
-            if not self._due(camera_id):
+        changed: list[tuple] = []
+        for s in people:
+            key = (s.camera_id, s.track.track_id)
+            self._seen[key] = mono
+            if self._changes.confirm(key, s.posture, mono) is None:
                 continue
-            # Fairness: the person photographed least recently (never = first);
-            # the text counts everyone moving here ("3 people moving in Lounge").
-            movers = [k for k in candidates if k[0] == camera_id]
-            _, track_id = min(movers, key=lambda k: self._last_snap.get(k, float("-inf")))
-            self._mark((camera_id, track_id))
-            events.append(Event(
-                event_id=str(uuid.uuid4()),
-                event_type="person_motion_snapshot",
-                camera_id=camera_id,
-                room_name="",                      # filled by EventEnricher
-                timestamp=now.isoformat(),
-                track_id=track_id,
-                people=len(movers),
-            ))
-        return events
+            if s.posture == Posture.FALLEN and ctx.posture_tracker.fall_alerted(*key):
+                continue                       # the fall alert reports that moment
+            changed.append(key)
+        self._forget(mono)
 
-    # ---- motion --------------------------------------------------------
-    def _moving(self, key: tuple, bbox) -> bool:
-        """Scale-normalised displacement with M-of-N hysteresis.
+        # In view: everyone seen within the time the tracker keeps a lost track,
+        # so one missed detection does not end a burst.
+        if len(self._seen) < 2:
+            # One person: PostureRule narrates. A burst is about several people
+            # seen together, so one that has dropped to one is dropped.
+            self._burst.clear()
+            self._burst_at = None
+            return []
+        if mono - self._last_sent < settings.person_motion_interval_secs:
+            return []                          # cooldown: changes are not saved up
+        for key in changed:
+            self._burst[key] = mono
+        if self._burst and self._burst_at is None:
+            self._burst_at = mono
+        if self._burst_at is None or mono - self._burst_at < settings.person_motion_gather_secs:
+            return []
 
-        Normalising by box HEIGHT is what makes one threshold work at both ends
-        of a room: a person near the camera covers far more pixels per step than
-        the same stride at the far wall. M-of-N rather than N-consecutive because
-        real movement is intermittent — someone pauses mid-stride — while box
-        jitter is independent tick to tick and cancels."""
-        cur = ((bbox.x1 + bbox.x2) / 2.0, (bbox.y1 + bbox.y2) / 2.0)
-        h = max(1.0, bbox.y2 - bbox.y1)
-        prev = self._boxes.get(key)
-        self._boxes[key] = cur
+        movers = list(self._burst)             # still in view: _forget kept them
+        self._burst.clear()
+        self._burst_at = None
+        if not movers:
+            return []
+        self._last_sent = mono
+        return [self._event(movers, self._seen, now)]
 
-        win = self._moves.get(key)
-        if win is None or win.maxlen != settings.person_motion_window:
-            win = deque(win or (), maxlen=max(1, settings.person_motion_window))
-            self._moves[key] = win
-        if prev is None:
-            return False                           # first sighting is not motion
-
-        moved = (((cur[0] - prev[0]) ** 2 + (cur[1] - prev[1]) ** 2) ** 0.5) / h
-        win.append(1 if moved >= settings.person_motion_frac else 0)
-        return sum(win) >= settings.person_motion_hits
-
-    # ---- size ----------------------------------------------------------
+    # ---- the one event --------------------------------------------------
     @staticmethod
-    def _frame_area(ctx: RuleContext, camera_id: str) -> float | None:
-        fd = ctx.frames.get(camera_id) if ctx.frames is not None else None
-        if fd is None:
-            return None
-        h, w = fd.frame.shape[:2]
-        return float(h * w) if h and w else None
-
-    @staticmethod
-    def _big_enough(bbox, frame_area: float | None) -> bool:
-        """The recorder's own bar for "this is someone": no frame to measure
-        against means no gate, never a block."""
-        if not frame_area:
-            return True
-        area = max(0.0, bbox.x2 - bbox.x1) * max(0.0, bbox.y2 - bbox.y1)
-        return area / frame_area >= settings.record_min_person_area_frac
-
-    # ---- rate limit ----------------------------------------------------
-    def _due(self, camera_id: str) -> bool:
-        """ONE budget per camera: a snapshot at most every interval seconds.
-        Bounds volume absolutely, so a busy hallway can never crowd a fall
-        alert out of the outbox's sliding window."""
-        last = self._last_cam.get(camera_id, float("-inf"))
-        return (time.monotonic() - last) >= settings.person_motion_interval_secs
-
-    def _mark(self, key: tuple) -> None:
-        now = time.monotonic()
-        self._last_snap[key] = now                 # fairness between people
-        self._last_cam[key[0]] = now               # that camera's budget
+    def _event(movers: list[tuple], in_view_keys, now) -> Event:
+        """The photo comes from the busiest room: the most people moving there,
+        then the most people in view; the other cameras ride along as counts."""
+        per_cam: dict[str, list[int]] = {}
+        for camera_id, track_id in movers:     # in the order they moved
+            per_cam.setdefault(camera_id, []).append(track_id)
+        in_view = Counter(camera_id for camera_id, _ in in_view_keys)
+        camera_id = max(per_cam, key=lambda c: (len(per_cam[c]), in_view[c]))
+        here = per_cam.pop(camera_id)
+        return Event(
+            event_id=str(uuid.uuid4()),
+            event_type="person_motion_snapshot",
+            camera_id=camera_id,
+            room_name="",                      # filled by EventEnricher
+            timestamp=now.isoformat(),
+            track_id=here[-1],                 # the latest to move here
+            people=len(here),
+            moving_elsewhere={c: len(t) for c, t in per_cam.items()} or None,
+        )
 
     # ---- housekeeping --------------------------------------------------
-    def _prune(self, seen: set) -> None:
-        for store in (self._boxes, self._moves, self._last_snap):
-            for key in [k for k in store if k not in seen]:
-                store.pop(key, None)
+    def _forget(self, mono: float) -> None:
+        """Track ids only grow: drop everyone unseen longer than the tracker
+        keeps a lost track."""
+        gone = [k for k, t in self._seen.items() if mono - t > settings.tracker_lost_secs]
+        for key in gone:
+            self._seen.pop(key, None)
+            self._burst.pop(key, None)
+        if gone:
+            self._changes.keep(self._seen)

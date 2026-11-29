@@ -85,8 +85,11 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
   the locked care recipient; a 1280x720 frame is posed whole;
 - sit / stand / walk and the no-transition snapshot: only while exactly ONE
   person is seen (with several, whose posture changed cannot be told apart);
-- "person moving" says how many are moving in the room ("3 people moving in
-  Lounge · 1 other person in view"; owner, 2026-11-29);
+- "person moving" (owner, 2026-11-30): only while TWO OR MORE people are in
+  view, only for a posture change (standing, sitting, walking, lying) held
+  3 s — never a hand movement — and the whole home in ONE alert, its photo
+  from the busiest room ("2 people moving in Lounge · 1 moving in Living
+  Room"), at most one a minute overall;
 - the AI runs only while a care recipient is signed in on the DEVICE (its
   account, kept until the recipient is removed — a browser's sign-in or its
   15-minute idle sign-out changes nothing) AND the AI switch on the AI monitor
@@ -96,7 +99,7 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
   it drops only a person drawn inside it (≥ `ignore_zone_min_inside`, 95%,
   of the box) — someone standing in front of a mirror or a TV is kept (owner,
   2026-11-29); a name only suggests ignoring;
-- room / area moves and "person moving" snapshots: everyone, also with several
+- room / area moves: everyone, also with several
   people (a room move is read from timing, `room_transition_max_gap_secs`, and
   claimed only when its origin room is certain: one origin room, a handover in
   the same tick at most, never a camera going blind; no two cameras may see the

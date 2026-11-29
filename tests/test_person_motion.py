@@ -1,17 +1,21 @@
 """
-Person-moving snapshots — everyone is "a person" (2.0).
+Person moving — with two or more people in view, ONE merged snapshot when
+people change posture (owner, 2026-11-30).
 
-  1. a MOVING person triggers a snapshot; a STILL one does not (motion is the
-     trigger, not the clock);
-  2. EVERYONE counts — there is no recipient to leave out;
-  3. a figure too small to see is not sent (the recorder's own size bar);
-  4. several people share a camera's budget fairly, ONE per interval PER CAMERA;
-  5. it is a cloud SNAPSHOT type, titled, never an alert, and nothing gates it;
-     one event that fails to publish never stops the ones after it;
-  6. one frame produces ONE picture: the ambient snapshot gives way;
-  7. the text counts the others in view, and never names anyone;
-  8. it says how many are moving: "3 people moving in Lounge", and the still
-     ones are the others in view.
+  1. only a posture CHANGE counts: a hand movement, a first sighting and a
+     brief flip send nothing;
+  2. with one person in view nothing is sent (PostureRule narrates), and a
+     burst that drops to one person is dropped;
+  3. every camera's changes in a burst are ONE alert, its photo from the
+     busiest room;
+  4. at most one per interval OVERALL; changes in the cooldown are not saved up;
+  5. a lying down whose fall already alerted is not counted again; getting up
+     is a change;
+  6. a titled cloud SNAPSHOT, never an alert, and nothing gates it; one event
+     that fails to publish never stops the ones after it;
+  7. one frame produces ONE picture: the snapshot gives way;
+  8. the text counts the movers room by room and the others in view, and never
+     names anyone.
 
 Run:  PYTHONPATH=edge python tests/test_person_motion.py
 """
@@ -19,25 +23,23 @@ import io
 import pathlib
 import sys
 import time
-
-import numpy as np
+from types import SimpleNamespace as NS
 
 from common import clock
-from config.settings import settings
-
-settings.person_motion_interval_secs = 0.05      # test scale
-
-from detection.detection_schema import BoundingBox        # noqa: E402
-from ingestion.frame_buffer import FrameBuffer            # noqa: E402
-from rules.person_motion_rule import PersonMotionRule     # noqa: E402
-from rules.rule_context import RuleContext                # noqa: E402
-from tracking.track_buffer import TrackBuffer             # noqa: E402
-from tracking.track_schema import Track, TrackResult      # noqa: E402
-
+from config.settings import Settings, settings
+from pose.posture_classifier import Posture
+from rules import person_motion_rule
+from rules.person_motion_rule import PersonMotionRule
 
 failures: list[str] = []
-_FID = [0]
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+NOW = [1000.0]
+person_motion_rule.time = NS(monotonic=lambda: NOW[0])   # a clock the test drives
+settings.posture_event_dwell_secs = 3.0
+settings.person_motion_gather_secs = 5.0
+settings.person_motion_interval_secs = 60.0
+
+S, SIT, W, F = Posture.STANDING, Posture.SITTING, Posture.WALKING, Posture.FALLEN
 
 
 def check(label: str, ok: bool, detail: str = "") -> None:
@@ -46,106 +48,125 @@ def check(label: str, ok: bool, detail: str = "") -> None:
         failures.append(label)
 
 
-def _world(frame_px=None):
-    """frame_px=(w, h): give each camera a frame of that size, so the size bar
-    can be judged; None = no frames (the gate stands aside)."""
-    tracks = TrackBuffer()
-    frames = FrameBuffer() if frame_px else None
-    ctx = RuleContext(frames=frames, detections=None, tracks=tracks, poses=None,
-                      postures=None, posture_tracker=None)
-    return ctx, tracks, frames, frame_px
+class Home:
+    """Who is seen, where, in which posture; whose fall has alerted."""
+
+    def __init__(self, **people) -> None:
+        self.people = dict(people)       # "camA_1" -> Posture
+        self.alerted: set = set()
+        self.posture_tracker = NS(fall_alerted=lambda c, t: (c, t) in self.alerted)
+
+    def __call__(self, _now):            # ctx.people(now)
+        out = []
+        for key, posture in self.people.items():
+            cam, tid = key.rsplit("_", 1)
+            out.append(NS(camera_id=cam, track=NS(track_id=int(tid)), posture=posture))
+        return out
 
 
-def _tick(bufs, people, cam="camA", box=(90, 300)):
-    """people: {track_id: x_offset}. Boxes are 90x300 by default, so a 12px step
-    is 0.04 of the box height — exactly the motion threshold."""
-    ctx, tracks, frames, frame_px = bufs
-    now = clock.now()
-    _FID[0] += 1
-    fid = _FID[0]
-    if frames is not None:
-        frames.update(cam, np.zeros((frame_px[1], frame_px[0], 3), np.uint8), fid, now, 10.0)
-    out = [Track(track_id=tid, camera_id=cam, frame_id=fid, timestamp=now,
-                 bbox=BoundingBox(x1=float(x), y1=100.0,
-                                  x2=float(x + box[0]), y2=100.0 + box[1]),
-                 confidence=0.9)
-           for tid, x in people.items()]
-    tracks.update(TrackResult(camera_id=cam, frame_id=fid, timestamp=now, tracks=out))
+def run(rule, home, secs=1, **changes):
+    """Set postures, then run the 1 Hz rule for `secs` seconds."""
+    home.people.update(changes)
+    ctx = NS(people=home, posture_tracker=home.posture_tracker)
+    out = []
+    for _ in range(int(secs)):
+        NOW[0] += 1.0
+        out += rule.evaluate(ctx)
+    return out
 
 
-def _walk(rule, bufs, ticks, people_at, **kw):
-    events = []
-    for k in range(ticks):
-        _tick(bufs, people_at(k), **kw)
-        events += rule.evaluate(bufs[0])
-        time.sleep(0.02)
-    return events
+def settled(*people):
+    """A rule and a home whose people have been seen (first sightings done)."""
+    home = Home(**{p: S for p in people})
+    rule = PersonMotionRule()
+    run(rule, home, 2)
+    return rule, home
 
 
-print("\n1. a MOVING person triggers snapshots; a STILL one does not")
-events = _walk(PersonMotionRule(), _world(), 8, lambda k: {7: 100 + k * 30})
-kinds = [e.event_type for e in events]
-check("person_motion_snapshot fired", "person_motion_snapshot" in kinds, str(kinds))
-check("it carries the track", bool(events) and events[0].track_id == 7)
-still = _walk(PersonMotionRule(), _world(), 10, lambda k: {7: 100})
-check("no snapshots for a motionless person", not still,
-      str([e.event_type for e in still]))
-
-print("\n2. EVERYONE counts — nobody is left out")
-got = _walk(PersonMotionRule(), _world(), 8, lambda k: {1: 100 + k * 30})
-check("whoever moves is captured, whatever their track id", bool(got))
+print("\n1. only a posture CHANGE counts")
+rule, home = settled("camA_1", "camA_2")
+check("standing still together: nothing", run(rule, home, 20) == [])
+rule, home = settled("camA_1", "camA_2")
+out = run(rule, home, 12, camA_1=SIT)
+check("one sits down -> one snapshot", [e.event_type for e in out] == ["person_motion_snapshot"],
+      str([e.event_type for e in out]))
+check("it is about the person who moved", bool(out) and out[0].track_id == 1 and out[0].people == 1)
+rule, home = PersonMotionRule(), Home(camA_1=SIT, camA_2=S)
+check("a first sighting is not a change", run(rule, home, 12) == [])
+rule, home = settled("camA_1", "camA_2")
+flip = run(rule, home, 2, camA_1=W) + run(rule, home, 12, camA_1=S)
+check("a 2 s flip (a pause between steps) is not a change", flip == [])
+rule, home = settled("camA_1", "camA_2")
+check("unreadable is not a change", run(rule, home, 12, camA_1=Posture.UNKNOWN) == []
+      and run(rule, home, 12, camA_1=S) == [])
 src = io.open(ROOT / "edge/rules/person_motion_rule.py", encoding="utf-8").read()
+check("no box-motion gate is left: a hand movement moves no posture",
+      "bbox" not in src and "person_motion_frac" not in src)
+check("its settings are gone", not any(f in Settings.model_fields for f in (
+    "person_motion_frac", "person_motion_window", "person_motion_hits")))
 check("the rule asks about no identity at all",
       not any(w in src for w in ("identit", "recipient", "is_target")))
+check("one confirmation of a change, shared with PostureRule", "PostureChanges" in src)
 
-print("\n3. a figure too small to see is not sent")
-small = _walk(PersonMotionRule(), _world(frame_px=(1920, 1080)), 8,
-              lambda k: {7: 100 + k * 30}, box=(20, 60))   # 0.06% of the frame
-check("a tiny box walking is not a snapshot", not small, str(len(small)))
-big = _walk(PersonMotionRule(), _world(frame_px=(1920, 1080)), 8,
-            lambda k: {7: 100 + k * 30}, box=(200, 500))   # 4.8% of the frame
-check("a person-sized box walking is", bool(big))
+print("\n2. one person in view: nothing (PostureRule narrates)")
+rule, home = settled("camA_1")
+check("alone, a sit down is not sent here", run(rule, home, 12, camA_1=SIT) == [])
+rule, home = settled("camA_1", "camB_5")
+out = run(rule, home, 5, camA_1=SIT)              # confirmed, burst open
+home.people.pop("camB_5")
+out += run(rule, home, 10)
+check("a burst that dropped to one person is dropped", out == [], str(out))
+rule, home = settled("camA_1", "camB_5")
+out = run(rule, home, 5, camA_1=SIT)              # confirmed, burst open
+missed = home.people.pop("camB_5")
+out += run(rule, home, 1)                         # one missed detection ...
+home.people["camB_5"] = missed
+out += run(rule, home, 8)
+check("... does not end a burst", len(out) == 1, str(len(out)))
 
-print("\n4. people share the budget fairly; ONE per interval PER CAMERA")
-rule = PersonMotionRule()
-bufs = _world()
-both, per_tick = [], []
-for k in range(8):
-    _tick(bufs, {7: 100 + k * 30, 8: 400 + k * 30})
-    got = rule.evaluate(bufs[0])
-    both += got
-    per_tick.append(len(got))
-    time.sleep(0.03)
-check("both people get captured, not one of them forever",
-      {e.track_id for e in both} == {7, 8}, str({e.track_id for e in both}))
-check("never more than one snapshot in a tick", max(per_tick) <= 1, str(per_tick))
+print("\n3. the whole home is ONE alert, its photo from the busiest room")
+rule, home = settled("camA_1", "camA_2", "camA_3", "camB_5")
+out = run(rule, home, 2, camB_5=W)                # camB first ...
+out += run(rule, home, 12, camA_1=SIT, camA_2=SIT)   # ... two in camA, 2 s later
+check("one alert for both rooms", len(out) == 1, str(len(out)))
+ev = out[0] if out else NS(camera_id=None, people=None, moving_elsewhere=None, track_id=None)
+check("the photo is the busiest room's", ev.camera_id == "camA", str(ev.camera_id))
+check("it counts the two moving there", ev.people == 2, str(ev.people))
+check("and the other room rides along", ev.moving_elsewhere == {"camB": 1}, str(ev.moving_elsewhere))
+rule, home = settled("camA_1", "camA_2", "camA_3", "camB_5")
+out = run(rule, home, 12, camA_1=SIT, camB_5=SIT)
+check("a tie goes to the room with more people in view",
+      bool(out) and out[0].camera_id == "camA", str([e.camera_id for e in out]))
 
-rule = PersonMotionRule()
-bufs = _world()
-settings.person_motion_interval_secs = 999.0
-try:
-    burst = []
-    for k in range(10):
-        # two people walking AND the tracker re-numbering one of them every 3
-        # ticks (an ID switch mints a fresh never-snapped track) ...
-        _tick(bufs, {7: 100 + k * 30, 100 + k // 3: 400 + k * 30})
-        # ... and a third person walking in ANOTHER room, same minute
-        _tick(bufs, {5: 100 + k * 30}, cam="camB")
-        burst += rule.evaluate(bufs[0])
-        time.sleep(0.02)
-    per_cam = {c: sum(e.camera_id == c for e in burst) for c in ("camA", "camB")}
-    check("exactly one on camA, however many people / track ids",
-          per_cam["camA"] == 1, str(per_cam))
-    check("the other camera gets its own one, not blocked by camA",
-          per_cam["camB"] == 1, str(per_cam))
-finally:
-    settings.person_motion_interval_secs = 0.05
-
-from config.settings import Settings                       # noqa: E402
-check("the shipped default is one per minute per camera",
+print("\n4. at most one per interval OVERALL")
+rule, home = settled("camA_1", "camA_2", "camB_5")
+first = run(rule, home, 12, camA_1=SIT)
+mid = run(rule, home, 20, camA_1=S) + run(rule, home, 20, camB_5=SIT, camA_2=W)
+check("one sent", len(first) == 1)
+check("the rest of the minute sends nothing, on any camera", mid == [], str(len(mid)))
+late = run(rule, home, 30)
+check("changes in the cooldown are not saved up", late == [], str(len(late)))
+after = run(rule, home, 12, camA_1=SIT)
+check("after the minute, a new change is sent", len(after) == 1)
+check("the shipped default is one per minute",
       Settings.model_fields["person_motion_interval_secs"].default == 60.0)
+storm = settled("camA_1", "camA_2", "camB_5", "camC_9")
+n = 0
+for k in range(600):                              # 10 min of people changing
+    p = (S, SIT, W)[k // 4 % 3]
+    n += len(run(*storm, 1, **{key: p for key in ("camA_1", "camA_2", "camB_5", "camC_9")}))
+check("10 min of four people on three cameras moving: at most 10 alerts", n <= 10, str(n))
 
-print("\n5. a titled cloud SNAPSHOT, never an alert, and nothing gates it")
+print("\n5. a fall alerts on its own; it is not counted again")
+rule, home = settled("camA_1", "camA_2")
+home.alerted.add(("camA", 1))
+check("lying down after a fall alert: not counted", run(rule, home, 12, camA_1=F) == [])
+home.alerted.clear()
+check("getting up is a change", len(run(rule, home, 12, camA_1=S)) == 1)
+rule, home = settled("camA_1", "camA_2")
+check("lying down with no alert is a change", len(run(rule, home, 12, camA_1=F)) == 1)
+
+print("\n6. a titled cloud SNAPSHOT, never an alert, and nothing gates it")
 pub = io.open(ROOT / "edge/alerts/cloud_alert_publisher.py", encoding="utf-8").read()
 check("the publisher has no recipient gate",
       "recipient_only" not in pub and "NON_RECIPIENT" not in pub
@@ -191,9 +212,8 @@ worker.join(2)
 check("one event that fails to publish never stops the ones after it",
       published == ["fall-after"], str(published))
 
-print("\n6. one frame produces ONE picture")
+print("\n7. one frame produces ONE picture")
 from rules.rule_engine import RuleEngine                       # noqa: E402
-from schemas.event import Event                                # noqa: E402
 
 
 def _evt(kind, cam="camA", tid=1):
@@ -201,75 +221,79 @@ def _evt(kind, cam="camA", tid=1):
                  room_name="", timestamp=clock.now_iso(), track_id=tid)
 
 
-merged = RuleEngine._merge_same_frame([_evt("standing_up", "camA", 1),
+merged = RuleEngine._merge_same_frame([_evt("fall", "camA", 1),
                                        _evt("person_motion_snapshot", "camA", 7)])
 kinds = [e.event_type for e in merged]
-check("the other event survives", "standing_up" in kinds, str(kinds))
-check("the ambient snapshot of the SAME camera gives way",
+check("the other event survives", "fall" in kinds, str(kinds))
+check("the snapshot of the SAME camera gives way",
       "person_motion_snapshot" not in kinds, str(kinds))
-other_cam = RuleEngine._merge_same_frame([_evt("standing_up", "camA", 1),
+other_cam = RuleEngine._merge_same_frame([_evt("fall", "camA", 1),
                                           _evt("person_motion_snapshot", "camB", 7)])
 check("one on ANOTHER camera is kept", len(other_cam) == 2,
       str([e.event_type for e in other_cam]))
 alone = RuleEngine._merge_same_frame([_evt("person_motion_snapshot", "camA", 7)])
 check("alone, it is never dropped", len(alone) == 1)
 
-print("\n7. the text counts the others in view, never names anyone")
+print("\n8. the text: movers room by room, the others in view, never a name")
+from alerts.alert_format import describe                       # noqa: E402
+from detection.detection_schema import BoundingBox             # noqa: E402
 from events.event_enricher import EventEnricher                # noqa: E402
+from rules.rule_context import RuleContext                     # noqa: E402
+from tracking.track_buffer import TrackBuffer                  # noqa: E402
+from tracking.track_schema import Track, TrackResult           # noqa: E402
 
+ROOMS = {"camA": "LOUNGE", "camB": "LIVING_ROOM", "camC": "KITCHEN", "camA2": "LOUNGE"}
 enricher = EventEnricher.__new__(EventEnricher)
-ctx, tracks, _, _ = bufs = _world()
-_tick(bufs, {1: 100, 7: 400})
-check("one other person", enricher._co_present(_evt("fall", "camA", 1), ctx)
-      == "1 other person in view")
-_tick(bufs, {1: 100, 7: 400, 8: 500})
+enricher._cams = NS(get_by_id=lambda c: NS(room_name=ROOMS[c]) if c in ROOMS else None)
+tracks = TrackBuffer()
+ctx = RuleContext(frames=None, detections=None, tracks=tracks, poses=None,
+                  postures=None, posture_tracker=None)
+
+
+def _seen(ids, cam="camA"):
+    now = clock.now()
+    tracks.update(TrackResult(camera_id=cam, frame_id=1, timestamp=now, tracks=[
+        Track(track_id=t, camera_id=cam, frame_id=1, timestamp=now,
+              bbox=BoundingBox(x1=100.0 * t, y1=100.0, x2=100.0 * t + 90, y2=400.0),
+              confidence=0.9) for t in ids]))
+
+
+def _pm(people=None, elsewhere=None, zone=None):
+    ev = _evt("person_motion_snapshot", "camA", 1)
+    ev.room_name, ev.zone_name, ev.title = "LOUNGE", zone, "Person moving"
+    ev.people, ev.moving_elsewhere = people, elsewhere
+    return ev
+
+
+_seen([1, 7])
+check("one other person", enricher._co_present(_evt("fall"), ctx) == "1 other person in view")
+_seen([1, 7, 8])
 check("two others are counted, not listed",
-      enricher._co_present(_evt("fall", "camA", 1), ctx) == "2 other people in view")
-_tick(bufs, {1: 100})
-check("alone in view -> no phrase",
-      enricher._co_present(_evt("fall", "camA", 1), ctx) is None)
+      enricher._co_present(_evt("fall"), ctx) == "2 other people in view")
+_seen([1])
+check("alone in view -> no phrase", enricher._co_present(_evt("fall"), ctx) is None)
+_seen([1, 2, 3, 4])
+ev = _pm(people=3)
+check("the others in view are the ones who did not move",
+      enricher._co_present(ev, ctx) == "1 other person in view")
 
-from types import SimpleNamespace                                    # noqa: E402
-from alerts.alert_format import describe                             # noqa: E402
-
-line = describe(SimpleNamespace(
-    event_type="person_motion_snapshot", title="Person moving",
-    room_name="LOUNGE", zone_name=None, detail=None,
-    co_present="1 other person in view",
-    timestamp="2026-09-09T08:33:00+05:30"))
-check("the line is about a person, in the room", line.startswith("Person moving in Lounge"), line)
-check("the count rides into the line", "· 1 other person in view" in line, line)
+ev = _pm(people=2, elsewhere={"camB": 1, "camC": 2}, zone="SOFA")
+ev.co_present = "1 other person in view"
+enricher._name_other_rooms(ev)
+line = describe(ev)
+check("the merged line", line.startswith(
+    "2 people moving in Lounge · 1 other person in view · 1 moving in Living Room · "
+    "2 moving in Kitchen"), line)
+check("one person's area is not given for several", "Sofa" not in line, line)
+ev = _pm(people=1, elsewhere={"camA2": 1})
+enricher._name_other_rooms(ev)
+check("a second camera in the SAME room adds to its count",
+      ev.people == 2 and describe(ev).startswith("2 people moving in Lounge"), describe(ev))
+ev = _pm(zone="SOFA")
+check("one moving reads as before, with the area",
+      describe(ev).startswith("Person moving in Lounge (Sofa)"), describe(ev))
 check("the cloud sends the ONE wording", "describe(event)" in pub)
 check("no first name is read for the text", "firstName" not in pub)
-
-print("\n8. it says how many people are moving in the room")
-crowd = _walk(PersonMotionRule(), _world(), 8,
-              lambda k: {1: 100 + k * 30, 2: 600 + k * 30, 3: 1100 + k * 30, 4: 1600})
-check("three walking, one standing: one snapshot counting the three",
-      bool(crowd) and crowd[0].people == 3, str([e.people for e in crowd]))
-solo = _walk(PersonMotionRule(), _world(), 8, lambda k: {7: 100 + k * 30, 8: 900})
-check("one walking: counted as one", bool(solo) and solo[0].people == 1)
-ctx, tracks, _, _ = bufs = _world()
-_tick(bufs, {1: 100, 2: 600, 3: 1100, 4: 1600})
-ev = _evt("person_motion_snapshot", "camA", 1)
-ev.people = 3
-check("the others in view are the still ones only",
-      enricher._co_present(ev, ctx) == "1 other person in view")
-_tick(bufs, {1: 100, 2: 600, 3: 1100})
-check("all of them moving -> nobody else in view", enricher._co_present(ev, ctx) is None)
-
-
-def _line(people, co=None):
-    return describe(SimpleNamespace(
-        event_type="person_motion_snapshot", title="Person moving", room_name="LOUNGE",
-        zone_name=None, detail=None, co_present=co, people=people,
-        timestamp="2026-09-09T08:33:00+05:30"))
-
-
-check("three moving", _line(3, "1 other person in view").startswith(
-    "3 people moving in Lounge · 1 other person in view"), _line(3, "1 other person in view"))
-check("one moving reads as before", _line(1).startswith("Person moving in Lounge")
-      and _line(None).startswith("Person moving in Lounge"))
 
 
 if failures:
