@@ -6,6 +6,8 @@ for everyone: room (a person who left one room settles in another) and area
 Run:  PYTHONPATH=edge python tests/test_location.py
 """
 import sys
+from contextlib import contextmanager
+from datetime import timedelta
 from itertools import count
 from types import SimpleNamespace
 
@@ -26,7 +28,7 @@ from common import clock                       # noqa: E402
 
 _FID = count(1)
 
-ROOMS = {"camA": "Kitchen", "camB": "Living room", "camC": "Kitchen"}
+ROOMS = {"camA": "Kitchen", "camB": "Living room", "camC": "Kitchen", "camD": "Bedroom"}
 
 
 class _Cams:
@@ -61,6 +63,18 @@ def _show(bufs, cam: str, *tids: int) -> None:
         tracks=[Track(track_id=t, camera_id=cam, frame_id=fid, timestamp=now,
                       bbox=BoundingBox(x1=150 + 300 * i, y1=80, x2=260 + 300 * i, y2=480),
                       confidence=0.9) for i, t in enumerate(tids)]))
+
+
+@contextmanager
+def _clock():
+    """Yields later(secs): every clock.now() reader moves on by secs (a camera
+    left out of _run meanwhile stops delivering)."""
+    real, shift = clock.now, [0.0]
+    clock.now = lambda: real() + timedelta(seconds=shift[0])
+    try:
+        yield lambda secs: shift.__setitem__(0, shift[0] + secs)
+    finally:
+        clock.now = real
 
 
 def _run(rule, bufs, ticks: int, **seen) -> list:
@@ -133,6 +147,79 @@ def test_arrival_after_the_gap_is_not_a_move():
     print("[after the gap] PASS")
 
 
+def test_handover_within_one_tick():
+    rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
+    bufs = _world()
+    events = _run(rule, bufs, 5, camA=[1], camB=[])        # Kitchen
+    events += _run(rule, bufs, 1, camA=[1], camB=[7])      # the doorway: on both cameras
+    events += _run(rule, bufs, 5, camA=[], camB=[7])       # gone from the Kitchen
+    print(f"[handover tick] events={events}")
+    assert events == [("room_transition", "Kitchen → Living room")],         "a departure in the tick the arrival settles is a handover"
+    print("[handover tick] PASS")
+
+
+def test_arrival_never_waits_for_a_later_departure():
+    rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
+    bufs = _world()
+    events = _run(rule, bufs, 5, camA=[1], camB=[])        # one person in the Kitchen
+    events += _run(rule, bufs, 3, camA=[1], camB=[7])      # someone settles in the Living room
+    events += _run(rule, bufs, 5, camA=[], camB=[7])       # then the Kitchen one leaves
+    print(f"[later departure] events={events}")
+    assert not events, ("whoever leaves after an arrival settled may be someone else "
+                        "(one camera must not see into another's room)")
+    print("[later departure] PASS")
+
+
+def test_several_origin_rooms_is_no_move():
+    rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
+    bufs = _world()
+    events = _run(rule, bufs, 5, camA=[1], camD=[2], camB=[])   # Kitchen and Bedroom
+    events += _run(rule, bufs, 2, camA=[], camD=[], camB=[])    # both leave
+    events += _run(rule, bufs, 5, camA=[], camD=[], camB=[7])   # someone settles in the Living room
+    events += _run(rule, bufs, 5, camA=[], camD=[], camB=[7, 8])  # then a second one
+    print(f"[several origins] events={events}")
+    assert not events, ("who came from which room cannot be told: no move, and the "
+                        "departures are dropped, not paired with the next arrival")
+    print("[several origins] PASS")
+
+
+def test_two_from_one_room_are_two_moves():
+    rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
+    bufs = _world()
+    events = _run(rule, bufs, 5, camA=[1, 2], camB=[])     # two in the Kitchen
+    events += _run(rule, bufs, 5, camA=[], camB=[7, 8])    # both walk over
+    print(f"[two from one room] events={events}")
+    assert events == [("room_transition", "Kitchen → Living room")] * 2,         "one departure explains one arrival"
+    print("[two from one room] PASS")
+
+
+def test_camera_going_blind_is_not_leaving():
+    rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
+    bufs = _world()
+    with _clock() as later:
+        events = _run(rule, bufs, 5, camA=[1], camB=[])    # Kitchen
+        later(LocationRule.FRESH_SECS + 1)                 # the Kitchen camera stops delivering
+        events += _run(rule, bufs, 5, camB=[7])            # someone settles in the Living room
+        events += _run(rule, bufs, 5, camA=[3], camB=[7])  # Kitchen back: the same person, a new id
+        events += _run(rule, bufs, 5, camA=[3], camB=[7], camD=[9])  # someone in the Bedroom
+    print(f"[camera blind] events={events}")
+    assert not events, ("a camera that went blind is not its people leaving; back, its "
+                        "new track is a restart and leaves nothing behind")
+    print("[camera blind] PASS")
+
+    rule = LocationRule(camera_config=_Cams(), zone_resolver=_Zones())
+    bufs = _world()
+    with _clock() as later:
+        events = _run(rule, bufs, 5, camA=[1], camB=[])    # Kitchen
+        later(settings.room_transition_max_gap_secs + 1)   # blind past the gap
+        events += _run(rule, bufs, 2, camB=[])
+        events += _run(rule, bufs, 2, camA=[], camB=[])    # back, empty
+        events += _run(rule, bufs, 5, camA=[], camB=[7])   # someone in the Living room
+    print(f"[blind past the gap] events={events}")
+    assert not events and ("camA", 1) not in rule._people,         "someone held past the gap is forgotten, never a departure"
+    print("[blind past the gap] PASS")
+
+
 def test_area_transition_within_camera():
     zones = _Zones()
     rule = LocationRule(camera_config=_Cams(), zone_resolver=zones)
@@ -153,5 +240,10 @@ if __name__ == "__main__":
     test_track_restart_is_not_a_move()
     test_several_people()
     test_arrival_after_the_gap_is_not_a_move()
+    test_handover_within_one_tick()
+    test_arrival_never_waits_for_a_later_departure()
+    test_several_origin_rooms_is_no_move()
+    test_two_from_one_room_are_two_moves()
+    test_camera_going_blind_is_not_leaving()
     test_area_transition_within_camera()
     print("ALL LOCATION TESTS PASSED")
