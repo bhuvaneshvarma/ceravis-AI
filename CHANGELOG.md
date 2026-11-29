@@ -114,6 +114,15 @@ phase is listed here by its code as it lands.
   published under its own guard: one that fails is logged and skipped, and
   the next fall still goes out. Before, one exception ended all alerting.
 
+- **1F — a refused upload is not resent every 30 s** (review AI-39). An
+  upload the app server refuses (a 4xx other than 408/429, e.g. 400 "Invalid
+  Data") backs off for up to 30 min, and while uploads are refused the kept
+  ones are probed one per pause (up to 10 min) instead of back to back. Still
+  never dropped for it (only the 48 h window drops); an alarm is still tried
+  live; the first accepted call sends everything kept. 400 and 422 raise the
+  needs-attention note. The bench drew 3,705 refused calls an hour from 141
+  kept uploads before this.
+
 - **1F — power mode 15W.** `tune_os.sh` and `install.sh` set the 15W mode
   unless told otherwise (`--power-mode`): the bench counted ~10,800
   over-current events in 3 days at 25W, the board slowing itself.
