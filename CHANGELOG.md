@@ -89,6 +89,10 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **1B — an Ignore zone drops only a person drawn WHOLLY inside it** (owner,
+  2026-11-30; 95 % of the box before): someone partly in front of a mirror or
+  a TV is always kept.
+
 - **Recordings at each camera's best, also with the AI off** (owner,
   2026-11-30). A camera is recorded from its full-resolution stream — the
   living-room C260 in 4K H.265 (no H.264 above 720p exists on it; H.265 plays

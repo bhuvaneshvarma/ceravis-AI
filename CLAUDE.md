@@ -99,8 +99,8 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
   page is on (`common/ai_switch.py`): with nobody assigned the app server
   accepts nothing (owner, 2026-11-29 — replaces review AI-45);
 - a zone is ignored only when the installer switches on "Ignore this zone", and
-  it drops only a person drawn inside it (≥ `ignore_zone_min_inside`, 95%,
-  of the box) — someone standing in front of a mirror or a TV is kept (owner,
+  it drops only a person drawn inside it (`ignore_zone_min_inside`: 100%,
+  the whole box; owner, 2026-11-30) — someone standing in front of a mirror or a TV is kept (owner,
   2026-11-29); a name only suggests ignoring;
 - room / area moves: everyone, also with several
   people (a room move is read from timing, `room_transition_max_gap_secs`, and

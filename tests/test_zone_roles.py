@@ -178,8 +178,8 @@ check("overlap area of a square and a box", _overlap([[0, 0], [10, 0], [10, 10],
 mirror = ZoneResolver(_Zones([zone("Wardrobe mirror", 100, 100, 300, 500, ignored=True)]))
 for label, box, want in [
         ("the reflection, drawn inside the mirror", (140, 150, 260, 480), True),
-        ("a box 97% inside", (110, 110, 290, 510), True),
-        ("a box only 90% inside (the bar is 95%)", (120, 140, 300, 520), False),
+        ("a box 97% inside (not whole)", (110, 110, 290, 510), False),
+        ("a box only 90% inside (the bar is the whole box)", (120, 140, 300, 520), False),
         ("a person in front, larger than the mirror", (90, 120, 320, 620), False),
         ("a person in front, feet on the floor below the mirror", (120, 250, 280, 600), False),
         ("a person beside it, half over its edge", (250, 150, 400, 450), False),
@@ -195,7 +195,7 @@ check("L-shaped zone: a person in its notch (outside it) is kept",
       not lres.excludes("c", 150, 150, 380, 380))
 watched = ZoneResolver(_Zones([zone("Wardrobe mirror", 100, 100, 300, 500, ignored=False)]))
 check("a mirror marked Watch drops nothing", not watched.excludes("c", 140, 150, 260, 480))
-check("the bar is a setting (95% of the box)", settings.ignore_zone_min_inside == 0.95)
+check("the bar is a setting (the WHOLE box)", settings.ignore_zone_min_inside == 1.0)
 near = ZoneResolver(_Zones([zone("Wall mirror", 400, 100, 600, 400, ignored=True)]))
 check("a person near the camera, in front of the mirror and covering it, is kept",
       not near.excludes("c", 250, 50, 750, 900))

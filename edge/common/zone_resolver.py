@@ -89,7 +89,8 @@ class ZoneResolver:
         area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
         if area <= 0.0:
             return False
-        need = settings.ignore_zone_min_inside * area
+        # (less a rounding hair: a box wholly inside must count at 100 %)
+        need = settings.ignore_zone_min_inside * area * (1.0 - 1e-9)
         return any(zone_roles.of(z) == zone_roles.IGNORED
                    and _overlap(z.get("polygon") or [], x1, y1, x2, y2) >= need
                    for z in self._zones_for(camera_id))

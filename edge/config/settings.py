@@ -222,9 +222,9 @@ class Settings(BaseSettings):
     # drawn whole inside the zone. A real person standing in front of it, in
     # the room, is nearer the camera — larger than the zone, or reaching below
     # it with their feet on the floor in front of the wall — and is kept.
-    # 0.95 (owner, 2026-11-29): only a box almost wholly inside is dropped —
-    # never a real person who merely overlaps the zone's picture area.
-    ignore_zone_min_inside: float = 0.95
+    # 1.0 (owner, 2026-11-30; 0.95 before): only a box WHOLLY inside is
+    # dropped — never a real person who merely overlaps the zone's picture area.
+    ignore_zone_min_inside: float = 1.0
     # Names with these words (whole words) SUGGEST "Ignore" on the zones page,
     # and decide it for a zone saved before the choice existed.
     ignore_zone_keywords: str = "ignore,exclude,tv,television,screen,monitor,photo,poster,mirror"
