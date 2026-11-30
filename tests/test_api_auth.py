@@ -61,6 +61,7 @@ async def _app(scope, receive, send):
     await send({"type": "http.response.body", "body": body})
 
 
+auth._device_subnets = lambda: []      # this test decides the device's networks
 gate = auth.SessionGate(_app)
 
 
@@ -259,6 +260,27 @@ check("off again: back to 401", all(call(p)[0] == 401 for p in READS))
 seal = (ROOT / "setup" / "seal.sh").read_text(encoding="utf-8")
 check("seal.sh strips it from the unit's drop-ins (no golden image ships it)",
       "sed -i '/UI_TESTING_OPEN/d' /etc/systemd/system/ceravis.service.d/*.conf" in seal)
+
+print("\n8. the AI switch opens on the device's OWN networks only (owner, 2026-11-30)")
+import ipaddress                                      # noqa: E402
+settings.ui_testing_open = False
+auth._device_subnets = lambda: [ipaddress.ip_network("192.168.0.0/24"),
+                                ipaddress.ip_network("10.42.0.0/24")]
+check("office LAN: switched without a sign-in",
+      call("/api/v1/ai/switch", "PUT", client="192.168.0.20", answer={"on": False})[0] == 200
+      and call("/api/v1/ai/switch", client="192.168.0.20")[0] == 200)
+check("camera hotspot: too", call("/api/v1/ai/switch", "PUT", client="10.42.0.7")[0] == 200)
+check("a phone on mobile data, through the tunnel: sign-in still needed",
+      call("/api/v1/ai/switch", "PUT", client="127.0.0.1", fleet="E1")[0] == 401)
+check("a LAN address claimed in X-Forwarded-For opens nothing",
+      call("/api/v1/ai/switch", "PUT", client="127.0.0.1",
+           headers=[(b"x-forwarded-for", b"192.168.0.20")])[0] == 401)
+check("an address outside the device's networks: sign-in needed",
+      call("/api/v1/ai/switch", "PUT", client="152.57.157.165")[0] == 401)
+check("only the switch opens: other changes from the LAN still need a sign-in",
+      call("/api/v1/recordings/toggle", "POST", client="192.168.0.20")[0] == 401
+      and call("/api/v1/cameras", "POST", client="192.168.0.20")[0] == 401)
+auth._device_subnets = lambda: []
 
 print("\nthe edge_id check never tells a caller the device's edge_id")
 from fastapi import HTTPException                           # noqa: E402

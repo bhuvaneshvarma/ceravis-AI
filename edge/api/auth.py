@@ -39,7 +39,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import ipaddress
 import re
+import subprocess
 import secrets
 import threading
 import time
@@ -107,6 +109,14 @@ _TESTING_RE = [(m, re.compile(p + r"/?")) for m, p in _TESTING]
 _LOCAL_READ_RE = [(m, re.compile(p + r"/?")) for m, p in _LOCAL_READ]
 _CLOUD_RE = [(m, re.compile(p + r"/?")) for m, p in _CLOUD]
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+# The AI switch opens WITHOUT a sign-in to someone on one of this device's own
+# networks — the home's / office's LAN or the camera hotspot (owner, 2026-11-30:
+# a busy office switches it off and on). Through the tunnel (a phone on mobile
+# data) it still needs a sign-in: a carrier's public address is shared by many
+# strangers and changes, so it can never be trusted.
+_SWITCH_OPEN_RE = [(m, re.compile(r"/api/v1/ai/switch/?")) for m in ("GET", "PUT")]
+_SUBNETS_TTL_SECS = 60.0
+_subnets: tuple[float, list] = (0.0, [])
 
 
 def _matches(rules, method: str, path: str) -> bool:
@@ -260,6 +270,42 @@ def _loopback(scope: dict) -> bool:
             and _header(scope, b"x-forwarded-for") is None)
 
 
+def _device_subnets() -> list:
+    """The IPv4 networks this device is ON (its LAN, its hotspot) — read from
+    the interfaces, refreshed every minute; none where they cannot be read."""
+    global _subnets
+    now = time.monotonic()
+    if now - _subnets[0] < _SUBNETS_TTL_SECS:
+        return _subnets[1]
+    nets = []
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True,
+                             text=True, timeout=3).stdout
+        for line in out.splitlines():
+            parts = line.split()
+            if "inet" in parts:
+                net = ipaddress.ip_network(parts[parts.index("inet") + 1], strict=False)
+                if not net.is_loopback:
+                    nets.append(net)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        nets = []
+    _subnets = (now, nets)
+    return nets
+
+
+def on_device_network(scope: dict) -> bool:
+    """The caller is DIRECTLY on one of this device's own networks: judged by
+    the connection itself, never a header, and never a tunnel request (those
+    carry the fleet prefix or the cloud proxy's X-Forwarded-For)."""
+    if FLEET_EDGE_KEY in scope or _header(scope, b"x-forwarded-for") is not None:
+        return False
+    try:
+        ip = ipaddress.ip_address((scope.get("client") or ("", 0))[0])
+    except ValueError:
+        return False
+    return not ip.is_loopback and any(ip in net for net in _device_subnets())
+
+
 def is_local(scope: dict) -> bool:
     """This device calling itself WITH the device's local key (common/
     local_key) — our own tools and scripts. Reaching 127.0.0.1 alone proves
@@ -316,6 +362,7 @@ class SessionGate:
                    or (_loopback(scope) and _matches(_LOCAL_READ_RE, method, path))
                    or _matches(_PUBLIC_RE, method, path)
                    or _matches(_CLOUD_RE, method, path)
+                   or (_matches(_SWITCH_OPEN_RE, method, path) and on_device_network(scope))
                    or (settings.ui_testing_open and _matches(_TESTING_RE, method, path))
                    or sessions.check(_cookie(scope)) is not None)
         if not allowed:

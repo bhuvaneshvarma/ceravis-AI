@@ -60,7 +60,11 @@ fi
 
 line "7. DECISION NOW — what would tonight's run do at this moment?"
 if command -v python3 >/dev/null 2>&1; then
-    ( cd "$EDGE_DIR" && "$CERAVIS_PYTHON" tools/scheduled_reboot.py --explain 2>&1 ) \
+    # As the service's own user: run by root, a dev clone's Python cannot see
+    # the packages installed for that user (2026-11-30: "No module named pydantic").
+    as_service=()
+    [ "$(id -u)" = 0 ] && [ -n "${CERAVIS_USER:-}" ] && as_service=(sudo -u "$CERAVIS_USER" -H)
+    ( cd "$EDGE_DIR" && "${as_service[@]}" "$CERAVIS_PYTHON" tools/scheduled_reboot.py --explain 2>&1 ) \
         | grep -vE "SQLite store" || true
 else
     echo "(no python3 on PATH)"

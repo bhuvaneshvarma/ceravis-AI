@@ -89,6 +89,13 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **The AI switch without a sign-in on the device's own networks** (owner,
+  2026-11-30). On the LAN or the camera hotspot — judged by the connection,
+  never a header — the AI switch needs no sign-in; through the tunnel (a phone
+  on mobile data, whose carrier address is shared and changes) it still does.
+  Nothing else opens. `diagnose_reboot.sh` section 7 now runs as the service
+  user (as root a dev clone's Python could not import its packages).
+
 - **1C — walking across behind a desk is never a sit** (owner, 2026-11-30).
   With the legs hidden the hips' guess wanders and a passer-by read as
   sitting. Sideways travel at the walking speed now vetoes every way into a
