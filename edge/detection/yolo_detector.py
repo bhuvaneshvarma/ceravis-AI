@@ -36,7 +36,10 @@ class YOLODetector:
 
     def __init__(self, max_batch: int | None = None) -> None:
         self._size = settings.detection_input_size
-        self._thr = settings.detection_confidence_threshold
+        # The lower of the day and night bars: each camera's own bar for its
+        # current scene is applied by DetectionRunner (config/scene_rules.py).
+        self._thr = min(settings.detection_confidence_threshold,
+                        settings.night_detection_confidence_threshold)
         self._engine = TensorRTEngine(
             settings.detection_model_path,
             max_batch=settings.detection_max_batch if max_batch is None else max_batch)

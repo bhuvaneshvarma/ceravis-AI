@@ -89,6 +89,14 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **2B — the night rule set is used: the person bar per scene** (owner,
+  2026-11-30: "separate rules at night?"). The day / night rule sets existed
+  (`config/scene_rules.py`, switched per camera by its infrared state) but no
+  code read them and 2.0 had no night value. Now the detector returns boxes
+  down to the lower of the two bars and each camera keeps those above its own
+  scene's bar (`NIGHT_DETECTION_CONFIDENCE_THRESHOLD`, = the day's 0.45 until
+  the owner's labelled night footage settles another value).
+
 - **1A — the replay's annotated video is a proof video** (owner, 2026-11-30).
   `--annotate` now writes at real speed (a frame is repeated when the loop
   falls behind; a gap in the recording is a dark frame — before, a 43-minute

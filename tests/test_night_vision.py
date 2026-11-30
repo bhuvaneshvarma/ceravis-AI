@@ -291,6 +291,26 @@ check("an infrared camera runs the night set, an unknown one the day set",
       and scene_rules.for_camera("nobody") is scene_rules.DAY)
 illumination.reset()
 
+print("\n7. the person bar is the scene's: an infrared camera can run a lower one")
+from types import SimpleNamespace as _NS                                  # noqa: E402
+from detection.detection_runner import DetectionRunner                    # noqa: E402
+
+runner = DetectionRunner.__new__(DetectionRunner)
+runner._zones = _NS(excludes=lambda *a: False)                            # no zones drawn
+weak = lambda cam: _NS(camera_id=cam, detections=[                         # noqa: E731
+    _NS(confidence=0.35, bbox=_NS(x1=0, y1=0, x2=10, y2=10)),
+    _NS(confidence=0.80, bbox=_NS(x1=0, y1=0, x2=10, y2=10))])
+old = settings.night_detection_confidence_threshold
+settings.night_detection_confidence_threshold = 0.30
+illumination.observe("cam9", ir_frame())
+check("night bar 0.30: a 0.35 person is kept on the infrared camera",
+      len(runner._drop_excluded(weak("cam9")).detections) == 2)
+check("...and dropped on a colour camera (the day bar, 0.45)",
+      len(runner._drop_excluded(weak("lit")).detections) == 1)
+settings.night_detection_confidence_threshold = old
+check("by default the night bar is the day's", len(runner._drop_excluded(weak("cam9")).detections) == 1)
+illumination.reset()
+
 print()
 if failures:
     print(f"{len(failures)} night-vision check(s) FAILED:")

@@ -334,6 +334,12 @@ class Settings(BaseSettings):
     # permissive for a real, clearly-visible person while cutting the weakest
     # phantoms across the WHOLE chain (recording, tracking, pose, rules).
     detection_confidence_threshold: float = 0.45
+    # ...and the bar while the camera is on INFRARED (config/scene_rules.py,
+    # the NIGHT rule set; NIGHT_DETECTION_CONFIDENCE_THRESHOLD). The detector
+    # is less sure of a person in infrared (11-29 office: median box
+    # confidence 0.81 at night, 0.88 by day). The same as by day until the
+    # owner's labelled night footage settles another value.
+    night_detection_confidence_threshold: float = 0.45
     detection_input_size: int = 640
     # How the frame is shrunk to the model's input (common/letterbox.py):
     # "linear" (the Ultralytics default) or "area" (averages the pixels a 4K

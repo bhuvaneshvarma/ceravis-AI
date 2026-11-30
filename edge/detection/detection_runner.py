@@ -7,6 +7,7 @@ from datetime import datetime
 
 from common import ai_switch
 from common.zone_resolver import ZoneResolver
+from config import scene_rules
 from config.settings import settings
 from detection.detection_buffer import DetectionBuffer
 from detection.yolo_detector import YOLODetector
@@ -206,14 +207,17 @@ class DetectionRunner:
         self._next_due[camera_id] = done + self._interval(camera_id, done)
 
     def _drop_excluded(self, result):
-        """Remove person boxes that lie inside a zone marked "Ignore" (a TV, a
-        photo, a mirror — ZoneResolver.excludes) — the single, source-level
-        place such a region is masked from every downstream consumer. No zones
-        drawn -> returns the result unchanged (the common case, and a cheap
-        cached lookup)."""
+        """The single, source-level filter every downstream consumer sees:
+        a box below this camera's person bar for its scene (the day or the
+        night rule set — config/scene_rules.py; the detector returns down to
+        the lower of the two) and a box inside a zone marked "Ignore" (a TV, a
+        photo, a mirror — ZoneResolver.excludes) are removed. No zones drawn
+        and the day bar -> returns the result unchanged (the common case)."""
+        bar = scene_rules.for_camera(result.camera_id).detection_confidence_threshold
         kept = [d for d in result.detections
-                if not self._zones.excludes(result.camera_id, d.bbox.x1, d.bbox.y1,
-                                            d.bbox.x2, d.bbox.y2)]
+                if d.confidence >= bar
+                and not self._zones.excludes(result.camera_id, d.bbox.x1, d.bbox.y1,
+                                             d.bbox.x2, d.bbox.y2)]
         if len(kept) != len(result.detections):
             result.detections = kept
         return result
