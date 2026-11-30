@@ -126,6 +126,30 @@ det = yolo_detector.YOLODetector()
 check("the detector's own 6-column rows, as today",
       len(det.detect(frame, "LOUNGE", 1, NOW).detections) == 1)
 
+print("\n5. the replay plays a recording at the rate it really has")
+import json as _json                                          # noqa: E402
+import subprocess as _sp                                      # noqa: E402
+from types import SimpleNamespace as _NS                      # noqa: E402
+from tools import replay                                      # noqa: E402
+
+answers = {"night.ts": {"streams": [{"nb_read_packets": "1200"}], "format": {"duration": "60.2"}},
+           "day.ts": {"streams": [{"nb_read_packets": "1500"}], "format": {"duration": "60.0"}}}
+real_run = replay.subprocess.run
+replay.subprocess.run = lambda cmd, **kw: _NS(stdout=_json.dumps(answers[Path(cmd[-1]).name]))
+fps, secs = replay._real_rate(Path("night.ts"), 25.0, 1500)
+check("an infrared minute (1200 frames in 60 s, declared 25) plays at its 20 a second",
+      abs(fps - 19.93) < 0.05 and abs(secs - 60.2) < 1e-6, f"{fps:.2f} fps, {secs} s")
+check("a day minute keeps its declared 25", replay._real_rate(Path("day.ts"), 25.0, 1500)[0] == 25.0)
+
+
+def _no_ffprobe(cmd, **kw):
+    raise FileNotFoundError("ffprobe")
+
+
+replay.subprocess.run = _no_ffprobe
+check("no ffprobe: the declared rate stands", replay._real_rate(Path("x.ts"), 25.0, 1500) == (25.0, 60.0))
+replay.subprocess.run = real_run
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} check(s) FAILED:")

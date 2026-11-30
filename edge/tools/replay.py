@@ -54,6 +54,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -286,6 +287,31 @@ class Measures:
                 for cam, light in keys]
 
 
+def _real_rate(path: Path, declared: float, frames: float) -> tuple[float, float | None]:
+    """(frames a second, seconds) a recording really has.
+
+    A camera lowers its rate at night (the Tapo C260: 20 a second in infrared)
+    while the file still declares 25; played at the declared rate an infrared
+    minute ran 25 % fast — 48 s for 60 — so every hold time in the rules was a
+    fifth shorter and the replay clock drifted 12 s a minute (11-29 office
+    session). ffprobe counts the frames without decoding them; without it, or
+    within 5 %, the declared rate stands."""
+    fallback = (declared, frames / declared if frames > 0 else None)
+    try:
+        info = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+             "-show_entries", "stream=nb_read_packets:format=duration", "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=30).stdout)
+        n = int(info["streams"][0]["nb_read_packets"])
+        secs = float(info["format"]["duration"])
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
+        return fallback
+    if n <= 0 or secs <= 0:
+        return fallback
+    real = n / secs
+    return (real if abs(real - declared) > 0.05 * declared else declared), secs
+
+
 class VideoCamera(threading.Thread):
     """Publishes the frame the wall clock has reached, like a camera. Its
     pieces play at their offsets on the run's shared clock (0 for a single
@@ -300,10 +326,11 @@ class VideoCamera(threading.Thread):
             cap = cv2.VideoCapture(str(f))
             if not cap.isOpened():
                 raise SystemExit(f"cannot open {f}")
-            fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+            declared = cap.get(cv2.CAP_PROP_FPS) or 25.0
             n = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
             cap.release()
-            self.pieces.append((offset, f, fps, n / fps if n > 0 else None))
+            fps, secs = _real_rate(f, declared, n)
+            self.pieces.append((offset, f, fps, secs))
         self.fps = self.pieces[0][2]
         last = self.pieces[-1]
         self.duration = last[0] + last[3] if last[3] else None

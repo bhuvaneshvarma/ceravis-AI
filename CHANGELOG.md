@@ -89,6 +89,13 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **1A — the replay plays a recording at the rate it really has** (2026-11-30).
+  The camera lowers its rate at night (20 a second in infrared) while the file
+  still declares 25; replayed at 25, every infrared minute ran 25 % fast, the
+  rules' hold times shrank by a fifth and the replay clock drifted 12 s a
+  minute — every earlier night replay was measured on sped-up video. Each
+  file's real rate is now read with ffprobe (frames over duration).
+
 - **1C — lying is a fifth way in; the stand-up read by the person's own
   height** (owner, 2026-11-30). (e) The spine flat, the legs level with the
   body (the lowest knee / ankle at most 0.8 torso lengths below the hips, no
