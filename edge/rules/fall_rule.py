@@ -55,7 +55,8 @@ class FallRule:
                     )
                 )
                 logger.warning(
-                    "FALL camera=%s track=%s torso=%.0fdeg",
+                    "FALL camera=%s track=%s torso=%.0fdeg way=%s",
                     camera_id, track_id, rec.torso_angle_deg,
+                    ctx.posture_tracker.fall_way(camera_id, track_id) or "?",
                 )
         return events

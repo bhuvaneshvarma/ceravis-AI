@@ -367,6 +367,7 @@ class _TrackState:
     fall_peak: tuple | None = None       # (highest hip y, torso px) frozen at the streak's start
     fall_drop: float | None = None       # at the alert: hips below the standing height (torso lengths)
     fall_deeper: bool = False            # this alert: from furniture height down to the floor
+    fall_way: str = ""                   # this alert: which way in fired (the log's proof)
     stand_hip: tuple | None = None       # (hip x, hip y, torso px) the last time seen standing
     stand_hip_at: datetime | None = None # ...and when
     walked_at: datetime | None = None    # last labelled WALKING
@@ -481,6 +482,7 @@ class PostureTracker:
         # legs left the frame) HOLD the confirmed state — so a small shift while
         # seated can no longer flip the label to standing.
         ts = pose.timestamp
+        before = st.stable
         base = raw.posture if raw.posture in (Posture.STANDING, Posture.SITTING) else None
         if base is not None:
             st.still_anchor = None
@@ -559,6 +561,15 @@ class PostureTracker:
         # person stood, at the same spot (owner, 2026-11-29; plan 1C-a).
         if st.stable == Posture.STANDING and self._own_sit(st, raw, ts):
             st.stable, st.soft = Posture.SITTING, False
+            st.sit_stand_streak = st.occluded_streak = 0
+        # Nobody sits down while the whole body travels ACROSS the picture:
+        # walking behind a desk hides the legs and the hips' guess wanders, and
+        # a passer-by read as SITTING (owner, 2026-11-30). Sideways travel at
+        # the walking speed vetoes every way into a sit; a sit-down moves the
+        # body DOWN, not across, so it is never vetoed, however quick.
+        if (st.stable == Posture.SITTING and before != Posture.SITTING
+                and self._travelling_across(st, raw)):
+            st.stable = before
             st.sit_stand_streak = st.occluded_streak = 0
 
         # A horizontal frame the fall machine did not confirm is not FALLEN.
@@ -699,6 +710,18 @@ class PostureTracker:
         disp = math.hypot(x_new - x_old, y_new - y_old)
         speed_frac = (disp / dt) / max(raw.body_ref_px, 1.0)     # body-lengths / sec
         return (speed_frac >= settings.walking_motion_body_fraction
+                and disp >= settings.walking_min_pixels)
+
+    def _travelling_across(self, st: _TrackState, raw: PostureResult) -> bool:
+        """Sideways keypoint-centre speed over the motion window at least the
+        walking bar (torso lengths a second, with the pixel floor)."""
+        if len(st.last_centroids) < 2:
+            return False
+        t_old, x_old, _y, _ = self._window_start(st.last_centroids)
+        t_new, x_new, _y, _ = st.last_centroids[-1]
+        dt = max((t_new - t_old).total_seconds(), 1e-3)
+        disp = abs(x_new - x_old)
+        return ((disp / dt) / max(raw.body_ref_px, 1.0) >= settings.walking_motion_body_fraction
                 and disp >= settings.walking_min_pixels)
 
     def _head_supports(self, st: _TrackState,
@@ -867,6 +890,8 @@ class PostureTracker:
                 # (a roll out of bed is read on the floor: its height is known)
                 st.fall_drop = below if deeper or not self._landing(st, ts) else None
                 st.fall_deeper = deeper
+                st.fall_way = ("level body, hips came down" if st.fall_down and near_ok
+                               else self._cue_way(st, ts))
                 st.fall_confirmed_pending = True   # …alert NOW
         else:
             st.fall_alerted = False            # got up / only bending -> re-arm
@@ -923,6 +948,7 @@ class PostureTracker:
                 return                         # its loss already alerted (V1)
             st.fall_alerted = True
             st.fall_drop = None
+            st.fall_way = f"found down where track {tid} was lost"
             st.fall_confirmed_pending = True
             logger.warning("fall: camera=%s track=%s found down where track %s was lost "
                            "%.1f s before", camera_id, track_id, tid, gone)
@@ -945,6 +971,7 @@ class PostureTracker:
                 continue
             st.fall_alerted = True
             st.fall_drop = None
+            st.fall_way = "lost from view with the head below the hips"
             st.fall_confirmed_pending = True
             logger.warning("fall: camera=%s track=%s lost from view with the head "
                            "below the hips", cam, tid)
@@ -1001,6 +1028,22 @@ class PostureTracker:
                        or _run_held(st.floor, ts, settings.fall_floor_secs)
                        or _run_held(st.slump, ts, settings.fall_slump_secs))
         return st.cue_down
+
+    @staticmethod
+    def _cue_way(st: _TrackState, ts) -> str:
+        """Which of the other ways in has held (the first that did)."""
+        for run, secs, name in ((st.head_low, settings.fall_head_low_secs, "head below the hips"),
+                                (st.floor, settings.fall_floor_secs, "hips at floor height"),
+                                (st.slump, settings.fall_slump_secs, "seated, slumped")):
+            if _run_held(run, ts, secs):
+                return name
+        return "another way in"
+
+    def fall_way(self, camera_id: str, track_id: int) -> str:
+        """Which way into a fall raised this person's last alert — named in the
+        FALL log line, so every alert says why it fired."""
+        st = self._state.get((camera_id, track_id))
+        return st.fall_way if st is not None else ""
 
     def _seen_upright(self, camera_id: str, track_id: int, st: _TrackState,
                       raw: PostureResult, ts: datetime) -> bool:

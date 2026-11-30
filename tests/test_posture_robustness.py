@@ -330,6 +330,15 @@ got, t = feed(tr, 72, [CLOSER] * 10, t)
 check("walking toward the camera (the torso grows) is not a sit", got != Posture.SITTING,
       got.value)
 
+print("\n8. walking ACROSS behind a desk is never a sit (owner, 2026-11-30)")
+tr = PostureTracker()
+_, t = feed(tr, 73, [STAND] * 25, t0)
+walk = [body(head_y=100 + 0.6 * T, sh_y=165 + 0.75 * T, hip_y=330 + 0.2 * T,
+             cx=200 + 30 * i) for i in range(1, 15)]  # head and hips low, legs hidden, 1.8 T/s
+got, t = feed(tr, 73, walk, t)
+check("travelling sideways with the head and hips low (legs hidden): not SITTING",
+      got != Posture.SITTING, got.value)
+
 
 if failures:
     print(f"\n{len(failures)} FAILED: " + "; ".join(failures))

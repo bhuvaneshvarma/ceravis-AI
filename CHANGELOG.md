@@ -89,6 +89,17 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **1C — walking across behind a desk is never a sit** (owner, 2026-11-30).
+  With the legs hidden the hips' guess wanders and a passer-by read as
+  sitting. Sideways travel at the walking speed now vetoes every way into a
+  sit (a sit-down moves the body down, not across, so it is never vetoed).
+  11-29 office skeletons: "sitting" while travelling 20 % -> 10 % of those
+  frames; sit events 6/8 kept, stand-ups 3/9 -> 4/9.
+
+- **1C — every fall says which rule raised it.** The FALL log line names the
+  way in (level body, head below the hips, hips at floor height, seated
+  slumped, lost from view, found down) — the proof for each alert.
+
 - **1C — sit / stand events no longer lost on the way** (owner, 2026-11-30).
   The posture labels saw 6–7 of 8 sits in the 11-29 office session, the events
   only 3–4. Three fixes in the one-person event rule: (1) someone sitting

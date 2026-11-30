@@ -178,6 +178,7 @@ def test_head_below_hips_held_is_a_fall():
     print(f"[head-low] 1.5 s={quick} 2.5 s={held} stoop 10 s={stoop}")
     assert not quick, "a quick pick-up (head below hips 1.5 s) is not a fall"
     assert held, "the head below the hips for 2 s is a fall"
+    assert tr.fall_way("c", 40) == "head below the hips", tr.fall_way("c", 40)
     assert not stoop, "a stoop with the head above the hips is not a fall"
     print("[head-low] PASS")
 
@@ -210,6 +211,7 @@ def test_hips_at_floor_height_is_a_fall():
     sat, _ = _feed(tr3, "c", 45, _upright_at(525, 425), t, 30, fq=no_ref)
     print(f"[floor] slow slide={slide} chair seat={seat} walk-closer-then-sit={walked or sat}")
     assert slide, "the hips sinking to floor height is a fall, even upright and slow"
+    assert tr.fall_way("c", 42) == "hips at floor height", tr.fall_way("c", 42)
     assert not seat, "sitting down on a chair is not a fall"
     assert not (walked or sat), "a standing height from before a walk is from another spot"
     print("[floor] PASS")
@@ -225,6 +227,7 @@ def test_seated_slump_held_is_a_fall():
     print(f"[seated-slump] 3 s={brief} 6 s={held}")
     assert not brief, "leaning onto the desk for 3 s is not a fall"
     assert held, "seated, slumped onto the desk for 5 s is a fall"
+    assert tr.fall_way("c", 44) == "seated, slumped", tr.fall_way("c", 44)
     print("[seated-slump] PASS")
 
 
