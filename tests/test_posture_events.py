@@ -55,9 +55,10 @@ class Ctx:
 
 
 def see(ctx: Ctx, rule: PostureRule, posture: Posture, track: int = 1,
-        advance: float = 0.5) -> list[str]:
+        advance: float = 0.5, x: float = 100.0) -> list[str]:
     NOW[0] += advance
-    ctx.sighting = NS(camera_id="LIVING_ROOM", track=NS(track_id=track),
+    ctx.sighting = NS(camera_id="LIVING_ROOM",
+                      track=NS(track_id=track, bbox=NS(x1=x, y1=100.0, x2=x + 80.0, y2=400.0)),
                       posture=posture)
     return [e.event_type for e in rule.evaluate(ctx)]
 
@@ -109,6 +110,48 @@ check("an unreadable posture is not a change (sitting -> unknown -> standing = o
       out == ["standing_up"])
 ctx.sighting = None
 check("nobody seen -> nothing", rule.evaluate(ctx) == [])
+
+print("\n4b. lost for a moment while sitting down: still announced, once")
+for _ in range(8):
+    see(ctx, rule, Posture.STANDING, track=200)
+out = see(ctx, rule, Posture.SITTING, track=200)
+ctx.sighting = None
+for _ in range(6):                       # 3 s nobody: hidden behind the desk
+    NOW[0] += 0.5
+    out += [e.event_type for e in rule.evaluate(ctx)]
+for _ in range(8):                       # found again, same spot, a new track, seated
+    out += see(ctx, rule, Posture.SITTING, track=201)
+check("the sit-down is announced across the gap", out == ["sitting_down"])
+
+print("\n4c. found again ELSEWHERE after a gap: the old posture is not trusted")
+ctx.sighting = None
+for _ in range(10):                      # 5 s unseen: stood up and walked off
+    NOW[0] += 0.5
+    rule.evaluate(ctx)
+out = []
+for _ in range(4):                       # appears at another desk, standing ...
+    out += see(ctx, rule, Posture.STANDING, track=202, x=700.0)
+for _ in range(8):                       # ... and sits there
+    out += see(ctx, rule, Posture.SITTING, track=202, x=700.0)
+check("the sit at the other desk is announced", out == ["sitting_down"])
+ctx.sighting = None
+NOW[0] += 11.0                           # a long absence
+rule.evaluate(ctx)
+out = []
+for _ in range(8):
+    out += see(ctx, rule, Posture.STANDING, track=203, x=700.0)
+check("after a long absence the next sighting is only remembered", out == [])
+
+print("\n4d. walking straight into a seat, and standing up straight into a walk")
+out = []
+for _ in range(8):
+    out += see(ctx, rule, Posture.WALKING, track=203, x=700.0)
+for _ in range(8):
+    out += see(ctx, rule, Posture.SITTING, track=203, x=700.0)
+for _ in range(8):
+    out += see(ctx, rule, Posture.WALKING, track=203, x=700.0)
+check("walking -> sitting is a sit-down; sitting -> walking a stand-up",
+      out == ["walking_started", "sitting_down", "standing_up"])
 
 print("\n5. several people: nothing narrated, history forgotten")
 see(ctx, rule, Posture.STANDING)                            # one person again

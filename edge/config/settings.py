@@ -542,6 +542,10 @@ class Settings(BaseSettings):
     # 1-2 s apart). Seconds, not frames, so it means the same at any POSE_FPS.
     # Narration only — falls, stillness and location read the live posture.
     posture_event_dwell_secs: float = 3.0
+    # The one person lost from view this long (sitting down behind a desk, a
+    # new track when found again) keeps their posture history, so the sit they
+    # were in the middle of is still announced (rules/posture_rule.py).
+    posture_event_gap_secs: float = 10.0
     fall_torso_angle_deg: float = 60.0              # > = horizontal
     fall_confirmation_frames: int = 3
     # ...lasting at least this long (a few hundred ms of horizontal torso, not a

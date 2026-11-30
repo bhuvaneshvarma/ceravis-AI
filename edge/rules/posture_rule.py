@@ -89,25 +89,61 @@ class PostureRule:
         # restart the history, or the sitting_down it was in the middle of is
         # never announced.
         self._changes = PostureChanges()
+        self._alone_at = float("-inf")          # monotonic, last seen alone
+        self._spot: tuple | None = None         # (camera, foot x, foot y, box h) then
 
     def evaluate(self, ctx: RuleContext) -> list[Event]:
         events: list[Event] = []
         now = clock.now()
+        mono = time.monotonic()
 
         people = ctx.people(now)
-        if len(people) != 1:
-            # Nobody, or several people: forget the history, so the next lone
-            # sighting starts fresh instead of comparing two people's postures.
+        if len(people) > 1:
+            # Several people: forget the history, so the next lone sighting
+            # starts fresh instead of comparing two people's postures.
             self._changes.clear()
             return []
+        if not people:
+            # Nobody for a moment: the one person sitting down behind a desk is
+            # lost for a few seconds and found again, already seated, under a
+            # new track (office, 2026-11-29: two sits never announced). Their
+            # history waits posture_event_gap_secs for them; after that the next
+            # sighting starts fresh.
+            if mono - self._alone_at > settings.posture_event_gap_secs:
+                self._changes.clear()
+            return []
         s = people[0]
+        if mono - self._alone_at > self._GAP_SECS and not self._same_spot(s):
+            # Found again ELSEWHERE after a gap: they stood up, walked and maybe
+            # sat on the way, unseen — the history is stale (office, 11-29:
+            # seated at one desk, lost 9 s, sat at another — never announced).
+            self._changes.clear()
+        self._alone_at = mono
+        self._spot = self._where(s)
         camera_id, track_id = s.camera_id, s.track.track_id
         if s.posture != Posture.UNKNOWN:
             self._changes.keep({camera_id})    # only the one person's camera
-        prev = self._changes.confirm(camera_id, s.posture, time.monotonic())
+        prev = self._changes.confirm(camera_id, s.posture, mono)
         if prev is not None:
             self._on_transition(events, camera_id, track_id, prev, s.posture, now)
         return events
+
+    # A gap is more than a couple of 1 Hz ticks without the one person.
+    _GAP_SECS = 2.0
+
+    @staticmethod
+    def _where(s) -> tuple:
+        b = s.track.bbox
+        return (s.camera_id, (b.x1 + b.x2) / 2.0, b.y2, max(1.0, b.y2 - b.y1))
+
+    def _same_spot(self, s) -> bool:
+        """Found again where they were last seen: same camera, the foot point
+        within half a body height (the larger of the two boxes)."""
+        if self._spot is None:
+            return False
+        cam, x, y, h = self._where(s)
+        pcam, px, py, ph = self._spot
+        return cam == pcam and ((x - px) ** 2 + (y - py) ** 2) ** 0.5 <= 0.5 * max(h, ph)
 
     # ----------------------------------------------------------------
     def _on_transition(
@@ -120,9 +156,14 @@ class PostureRule:
         now: datetime,
     ) -> None:
         # Each maps to a snapshot-only event; the publisher renders the arrow.
-        if old == Posture.SITTING and new == Posture.STANDING:
+        # Walking is upright: a person who walks to a chair and sits at once
+        # goes WALKING -> SITTING, and one who stands up and walks off goes
+        # SITTING -> WALKING — a sit-down and a stand-up, never silence (office,
+        # 2026-11-29).
+        upright = (Posture.STANDING, Posture.WALKING)
+        if old == Posture.SITTING and new in upright:
             events.append(self._make("standing_up", camera_id, now, track_id))
-        elif old == Posture.STANDING and new == Posture.SITTING:
+        elif old in upright and new == Posture.SITTING:
             events.append(self._make("sitting_down", camera_id, now, track_id))
         elif new == Posture.WALKING and old != Posture.WALKING:
             events.append(self._make("walking_started", camera_id, now, track_id))

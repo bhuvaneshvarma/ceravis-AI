@@ -89,6 +89,16 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **1C — sit / stand events no longer lost on the way** (owner, 2026-11-30).
+  The posture labels saw 6–7 of 8 sits in the 11-29 office session, the events
+  only 3–4. Three fixes in the one-person event rule: (1) someone sitting
+  down behind a desk, lost for a few seconds and found again at the same spot
+  under a new track, keeps their history (`POSTURE_EVENT_GAP_SECS`, 10 s);
+  (2) found again ELSEWHERE after a gap, the old posture is not trusted (they
+  stood up and moved unseen); (3) walking counts as upright — walking
+  straight into a seat is a sit-down, standing up straight into a walk a
+  stand-up. Same skeletons, real rule: sit events 4/8 -> 6/8.
+
 - **P0 — the AI switched off really stops** (bench, 2026-11-30). Switching
   the AI off stopped the detector, but pose kept posing the tracker's last,
   frozen boxes on new frames — whoever stood there was read, and a man bent
