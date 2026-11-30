@@ -89,6 +89,14 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **1A — the replay's annotated video is a proof video** (owner, 2026-11-30).
+  `--annotate` now writes at real speed (a frame is repeated when the loop
+  falls behind; a gap in the recording is a dark frame — before, a 43-minute
+  session became a 34-minute video), keeps the camera's own clock visible (the
+  bars sit above and below the picture) and, with `--labels FILE:DATE`, shows
+  what the person really did at each moment beside the events the AI raised.
+  The drawing is the replay's own: boxes, postures, every keypoint, the spine.
+
 - **1A — the replay plays a recording at the rate it really has** (2026-11-30).
   The camera lowers its rate at night (20 a second in infrared) while the file
   still declares 25; replayed at 25, every infrared minute ran 25 % fast, the

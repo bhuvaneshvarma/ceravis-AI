@@ -59,7 +59,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Everything this run writes goes to its own folder, never the device's data:
@@ -146,16 +146,42 @@ def _plain(text: str) -> str:
     return text.translate(_ASCII).encode("ascii", "replace").decode("ascii")
 
 
+def _load_labels(spec: str | None) -> list[tuple[str, datetime, datetime, str]]:
+    """--labels FILE:DATE — what a person really did, to show beside what the AI
+    saw: a JSON file {date: {"gt": [{camera, start, end, kind, note, id}, ...]}}
+    (times on the camera's clock). Returns (camera, start, end, caption)."""
+    if not spec:
+        return []
+    path, _, day = spec.rpartition(":")
+    rows = json.load(open(path, encoding="utf-8"))[day]["gt"]
+    d = datetime.strptime(day, "%Y-%m-%d")
+    at = lambda h: datetime.combine(d, datetime.strptime(h, "%H:%M:%S").time())  # noqa: E731
+    return [(g["camera"], at(g["start"]), at(g["end"]),
+             f"{g.get('id', '')} {g['kind'].upper()} at {g['start']}: {_plain(g.get('note', ''))}")
+            for g in rows]
+
+
 class Annotator:
-    """--annotate: one video per camera of what the AI saw, at FPS."""
+    """--annotate: one video per camera of what the AI saw — boxes, track
+    numbers, postures, every keypoint (the head's too), the spine from the hips
+    to the head, every event as it fires — at FPS and at REAL speed: a frame is
+    repeated when the loop falls behind, and a gap in the recording shows as a
+    dark frame, so the video's clock is the recording's. A bar above the
+    picture keeps the camera's own clock visible; a panel below shows the
+    events and, with --labels, what the person really did at that moment."""
 
     FPS, WIDTH, EVENT_SECS = 10, 1280, 6.0
+    TOP, BOTTOM = 40, 130
 
-    def __init__(self, out_dir: Path) -> None:
+    def __init__(self, out_dir: Path, labels=(), epoch: datetime | None = None) -> None:
         self.dir = out_dir
         self.writers: dict[str, cv2.VideoWriter] = {}
         self.events: list[tuple[float, str, str, str]] = []   # (monotonic, camera, severity, text)
         self._zones = ZoneConfig()
+        self.labels, self.epoch = list(labels), epoch
+        self._t0: dict[str, float] = {}                       # monotonic, each camera's first frame
+        self._written: dict[str, int] = {}
+        self._last: dict[str, np.ndarray] = {}
 
     def event(self, camera: str, severity: str | None, text: str) -> None:
         self.events.append((time.monotonic(), camera, severity or "info", _plain(text)))
@@ -165,7 +191,8 @@ class Annotator:
         now = clock.now()
         fd = frames.get(cam.camera_id)
         if fd is None or not is_fresh(fd.timestamp, now, 1.0):
-            return                                   # a gap: nothing on camera
+            self._dark(cam)                          # a gap: nothing on camera
+            return
         img = fd.image.copy()
         h, w = img.shape[:2]
         s = max(1.0, w / 960.0)                      # line and text scale
@@ -213,30 +240,68 @@ class Annotator:
                               color, -1)
                 cv2.putText(img, label, (p1[0] + int(4 * s), p1[1] - int(5 * s)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6 * s, (20, 20, 20), max(1, int(s)))
+        if w != self.WIDTH:
+            img = cv2.resize(img, (self.WIDTH, int(h * self.WIDTH / w)), interpolation=cv2.INTER_AREA)
         night = illumination.is_ir(cam.camera_id)
-        head = (f"{_plain(cam.path.name)}  |  {cam.camera_id}  |  {cam.position:6.1f} s  |  "
-                f"{people} {'person' if people == 1 else 'people'}"
-                + ("  |  NIGHT VISION" if night else ""))
-        cv2.rectangle(img, (0, 0), (w, int(34 * s)), (25, 25, 25), -1)
-        cv2.putText(img, head, (int(10 * s), int(24 * s)), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.65 * s, (255, 255, 255), max(1, int(s)))
+        self._emit(cam, img, f"{people} {'person' if people == 1 else 'people'}"
+                   + ("  |  NIGHT VISION" if night else ""))
+
+    def _wall(self, cam: "VideoCamera") -> datetime | None:
+        return (datetime.fromtimestamp(self.epoch.timestamp() + cam.position)
+                if self.epoch is not None else None)
+
+    def _dark(self, cam: "VideoCamera") -> None:
+        """No picture now (a gap between recordings): a dark frame keeps time."""
+        if cam.camera_id not in self._last:
+            return                                   # not started yet
+        h = self._last[cam.camera_id].shape[0] - self.TOP - self.BOTTOM
+        img = np.zeros((h, self.WIDTH, 3), np.uint8)
+        cv2.putText(img, "no picture (nothing recorded here)", (20, h // 2),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, (120, 120, 120), 2)
+        self._emit(cam, img, "no picture")
+
+    def _emit(self, cam: "VideoCamera", img: np.ndarray, status: str) -> None:
+        """The picture in its frame — the bar above, the panel below — written
+        as many times as the clock asks (real speed)."""
+        h, w = img.shape[:2]
+        canvas = np.zeros((self.TOP + h + self.BOTTOM, w, 3), np.uint8)
+        canvas[self.TOP:self.TOP + h] = img
+        wall = self._wall(cam)
+        head = (f"{cam.camera_id}  |  replay clock {wall:%H:%M:%S}" if wall else f"{cam.camera_id}") + \
+            f"  |  {cam.position:7.1f} s  |  {status}  |  {_plain(cam.path.name)}"
+        cv2.putText(canvas, head, (10, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+        y = self.TOP + h + 30
+        if wall is not None:                         # what the person really did
+            for lc, a, b, text in self.labels:
+                if lc == cam.camera_id and a - timedelta(seconds=1) <= wall <= b + timedelta(seconds=6):
+                    cv2.putText(canvas, ("LABEL  " + text)[:110], (10, y), cv2.FONT_HERSHEY_SIMPLEX,
+                                0.6, (120, 255, 255), 2)
+                    y += 28
         mono = time.monotonic()
         shown = [e for e in self.events if e[1] == cam.camera_id and mono - e[0] <= self.EVENT_SECS]
-        for i, (_, _, sev, text) in enumerate(reversed(shown[-4:])):
-            y = h - int((14 + 40 * i) * s)
-            (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.75 * s, max(2, int(2 * s)))
-            cv2.rectangle(img, (int(8 * s), y - th - int(12 * s)), (int(20 * s) + tw, y + int(8 * s)),
+        for _, _, sev, text in reversed(shown[-3:]):  # what the AI raised
+            if y > self.TOP + h + self.BOTTOM - 8:
+                break
+            (tw, th), _ = cv2.getTextSize(text[:100], cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+            cv2.rectangle(canvas, (8, y - th - 8), (20 + tw, y + 6),
                           _SEVERITY_BGR.get(sev, _SEVERITY_BGR["info"]), -1)
-            cv2.putText(img, text, (int(14 * s), y), cv2.FONT_HERSHEY_SIMPLEX, 0.75 * s,
-                        (255, 255, 255), max(2, int(2 * s)))
-        if w > self.WIDTH:
-            img = cv2.resize(img, (self.WIDTH, int(h * self.WIDTH / w)), interpolation=cv2.INTER_AREA)
+            cv2.putText(canvas, "AI  " + text[:96], (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                        (255, 255, 255), 2)
+            y += 30
         writer = self.writers.get(cam.camera_id)
         if writer is None:
             writer = self.writers[cam.camera_id] = cv2.VideoWriter(
                 str(self.dir / f"{cam.camera_id}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),
-                self.FPS, (img.shape[1], img.shape[0]))
-        writer.write(img)
+                Annotator.FPS, (canvas.shape[1], canvas.shape[0]))
+        t0 = self._t0.setdefault(cam.camera_id, mono)
+        if canvas.shape != self._last.get(cam.camera_id, canvas).shape:
+            canvas = cv2.resize(canvas, (self._last[cam.camera_id].shape[1],
+                                         self._last[cam.camera_id].shape[0]))
+        self._last[cam.camera_id] = canvas
+        due = int((mono - t0) * Annotator.FPS) + 1 - self._written.get(cam.camera_id, 0)
+        for _ in range(max(1, due)):
+            writer.write(canvas)
+        self._written[cam.camera_id] = self._written.get(cam.camera_id, 0) + max(1, due)
 
     def close(self) -> None:
         for writer in self.writers.values():
@@ -380,7 +445,9 @@ def main() -> int:
     ap.add_argument("--settle", type=float, default=3.0,
                     help="seconds to keep the rules running after the videos end")
     ap.add_argument("--annotate", action="store_true",
-                    help="also write <out>/<camera>.mp4: what the AI saw, at 10 fps")
+                    help="also write <out>/<camera>.mp4: what the AI saw, at 10 fps, real speed")
+    ap.add_argument("--labels", default=None,
+                    help="FILE:DATE — what really happened (JSON, camera clock), shown in --annotate")
     args = ap.parse_args()
 
     frames, detections, tracks = FrameBuffer(), DetectionBuffer(), TrackBuffer()
@@ -428,7 +495,7 @@ def main() -> int:
 
     timeline, events = [], []
     measures = Measures()
-    annot = Annotator(_OUT) if args.annotate else None
+    annot = Annotator(_OUT, _load_labels(args.labels), epoch) if args.annotate else None
     next_frame = 0.0
     last_second, ended_at = -1, None
     while True:

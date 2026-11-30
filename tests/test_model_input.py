@@ -150,6 +150,44 @@ replay.subprocess.run = _no_ffprobe
 check("no ffprobe: the declared rate stands", replay._real_rate(Path("x.ts"), 25.0, 1500) == (25.0, 60.0))
 replay.subprocess.run = real_run
 
+print("\n6. the replay's proof video: real speed, the person's own labels")
+import tempfile                                               # noqa: E402
+
+tmp = Path(tempfile.mkdtemp())
+(tmp / "labels.json").write_text(_json.dumps({"2026-11-29": {"gt": [
+    {"camera": "LIVING_ROOM", "start": "18:53:22", "end": "18:53:26", "kind": "fall",
+     "note": "fall in front of the camera", "id": "F8"}]}}), encoding="utf-8")
+labels = replay._load_labels(f"{tmp / 'labels.json'}:2026-11-29")
+check("a label file reads as (camera, start, end, caption)",
+      len(labels) == 1 and labels[0][0] == "LIVING_ROOM" and labels[0][1].strftime("%H:%M:%S") == "18:53:22"
+      and "FALL" in labels[0][3], str(labels))
+written = []
+
+
+class _Writer:
+    def __init__(self, *a):
+        pass
+
+    def write(self, img):
+        written.append(img.shape)
+
+    def release(self):
+        pass
+
+
+real_writer, real_time = replay.cv2.VideoWriter, replay.time
+MONO = [100.0]
+replay.cv2.VideoWriter = _Writer
+replay.time = _NS(monotonic=lambda: MONO[0])
+ann = replay.Annotator(tmp, labels, None)
+cam = _NS(camera_id="LIVING_ROOM", position=12.0, path=Path("x.ts"))
+ann._emit(cam, np.zeros((720, 1280, 3), np.uint8), "1 person")
+MONO[0] += 0.35                                               # the loop fell behind
+ann._emit(cam, np.zeros((720, 1280, 3), np.uint8), "1 person")
+check("a late frame is repeated to keep real speed (10 a second)", len(written) == 4, str(len(written)))
+check("the bars sit outside the picture (720 + 40 + 130 rows)", written[0][:2] == (890, 1280), str(written[0]))
+replay.cv2.VideoWriter, replay.time = real_writer, real_time
+
 print()
 if FAILURES:
     print(f"{len(FAILURES)} check(s) FAILED:")
