@@ -97,7 +97,14 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
   account, kept until the recipient is removed — a browser's sign-in or its
   15-minute idle sign-out changes nothing) AND the AI switch on the AI monitor
   page is on (`common/ai_switch.py`): with nobody assigned the app server
-  accepts nothing (owner, 2026-11-29 — replaces review AI-45);
+  accepts nothing (owner, 2026-11-29 — replaces review AI-45). Switched off,
+  EVERYTHING stops (detection, pose — only inside fresh boxes — and every
+  rule) EXCEPT recording: every camera then records continuously (owner,
+  2026-11-30);
+- recordings are each camera's BEST stream (`record_source_name` = the AI's
+  path): the living-room C260 in 4K H.265 (no H.264 above 720p exists on it;
+  plays on a PC — VLC, Windows with the HEVC extension), the lounge C220 in
+  1440p H.264 (owner, 2026-11-30);
 - a zone is ignored only when the installer switches on "Ignore this zone", and
   it drops only a person drawn inside it (`ignore_zone_min_inside`: 100%,
   the whole box; owner, 2026-11-30) — someone standing in front of a mirror or a TV is kept (owner,
