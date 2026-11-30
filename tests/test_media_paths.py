@@ -72,6 +72,10 @@ check("and setting it changes NOTHING about what we record",
                                         rtsp_url=c.rtsp_url,
                                         record_rtsp_url="rtsp://old/stream2")
       ) == mtx.stream_path(cam_with_legacy_url.camera_id) == "LIVING_ROOM")
+four_k = Camera(room_name="LIVING ROOM", rtsp_url=c.rtsp_url,
+                ai_rtsp_url="rtsp://cam/stream1")
+check("a camera with a bigger AI stream records THAT one (the C260's 4K)",
+      mtx.record_source_name(four_k) == mtx.ai_path_name(four_k) == "LIVING_ROOM-ai")
 
 _real_audio = mtx.audio_transcode_active
 mtx.audio_transcode_active = lambda: True

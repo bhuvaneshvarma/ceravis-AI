@@ -373,11 +373,10 @@ class MediaMTXSupervisor:
                 # AAC republish — the slash-free path that actually gets recorded.
                 # MediaMTX spawns + auto-restarts the FFmpeg (runOnInit); it copies
                 # the video untouched (native quality, no encode, no second camera
-                # pull) and re-encodes only the G.711 audio to AAC, so clips are
-                # H.264+AAC, the combo every player and browser accepts.
+                # pull) and re-encodes only the G.711 audio to AAC.
                 if audio:
                     out = record_path_name(cam)        # slash-free <cam>-aac
-                    src = record_source_name(cam)      # the live path
+                    src = record_source_name(cam)      # the full-resolution path
                     lines += [
                         f"  {out}:",
                         f"    runOnInit: {aac_republish_cmd(src, out)}",

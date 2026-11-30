@@ -89,6 +89,14 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **Recordings at each camera's best, also with the AI off** (owner,
+  2026-11-30). A camera is recorded from its full-resolution stream — the
+  living-room C260 in 4K H.265 (no H.264 above 720p exists on it; H.265 plays
+  on a PC: VLC, Windows with the HEVC extension), the lounge C220 in 1440p
+  H.264 as before. With the AI switched off by the operator every camera
+  records continuously (nothing detects people then); with nobody signed in
+  nothing is recorded, as before. Only an unplayable codec (MJPEG) is refused.
+
 - **1C — sitting down judged by the person's own standing height** (owner,
   2026-11-29; plan 1C-a). Seated facing the camera the knees never bend in the
   picture, so the legs' rule read those sits as standing. Now a standing
