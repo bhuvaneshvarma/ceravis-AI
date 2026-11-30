@@ -89,6 +89,13 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **P0 — the AI switched off really stops** (bench, 2026-11-30). Switching
+  the AI off stopped the detector, but pose kept posing the tracker's last,
+  frozen boxes on new frames — whoever stood there was read, and a man bent
+  over his phone became a "fall" 30 min after the switch. Pose now runs only
+  inside boxes fresh from the detector (5 s), which also covers a stalled
+  detector.
+
 - **1B — an Ignore zone drops only a person drawn WHOLLY inside it** (owner,
   2026-11-30; 95 % of the box before): someone partly in front of a mirror or
   a TV is always kept.

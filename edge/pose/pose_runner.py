@@ -5,6 +5,7 @@ import threading
 import time
 
 from common.crops import crop_person
+from common.freshness import TRACK_FRESH_SECS, is_fresh
 from common.floor_reference import FloorReference
 from config.settings import settings
 from ingestion.frame_buffer import FrameBuffer
@@ -179,6 +180,13 @@ class PoseRunner:
             track_result = self._tracks.get(camera_id)
             if track_result is None or not track_result.tracks:
                 continue   # idle gate — nobody here, skip pose inference
+            if not is_fresh(track_result.timestamp, fd.timestamp, TRACK_FRESH_SECS):
+                # The detector stopped (the AI switched off, or it stalled): the
+                # last boxes are where people WERE. Posing today's frame inside
+                # them gave a skeleton to whoever stands there now — a false
+                # fall on the bench at 10:22:41, 30 min after the AI was
+                # switched off (2026-11-30). No fresh box, no pose.
+                continue
             self._last_seen[camera_id] = fd.frame_id
             self._pose_people(camera_id, fd, track_result.tracks)
 

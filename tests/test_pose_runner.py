@@ -207,6 +207,21 @@ scene.skeletons = [skeleton(*A)]
 tick()
 check("no tracks -> no pose inference", scene.crops == [] and read == [])
 
+print("\n6. the detector stopped (AI switched off): its last boxes are not posed")
+from datetime import timedelta                                  # noqa: E402
+runner, scene, read, tick, pb, place = world({})
+scene.skeletons = [skeleton(*A)]
+old = clock.now() - timedelta(seconds=30)
+runner._tracks.update(TrackResult(camera_id="c", frame_id=1, timestamp=old, tracks=[
+    Track(track_id=1, camera_id="c", frame_id=1, timestamp=old,
+          bbox=BoundingBox(x1=A[0], y1=A[1], x2=A[2], y2=A[3]), confidence=0.9)]))
+tick()
+check("boxes 30 s old -> nobody is posed in them (bench, 10:22:41 false fall)",
+      scene.crops == [] and read == [])
+place({1: A})
+tick(0.2)
+check("a fresh box is posed again", len(read) == 1)
+
 pose_runner.time = REAL_TIME
 pose_runner.crop_person = REAL_CROP
 if failures:
