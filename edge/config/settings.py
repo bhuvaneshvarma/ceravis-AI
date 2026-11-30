@@ -510,6 +510,16 @@ class Settings(BaseSettings):
     # own evidence when they show). Bench, 2026-09-29: 13 of 14 people seated at
     # desks (knees / ankles hidden, hips visible) stayed UNKNOWN for a minute.
     posture_hidden_sit_secs: float = 5.0
+    # Sitting read from the person's OWN upright height (posture_classifier
+    # _own_sit, plan 1C-a): the head this many torso lengths and the hips this
+    # many below where they last stood still and upright (within
+    # posture_own_ref_secs), at the same spot, held posture_own_sit_secs.
+    # Measured 2026-11-29 (office): sits facing the camera 0.6 / 0.2, side-on
+    # 1.1 / 1.1; standing still, walking and stooping stay below.
+    posture_own_sit_head_drop: float = 0.5
+    posture_own_sit_hip_drop: float = 0.1
+    posture_own_sit_secs: float = 0.5
+    posture_own_ref_secs: float = 5.0
     posture_hidden_sit_max_move: float = 0.3
     posture_hidden_sit_max_torso_deg: float = 45.0
     # ...and with the legs hidden, HIPS travelling at least this many torso

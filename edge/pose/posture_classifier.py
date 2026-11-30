@@ -32,8 +32,9 @@ treated as missing and their joint contributes only to the absent-flag.
 
 import logging
 import math
+import statistics
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
 
@@ -94,6 +95,9 @@ class PostureResult:
     # slumps onto a desk, and drops to the ground when they fall.
     hip_x: float = 0.0
     hip_y: float = 0.0
+    # The head itself was seen (nose / eyes / ears); False = head_y is the
+    # shoulders' fallback, which must never read as the head going down.
+    head_seen: bool = True
 
 
 # =====================================================================
@@ -259,7 +263,8 @@ def classify_frame(pose: PoseEstimation, frame_h: int = 0) -> PostureResult:
     if torso_ang >= fall_thr:
         return PostureResult(Posture.FALLEN, 0.85, torso_ang, knee_ang,
                              centroid, body_ref, head_y, head_x,
-                             legs_visible=bool(present), span_px=span, hip_x=hx, hip_y=hy)
+                             legs_visible=bool(present), span_px=span, hip_x=hx, hip_y=hy,
+                             head_seen=head is not None)
 
     # Decide sit vs stand ONLY when the legs are actually visible (knee joint
     # angle available). Bent knees => sitting, straight => standing — or a
@@ -274,10 +279,12 @@ def classify_frame(pose: PoseEstimation, frame_h: int = 0) -> PostureResult:
         if knee_ang < 140.0 or foreshortened:
             return PostureResult(Posture.SITTING, 0.80, torso_ang, knee_ang,
                                  centroid, body_ref, head_y, head_x,
-                                 legs_visible=True, span_px=span, hip_x=hx, hip_y=hy)
+                                 legs_visible=True, span_px=span, hip_x=hx, hip_y=hy,
+                             head_seen=head is not None)
         return PostureResult(Posture.STANDING, 0.75, torso_ang, knee_ang,
                              centroid, body_ref, head_y, head_x,
-                             legs_visible=True, span_px=span, hip_x=hx, hip_y=hy)
+                             legs_visible=True, span_px=span, hip_x=hx, hip_y=hy,
+                             head_seen=head is not None)
 
     # Legs NOT visible: two very different reasons, and the tracker must tell
     # them apart (see PostureTracker.update):
@@ -292,7 +299,8 @@ def classify_frame(pose: PoseEstimation, frame_h: int = 0) -> PostureResult:
     return PostureResult(Posture.UNKNOWN, 0.40, torso_ang, knee_ang,
                          centroid, body_ref, head_y, head_x,
                          legs_visible=False, truncated_bottom=truncated,
-                         span_px=span, hip_x=hx, hip_y=hy)
+                         span_px=span, hip_x=hx, hip_y=hy,
+                             head_seen=head is not None)
 
 
 def _held(streak: int, since, ts, frames: int, secs: float) -> bool:
@@ -377,6 +385,11 @@ class _TrackState:
     down_at: datetime | None = None
     at_edge: bool = False
     vanish_done: bool = False
+    # Sitting read from the person's OWN upright height (_own_sit): their
+    # still, upright samples (ts, head y, hip y, hip x, torso px), and since
+    # when the drop from them has held.
+    upright: deque = field(default_factory=lambda: deque(maxlen=96))
+    own_sit_since: datetime | None = None
 
 
 class PostureTracker:
@@ -541,6 +554,13 @@ class PostureTracker:
             st.sit_stand_streak = 0
             st.occluded_streak = 0                # no head motion -> don't switch
 
+        # Sitting down facing the camera or far away: the legs say "standing"
+        # (or nothing), but the head and the hips went down from where this
+        # person stood, at the same spot (owner, 2026-11-29; plan 1C-a).
+        if st.stable == Posture.STANDING and self._own_sit(st, raw, ts):
+            st.stable, st.soft = Posture.SITTING, False
+            st.sit_stand_streak = st.occluded_streak = 0
+
         # A horizontal frame the fall machine did not confirm is not FALLEN.
         stable = (st.stable if st.stable != Posture.UNKNOWN
                   else Posture.UNKNOWN if raw.posture == Posture.FALLEN else raw.posture)
@@ -572,6 +592,59 @@ class PostureTracker:
         return out(stable)
 
     # ---- transition helpers -----------------------------------------
+    # The same spot, for the own-height sit: the hips moved less than this many
+    # torso lengths sideways, and the torso did not grow by more than this
+    # (growing = walking toward the camera, which also lowers the head).
+    _OWN_SIT_SIDE = 1.0
+    _OWN_SIT_GROW = 1.1
+
+    def _own_sit(self, st: _TrackState, raw: PostureResult, ts) -> bool:
+        """A confirmed-standing person has SAT DOWN by their own upright height:
+        for posture_own_sit_secs the head is posture_own_sit_head_drop and the
+        hips posture_own_sit_hip_drop torso lengths below where they stood still
+        and upright (posture_own_ref_secs), at the same spot, with the torso
+        upright — not yet at floor height (that is a fall, way (c)).
+
+        The reference is the HIGHEST recent upright head (the top fifth of the
+        samples), so sitting down slowly never drags it down with the person.
+        Measured on the 11-29 office session: sitting facing the camera drops
+        the head 0.6 torso lengths and the hips only 0.2 — the knees never bend
+        in the picture, and the legs' rule read those sits as standing."""
+        usable = raw.head_seen and raw.hip_y > 0.0 and raw.body_ref_px > 1.0
+        upright = usable and raw.torso_angle_deg < 20.0 and st.walk_streak == 0
+        horizon = settings.posture_own_ref_secs
+        while st.upright and (ts - st.upright[0][0]).total_seconds() > horizon:
+            st.upright.popleft()
+        if upright and (not st.upright or raw.head_y <= self._own_ref(st)[0]
+                        + 0.3 * raw.body_ref_px):
+            st.upright.append((ts, raw.head_y, raw.hip_y, raw.hip_x, raw.body_ref_px))
+        if not usable or len(st.upright) < 3:
+            st.own_sit_since = None
+            return False
+        head, hip, hip_x, torso = self._own_ref(st)
+        down = (raw.head_y - head >= settings.posture_own_sit_head_drop * torso
+                and settings.posture_own_sit_hip_drop * torso <= raw.hip_y - hip
+                < settings.fall_floor_drop * torso
+                and abs(raw.hip_x - hip_x) < self._OWN_SIT_SIDE * torso
+                and raw.body_ref_px <= self._OWN_SIT_GROW * torso
+                and raw.torso_angle_deg < settings.posture_hidden_sit_max_torso_deg)
+        if not down:
+            st.own_sit_since = None
+            return False
+        st.own_sit_since = st.own_sit_since or ts
+        if (ts - st.own_sit_since).total_seconds() < settings.posture_own_sit_secs:
+            return False
+        st.own_sit_since = None
+        st.upright.clear()                 # seated now: a new reference when up again
+        return True
+
+    @staticmethod
+    def _own_ref(st: _TrackState) -> tuple[float, float, float, float]:
+        """(head y, hip y, hip x, torso px) of the highest upright fifth."""
+        top = sorted(st.upright, key=lambda s: s[1])[:max(3, len(st.upright) // 5)]
+        mid = lambda i: statistics.median(s[i] for s in top)   # noqa: E731
+        return mid(1), mid(2), mid(3), mid(4)
+
     def _hidden_posture(self, st: _TrackState, raw: PostureResult, ts) -> Posture | None:
         """No posture yet, legs hidden: STANDING once the HIPS have been
         travelling (walking — arms and head moving at a desk do not move the

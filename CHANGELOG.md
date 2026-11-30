@@ -89,6 +89,16 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **1C — sitting down judged by the person's own standing height** (owner,
+  2026-11-29; plan 1C-a). Seated facing the camera the knees never bend in the
+  picture, so the legs' rule read those sits as standing. Now a standing
+  person who, at the same spot, has the head 0.5 torso lengths and the hips
+  0.1 below their highest still, upright pose of the last 5 s, for 0.5 s, is
+  SITTING (the hips at floor height stay a fall; walking closer, which also
+  lowers the head, grows the torso and is excluded; a head not seen never
+  counts). On the 11-29 office skeletons: one more sit announced, no new
+  false one.
+
 - **1D — a person first seen lying is tracked.** A weak box (0.45–0.6) that
   holds its place (seen 5 times over at least 2 s, the time a lost track waits
   to be re-found) starts a track; it counts as a person once a skeleton is

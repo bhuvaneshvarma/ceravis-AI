@@ -298,6 +298,38 @@ r = classify_frame(PoseEstimation(track_id=6, camera_id="c", frame_id=0,
 check("a short thigh with a dead-straight knee is not enough on its own",
       r.posture == Posture.STANDING, r.posture.value)
 
+print("\n7. sitting down judged by the person's OWN standing height (plan 1C-a)")
+# Office, 11-29 (S4): seated facing the camera, the head 0.6 torso lengths and
+# the hips 0.2 below where they stood, the legs still reading "straight".
+T = 165                                            # STAND's torso, shoulder to hip
+FACING_SIT = body(head_y=100 + 0.6 * T, sh_y=165 + 0.75 * T, hip_y=330 + 0.2 * T,
+                  knee_y=450 + 0.2 * T, ank_y=560)
+tr = PostureTracker()
+t0 = clock.now()
+_, t = feed(tr, 70, [STAND] * 25, t0)             # stood still, upright, 2.5 s
+got, t = feed(tr, 70, [FACING_SIT] * 10, t)
+check("head and hips down at the same spot, legs straight: SITTING", got == Posture.SITTING,
+      got.value)
+got, t = feed(tr, 70, [STAND] * 15, t)
+check("...and up again: STANDING", got == Posture.STANDING, got.value)
+
+tr = PostureTracker()
+_, t = feed(tr, 71, [STAND] * 25, t0)
+no_head = [kp if i > 4 else Keypoint(x=0.0, y=0.0, confidence=0.0)
+           for i, kp in enumerate(FACING_SIT)]
+got, t = feed(tr, 71, [no_head] * 10, t)
+check("the face not seen (shoulders stand in for the head): no sit", got != Posture.SITTING,
+      got.value)
+
+tr = PostureTracker()
+_, t = feed(tr, 72, [STAND] * 25, t0)
+s = 1.35                                           # walked closer: everything bigger, lower
+CLOSER = body(head_y=100 * s + 60, sh_y=165 * s + 60, hip_y=330 * s + 60,
+              knee_y=450 * s + 60, ank_y=560 * s + 60, sh_w=int(44 * s))
+got, t = feed(tr, 72, [CLOSER] * 10, t)
+check("walking toward the camera (the torso grows) is not a sit", got != Posture.SITTING,
+      got.value)
+
 
 if failures:
     print(f"\n{len(failures)} FAILED: " + "; ".join(failures))
