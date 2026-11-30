@@ -29,8 +29,9 @@ def ai_switch_state():
 @router.put("/switch")
 def ai_switch_set(body: SwitchBody):
     """Switch the AI on or off (kept across restarts). Off: nobody is watched
-    — no falls, no no-motion, no snapshots, no person-triggered recording —
-    until it is switched on again. Cameras and live view keep working."""
+    — no falls, no no-motion, no snapshots — until it is switched on again.
+    Cameras, live view and person-triggered recording keep working: the
+    detector still runs for the recorder (owner, 2026-11-30)."""
     return ai_switch.set_operator(body.on)
 
 

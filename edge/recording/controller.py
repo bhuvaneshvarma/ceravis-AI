@@ -3,16 +3,18 @@ from __future__ import annotations
 """
 Person-triggered local recording.
 
-Watches the DetectionBuffer (the same YOLO output the tracker consumes) and
-flips MediaMTX recording per camera:
+Watches the detector's results (its own copy — detection/detection_runner.py
+presence_buffer) and flips MediaMTX recording per camera:
 
     person detected on a camera  -> record ON  (MPEG-TS segments of the camera's
                                     MAIN stream at native quality — remux only,
                                     no re-encode, no second camera connection)
     nobody for POST_ROLL seconds -> record OFF
 
-With the AI switched off by the operator (common/ai_switch.py) nothing detects
-people, so every camera records continuously instead (owner, 2026-11-30).
+The AI switch (common/ai_switch.py) stops the AI, never the recordings (owner,
+2026-11-30): switched off, the detector keeps feeding this copy, so a camera
+records while someone is in view exactly as with the AI on. With nobody signed
+in nothing is detected, so nothing is recorded.
 
 Completely independent of alerts/snapshots — this is the playback archive the
 ceravishealth frontend browses via /api/v1/recordings. Detections older than
@@ -33,9 +35,9 @@ from config.settings import resolve_path, settings
 from config.camera_config import CameraConfig
 from detection.detection_buffer import DetectionBuffer
 from livestream import mediamtx_client
-from common import ai_switch, clock
+from common import clock
 from livestream.mediamtx_client import (
-    MediaMTXError, path_codec, record_path_name, recorded_path_names,
+    MediaMTXError, record_path_name, record_source_codec, recorded_path_names,
 )
 
 
@@ -207,11 +209,13 @@ class RecordingController:
     def _recordable(self, camera_id: str) -> bool:
         """Whether footage from this camera would be PLAYABLE if we wrote it.
 
-        Recording is a straight remux, so a clip inherits the camera's codec.
-        H.264 and H.265 are kept (H.265 plays on a PC — VLC, Windows with the
-        HEVC extension — the owner's choice for the C260's 4K, 2026-11-30); any
-        other codec (MJPEG, an unknown one) is not recorded, loudly, rather than
-        burning disk on footage nobody can open.
+        Recording is a straight remux, so a clip inherits the codec of the
+        stream it records (record_source_codec) — the C260 is viewed in 720p
+        H.264 but recorded from its 4K H.265. H.264 and H.265 are kept (H.265
+        plays on a PC — VLC, Windows with the HEVC extension — the owner's
+        choice for the C260's 4K, 2026-11-30); any other codec (MJPEG, an
+        unknown one) is not recorded, loudly, rather than burning disk on
+        footage nobody can open.
 
         The codec is re-checked periodically rather than once at start-up: a
         camera can be reconfigured while we are running, and the answer should
@@ -221,7 +225,8 @@ class RecordingController:
         seen = self._codec_seen.get(camera_id)
         if seen and (now - seen[0]) < _CODEC_RECHECK_SECS:
             return seen[1]
-        codec = path_codec(camera_id)
+        cam = self._cameras.get_by_id(camera_id)
+        codec = record_source_codec(cam) if cam is not None else None
         ok = codec is None or codec in _PLAYABLE
         if not seen or seen[1] != ok:
             if ok:
@@ -229,9 +234,9 @@ class RecordingController:
                             camera_id, codec or "unknown")
             else:
                 logger.warning(
-                    "camera=%s streams %s — NOT recording it. Clips are remuxed "
-                    "as-is and %s footage could not be played back. Point this "
-                    "camera at an H.264 or H.265 profile.",
+                    "camera=%s records a %s stream — NOT recording it. Clips are "
+                    "remuxed as-is and %s footage could not be played back. Point "
+                    "this camera at an H.264 or H.265 profile.",
                     camera_id, codec.upper(), codec.upper())
         self._codec_seen[camera_id] = (now, ok)
         return ok
@@ -363,9 +368,6 @@ class RecordingController:
         return sum(dq) >= need
 
     def _tick(self) -> None:
-        if self._ai_switched_off():
-            self._record_all()
-            return
         now = time.monotonic()
         wall = clock.now()
         for cam, result in self._detections.get_all().items():
@@ -383,26 +385,6 @@ class RecordingController:
                     self._proof.capture(cam, result)
                 self._set(cam, want)
         self._proof.sweep()                # throttled housekeeping (once per tick)
-
-    @staticmethod
-    def _ai_switched_off() -> bool:
-        """The operator switched the AI off with a care recipient signed in
-        (common/ai_switch.py): nothing decides who is there, yet the home still
-        wants its footage (owner, 2026-11-30). With nobody signed in nothing is
-        recorded, as before."""
-        st = ai_switch.state()
-        return st["signed_in"] and not st["operator_on"]
-
-    def _record_all(self) -> None:
-        """AI switched off: every camera records continuously, until it is on
-        again (then recording follows people once more, post-roll included)."""
-        now = time.monotonic()
-        for cam in self._cameras.get_all():
-            want = self._recordable(cam.camera_id)
-            if want:
-                self._last_person[cam.camera_id] = now
-            if want != self._recording.get(cam.camera_id, False):
-                self._set(cam.camera_id, want)
 
     def set_event_sink(self, sender) -> None:
         """Attach the cloud reporter (integration.recording_events).

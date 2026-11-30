@@ -164,13 +164,20 @@ phase is listed here by its code as it lands.
   2026-11-30; 95 % of the box before): someone partly in front of a mirror or
   a TV is always kept.
 
-- **Recordings at each camera's best, also with the AI off** (owner,
-  2026-11-30). A camera is recorded from its full-resolution stream — the
-  living-room C260 in 4K H.265 (no H.264 above 720p exists on it; H.265 plays
-  on a PC: VLC, Windows with the HEVC extension), the lounge C220 in 1440p
-  H.264 as before. With the AI switched off by the operator every camera
-  records continuously (nothing detects people then); with nobody signed in
-  nothing is recorded, as before. Only an unplayable codec (MJPEG) is refused.
+- **Recordings at each camera's best** (owner, 2026-11-30). A camera is
+  recorded from its full-resolution stream — the living-room C260 in 4K H.265
+  (no H.264 above 720p exists on it; H.265 plays on a PC: VLC, Windows with
+  the HEVC extension), the lounge C220 in 1440p H.264 as before. Only an
+  unplayable codec (MJPEG) is refused — judged on the stream that is
+  recorded, not the live view's.
+
+- **1B — recordings keep following people with the AI switched off** (owner,
+  2026-11-30). The switch stops the AI — tracking, pose, every rule — never
+  the recordings: the person detector keeps running for the recorder alone
+  (its own copy of the results), so a camera records while someone is in view
+  exactly as with the AI on. (The first build recorded every camera
+  continuously while the AI was off — not what was asked; undone.) With
+  nobody signed in nothing is detected and nothing recorded.
 
 - **1C — sitting down judged by the person's own standing height** (owner,
   2026-11-29; plan 1C-a). Seated facing the camera the knees never bend in the
@@ -209,9 +216,9 @@ phase is listed here by its code as it lands.
 
 - **P0 — the AI switch, and the AI only with a signed-in care recipient.**
   The AI monitor page (`ui-testing/monitor.html`) has an orange on/off switch
-  for the AI (a bench in a busy office): off, nothing is analysed — no falls,
-  no-motion, moves, snapshots or person-triggered recording; cameras and live
-  view keep working. Switching off asks first, and a red line on the monitor
+  for the AI (a bench in a busy office): off, no falls, no-motion, moves or
+  snapshots; cameras, live view and person-triggered recording keep working
+  (see "recordings keep following people" below). Switching off asks first, and a red line on the monitor
   says "AI is OFF" until it is on again; the choice survives a restart. With no care recipient signed in (a
   clean setup, or after a removal) the AI is off too, since the app server
   accepts nothing then. The status reports say why (`common/ai_switch.py`,

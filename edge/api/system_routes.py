@@ -379,8 +379,10 @@ def _warnings(g: dict) -> list[tuple[str, str | None, str]]:
         out.append(("internet", None, g["internet"]))
     switch = ai_switch.state()
     if not switch["running"]:
-        out.append(("ai", None, f"AI is OFF — {switch['reason']}: no person, fall or "
-                                "no-motion detection"))
+        out.append(("ai", None, f"AI is OFF — {switch['reason']}: no fall, no-motion "
+                                "or move detection"
+                                + ("; recordings still follow people" if switch["signed_in"]
+                                   else "")))
     st = g["state"]
     monitor = getattr(st, "system_monitor", None)
     if monitor is not None:

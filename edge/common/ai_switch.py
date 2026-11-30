@@ -3,9 +3,8 @@ from __future__ import annotations
 """
 Is the AI watching right now — the one owner of that answer.
 
-The AI is the person detector and everything that follows from it: tracking,
-pose, falls, no-motion, moves, snapshots and person-triggered recording. It runs
-only when BOTH hold:
+The AI is everything that follows the person detector: tracking, pose,
+falls, no-motion, moves and snapshots. It runs only when BOTH hold:
 
   * a care recipient is signed in on this device. With nobody assigned, the app
     server accepts nothing this device sends (after a clean setup, or once the
@@ -17,9 +16,14 @@ only when BOTH hold:
     restart; a device that never had one is ON.
 
 Cameras, live view and the recordings already made are untouched either way.
-The detector is the only reader that acts on it (detection/detection_runner.py)
-— everything else stops because no new detection arrives. The status report
-and the header read state() to say plainly why the AI is off.
+Person-triggered recording is NOT part of the AI: the operator's switch stops
+the AI, never the recordings (owner, 2026-11-30). While a care recipient is
+signed in the person detector keeps running — with the AI switched off, for
+the recorder alone (recording()); with nobody signed in nothing is detected
+and nothing recorded. The detector is the only reader that acts on either
+answer (detection/detection_runner.py) — the AI's chain stops because no new
+detection reaches it. The status report and the header read state() to say
+plainly why the AI is off.
 """
 
 import logging
@@ -73,6 +77,13 @@ def state() -> dict:
 def running() -> bool:
     """May the AI watch right now?"""
     return state()["running"]
+
+
+def recording() -> bool:
+    """May person-triggered recording look for people right now? Whenever a
+    care recipient is signed in, whatever the operator's switch says: it stops
+    the AI, never the recordings (owner, 2026-11-30)."""
+    return state()["signed_in"]
 
 
 def set_operator(on: bool) -> dict:

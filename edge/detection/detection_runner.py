@@ -33,6 +33,12 @@ class DetectionRunner:
       - Cameras due at the same moment share ONE GPU call (up to the engine's
         batch size) — fewer launches and copies than one call per camera
       - Record latency for the metrics dashboard
+
+    Two readers, two gates. The AI's chain (tracking, pose, the rules) reads
+    detection_buffer only while the AI runs; person-triggered recording reads
+    its own copy (presence_buffer) whenever recording may look for people —
+    also with the AI switched off by the operator, when the detector runs for
+    the recorder alone (common/ai_switch.py; owner, 2026-11-30).
     """
 
     def __init__(
@@ -41,12 +47,20 @@ class DetectionRunner:
         detection_buffer: DetectionBuffer,
         metrics_registry=None,
         gate=None,
+        presence_buffer: DetectionBuffer | None = None,
+        presence_gate=None,
     ) -> None:
         self._frame_buffer = frame_buffer
         self._detection_buffer = detection_buffer
         # May the AI watch right now (common/ai_switch.py)? The replay tool
         # passes its own, always on: it runs without an account.
         self._gate = gate or ai_switch.running
+        # The recorder's copy of every detection, and whether recording may
+        # look for people (a care recipient signed in, the AI on or off).
+        # None = no recorder (the replay tool).
+        self._presence = presence_buffer
+        self._presence_gate = presence_gate or ai_switch.recording
+        self._watching = True                      # this pass feeds the AI's chain
         # Zones marked IGNORE (a TV, a monitor wall, a framed photo, a mirror):
         # a "person" drawn inside one is dropped HERE, at the source, so it never
         # becomes a track, a recording, a snapshot or any event — one mechanism
@@ -110,11 +124,14 @@ class DetectionRunner:
     # ---- loop --------------------------------------------------------
     def _run(self) -> None:
         while self._running:
-            if not self._gate():
-                # The AI is off (no care recipient signed in, or the operator
-                # switched it off — common/ai_switch.py): nothing is analysed,
+            self._watching = self._gate()
+            if not self._watching and not (self._presence is not None
+                                           and self._presence_gate()):
+                # Nobody signed in (common/ai_switch.py): nothing is analysed,
                 # so tracking, pose, the rules and person-triggered recording
-                # all go quiet. Cameras and live view are untouched.
+                # all go quiet. Cameras and live view are untouched. With the
+                # AI only switched off by the operator the loop goes on, for
+                # the recorder alone (_detect_group).
                 time.sleep(0.5)
                 continue
             try:
@@ -194,7 +211,10 @@ class DetectionRunner:
             if self._metrics:
                 self._metrics.record(per_frame)
             result = self._drop_excluded(result)
-            self._detection_buffer.update(result)
+            if self._presence is not None:
+                self._presence.update(result)      # recording: the AI on or off
+            if self._watching:
+                self._detection_buffer.update(result)   # the AI's chain
             self._frames_processed += 1
             self._detections_generated += len(result.detections)
             self._last_inference_time = clock.now()

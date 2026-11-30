@@ -871,7 +871,7 @@ document.getElementById("ai-input").addEventListener("change", async (e) => {
   const on = e.target.checked;
   if (!on && !(await cvConfirm(
       "Nobody will be watched: no falls, no no-motion and no snapshots until you switch " +
-      "it on again. Cameras, live view and recording keep working (every camera records).",
+      "it on again. Cameras, live view and recording keep working (recording still follows people).",
       { title: "Switch the AI off?", danger: true, confirmText: "Switch off",
         cancelText: "Keep it on" }))) { e.target.checked = true; return; }
   try {

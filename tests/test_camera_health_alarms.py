@@ -96,13 +96,17 @@ check("no codec reported yet -> silent, never a false alarm",
 print("\n5. the recorder keeps H.264 and H.265, refuses a codec nobody can play back")
 # H.265 plays on a PC (the owner's choice for the C260's 4K, 2026-11-30); an
 # MJPEG or unknown stream would be disk burnt on footage nobody can open.
+from types import SimpleNamespace as _NS                     # noqa: E402
+
 import recording.controller as rc                            # noqa: E402
 from recording.controller import RecordingController         # noqa: E402
 
 ctrl = RecordingController.__new__(RecordingController)
 ctrl._codec_seen = {}
+ctrl._cameras = _NS(get_by_id=lambda cid: _NS(camera_id=cid),
+                    get_all=lambda: [_NS(camera_id="LOUNGE"), _NS(camera_id="LIVING_ROOM")])
 live_codec = {"LOUNGE": "h264", "LIVING_ROOM": "h265", "STARTING": None, "OLD": "mjpeg"}
-rc.path_codec = lambda cid: live_codec[cid]
+rc.record_source_codec = lambda cam: live_codec[cam.camera_id]
 
 check("an h264 camera records", ctrl._recordable("LOUNGE") is True)
 check("an h265 camera records (played on a PC)", ctrl._recordable("LIVING_ROOM") is True)
@@ -111,7 +115,7 @@ check("a camera whose path is not ready yet is NOT withheld",
       ctrl._recordable("STARTING") is True)
 
 calls = []
-rc.path_codec = lambda cid: (calls.append(cid), live_codec[cid])[1]
+rc.record_source_codec = lambda cam: (calls.append(cam.camera_id), live_codec[cam.camera_id])[1]
 ctrl._recordable("LOUNGE"); ctrl._recordable("LOUNGE")
 check("the answer is cached, not re-asked every tick", calls == [])
 
@@ -120,24 +124,55 @@ live_codec["OLD"] = "h264"
 check("a camera fixed at the camera end recovers with no restart",
       ctrl._recordable("OLD") is True)
 
-print("\n5b. the AI switched off: every camera records, until it is on again")
-from types import SimpleNamespace as _NS                     # noqa: E402
+# The codec judged is the RECORDED stream's: the C260 is viewed in 720p H.264
+# and recorded from its 4K H.265 (the AI's own path); one camera, one stream.
+import livestream.mediamtx_client as _mtx                     # noqa: E402
+_probed, _negotiated = [], []
+_saved = _mtx.path_codec, _mtx.source_state
+_mtx.path_codec = lambda cid: (_probed.append(cid), "h264")[1]
+_mtx.source_state = lambda name: (_negotiated.append(name), (True, "h265"))[1]
+two = _NS(camera_id="LIVING_ROOM", ai_rtsp_url="rtsp://cam/stream1")
+one = _NS(camera_id="LOUNGE", ai_rtsp_url="")
+check("two streams: the recorded 4K path's codec, not the live view's",
+      _mtx.record_source_codec(two) == "h265" and _negotiated == [_mtx.record_source_name(two)]
+      and not _probed)
+check("one stream: the live path's probed codec",
+      _mtx.record_source_codec(one) == "h264" and _probed == ["LOUNGE"])
+_mtx.path_codec, _mtx.source_state = _saved
+
+print("\n5b. recording follows people, whatever the AI switch says")
+# The switch stops the AI, never the recordings (owner, 2026-11-30): the
+# detector keeps feeding the recorder's own copy, so the recorder needs — and
+# has — no switch logic of its own. Nobody in view: nothing is recorded.
+import datetime as _dt                                       # noqa: E402
+from config.settings import settings as _settings            # noqa: E402
+
+check("the recorder has no AI-switch logic of its own",
+      not hasattr(rc, "ai_switch") and not hasattr(RecordingController, "_record_all"))
 flips = []
-ctrl._cameras = _NS(get_all=lambda: [_NS(camera_id="LOUNGE"), _NS(camera_id="LIVING_ROOM")])
-ctrl._recording, ctrl._last_person = {}, {}
+ctrl._recording, ctrl._last_person, ctrl._qual_polls = {}, {}, {}
 ctrl._set = lambda cam, on: (flips.append((cam, on)), ctrl._recording.__setitem__(cam, on))
-switch = {"signed_in": True, "operator_on": False}
-rc.ai_switch = _NS(state=lambda: dict(switch))
-ctrl._detections = _NS(get_all=lambda: {})                  # no detector running
 ctrl._proof = _NS(capture=lambda *a: None, sweep=lambda: None)
+ctrl._detections = _NS(get_all=lambda: {})                  # nobody seen
+for _ in range(6):
+    ctrl._tick()
+check("nobody in view: no camera records", flips == [])
+person = _NS(camera_id="LOUNGE", frame_w=2560, frame_h=1440,
+             timestamp=rc.clock.now(),
+             detections=[_NS(bbox=_NS(area=0.2 * 2560 * 1440))])
+ctrl._detections = _NS(get_all=lambda: {"LOUNGE": person})
+for _ in range(max(1, _settings.record_start_confirm_polls)):
+    person.timestamp = rc.clock.now()
+    ctrl._tick()
+check("a person in view: that camera records, the other does not",
+      flips == [("LOUNGE", True)])
+person.timestamp = rc.clock.now() - _dt.timedelta(seconds=60)   # gone, a minute ago
+for _ in range(max(1, _settings.record_start_window_polls)):
+    ctrl._tick()                                   # the presence window empties
+check("gone: still recording through the post-roll", ctrl._recording.get("LOUNGE") is True)
+ctrl._last_person["LOUNGE"] -= _settings.record_post_roll_secs + 1
 ctrl._tick()
-check("switched off: both cameras record with nobody detected",
-      sorted(flips) == [("LIVING_ROOM", True), ("LOUNGE", True)])
-switch["signed_in"] = False
-flips.clear()
-ctrl._recording = {}
-ctrl._tick()
-check("nobody signed in: nothing is recorded, as before", flips == [])
+check("gone past the post-roll: it stops", flips[-1] == ("LOUNGE", False))
 
 # --------------------------------------------------------------------------
 print("\n6. the status surface never blocks on an RTSP probe")

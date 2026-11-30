@@ -5,8 +5,10 @@ The AI switch (common/ai_switch.py) — when the AI watches, and when it does no
      not switched it off; it says which of the two stops it.
   2. The operator's choice is kept across a restart; a device that never made
      one is ON; a damaged file reads as ON, never as a silent OFF.
-  3. The detector analyses nothing while the AI is off, and resumes when it is
-     on again; the replay tool runs without an account (always on).
+  3. Switched off, the detector feeds the recorder alone — recordings keep
+     following people (owner, 2026-11-30); with nobody signed in it analyses
+     nothing; on again, the AI's chain is fed again; the replay tool runs
+     without an account (always on).
   4. The API answers and sets it.
 
 Run:  PYTHONPATH=edge python tests/test_ai_switch.py
@@ -56,7 +58,10 @@ check("switched off: OFF at once, saying so",
       not st["running"] and st["reason"] == ai_switch.SWITCHED_OFF and st["changed_at"])
 account["in"] = False
 check("both: the account is named first", fresh()["reason"] == ai_switch.NO_ACCOUNT)
+check("nobody signed in: recording looks for nobody either", not ai_switch.recording())
 account["in"] = True
+fresh()
+check("switched off, signed in: recording still looks for people", ai_switch.recording())
 
 print("\n2. kept across a restart; never a silent OFF")
 check("the choice survives a restart (re-read from the file)", not fresh()["running"])
@@ -66,7 +71,10 @@ check("switched on again", fresh()["running"])
 check("a damaged file reads as ON", fresh()["running"])
 (Path(settings.data_dir) / ai_switch.FILE).unlink()
 
-print("\n3. the detector analyses nothing while the AI is off")
+print("\n3. switched off, the detector feeds the recorder alone")
+from types import SimpleNamespace as NS                       # noqa: E402
+
+from detection.detection_buffer import DetectionBuffer        # noqa: E402
 from detection.detection_runner import DetectionRunner        # noqa: E402
 
 calls = []
@@ -78,14 +86,63 @@ runner._running = True
 worker = threading.Thread(target=runner._run, daemon=True)
 worker.start()
 time.sleep(0.6)
-check("off: not one frame analysed", not calls, f"{len(calls)} calls")
+check("off, no recorder: not one frame analysed", not calls, f"{len(calls)} calls")
 gate["on"] = True
 time.sleep(0.8)
 check("on again: analysing", len(calls) > 3, f"{len(calls)} calls")
 runner._running = False
 worker.join(2)
-check("the live detector follows the switch by default",
-      DetectionRunner(frame_buffer=None, detection_buffer=None)._gate is ai_switch.running)
+
+# The live wiring: the AI's buffer and the recorder's own copy.
+ai_buf, rec_buf = DetectionBuffer(), DetectionBuffer()
+rec_gate = {"on": True}
+calls.clear()
+seen = []
+runner = DetectionRunner(frame_buffer=None, detection_buffer=ai_buf, gate=lambda: gate["on"],
+                         presence_buffer=rec_buf, presence_gate=lambda: rec_gate["on"])
+runner._process_all_frames = lambda: calls.append(1) or seen.append(runner._watching) or 0.01
+runner._running = True
+gate["on"] = False
+worker = threading.Thread(target=runner._run, daemon=True)
+worker.start()
+time.sleep(0.6)
+check("switched off, signed in: the detector keeps running (for the recorder)",
+      len(calls) > 3, f"{len(calls)} calls")
+check("... and that pass does not feed the AI's chain", seen and not any(seen))
+rec_gate["on"] = False
+time.sleep(0.6)
+calls.clear()
+time.sleep(0.6)
+check("nobody signed in: not one frame analysed", not calls, f"{len(calls)} calls")
+runner._running = False
+worker.join(2)
+
+
+def one_result(cam: str):
+    """One detection pass on one camera, through the runner's own path."""
+    result = NS(camera_id=cam, detections=[object()])
+    runner._detector = NS(detect_batch=lambda frames: [result])
+    runner._drop_excluded = lambda r: r
+    runner._detect_group([NS(image=None, camera_id=cam, frame_id=1, timestamp=None)])
+    return result
+
+
+runner._watching = False
+r = one_result("LOUNGE")
+check("AI off: the recorder gets the person", rec_buf.get("LOUNGE") is r)
+check("AI off: tracking, pose and the rules get nothing", ai_buf.get("LOUNGE") is None)
+runner._watching = True
+r = one_result("LIVING_ROOM")
+check("AI on: both get it", rec_buf.get("LIVING_ROOM") is r and ai_buf.get("LIVING_ROOM") is r)
+
+default = DetectionRunner(frame_buffer=None, detection_buffer=None)
+check("the live detector follows the switch by default", default._gate is ai_switch.running)
+check("... and recording follows the sign-in by default",
+      default._presence_gate is ai_switch.recording)
+pipeline = (Path(__file__).resolve().parents[1] / "edge/bootstrap/pipeline.py").read_text(encoding="utf-8")
+check("the service gives the recorder its own copy",
+      "presence_buffer=presence_buffer" in pipeline
+      and "RecordingController(\n                presence_buffer" in pipeline)
 src = (Path(__file__).resolve().parents[1] / "edge/tools/replay.py").read_text(encoding="utf-8")
 check("the replay tool runs without an account (always on)", "gate=lambda: True" in src)
 

@@ -102,6 +102,9 @@ class Pipeline:
 
         # ---- buffers (always on) -----------------------------------
         detection_buffer = DetectionBuffer()
+        # The recorder's own copy of every detection: it keeps arriving with
+        # the AI switched off, so recordings follow people either way.
+        presence_buffer = DetectionBuffer()
         track_buffer = TrackBuffer()
         pose_buffer = PoseBuffer()
         posture_buffer = PostureBuffer()
@@ -115,10 +118,11 @@ class Pipeline:
         # ---- detection (ALL cameras: person presence -> recording + AI) --
         # Detection is the cheap presence signal and runs on EVERY camera, so
         # person-triggered recording covers the whole home, and tracking, pose
-        # and the rules follow everyone it finds.
+        # and the rules follow everyone it finds. The AI switch stops only the
+        # AI's chain: the recorder's copy keeps coming (owner, 2026-11-30).
         detection_runner = DetectionRunner(
             frame_buffer=frames, detection_buffer=detection_buffer,
-            metrics_registry=metrics_registry)
+            metrics_registry=metrics_registry, presence_buffer=presence_buffer)
         try:
             detection_runner.start()
         except Exception:
@@ -136,7 +140,7 @@ class Pipeline:
         try:
             from recording.controller import RecordingController
             recording_controller = RecordingController(
-                detection_buffer, frame_buffer=frames)
+                presence_buffer, frame_buffer=frames)
             recording_controller.start()
         except Exception:
             logger.exception("RecordingController disabled")

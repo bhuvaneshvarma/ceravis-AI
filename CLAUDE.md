@@ -98,9 +98,11 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
   15-minute idle sign-out changes nothing) AND the AI switch on the AI monitor
   page is on (`common/ai_switch.py`): with nobody assigned the app server
   accepts nothing (owner, 2026-11-29 — replaces review AI-45). Switched off,
-  EVERYTHING stops (detection, pose — only inside fresh boxes — and every
-  rule) EXCEPT recording: every camera then records continuously (owner,
-  2026-11-30);
+  the AI stops (tracking, pose — only inside fresh boxes — and every rule),
+  never the recordings: they keep following people, the person detector
+  running for the recorder alone (owner, 2026-11-30 — b325127's "every camera
+  records continuously" was a misreading, undone). With nobody signed in
+  nothing is detected and nothing recorded;
 - recordings are each camera's BEST stream (`record_source_name` = the AI's
   path): the living-room C260 in 4K H.265 (no H.264 above 720p exists on it;
   plays on a PC — VLC, Windows with the HEVC extension), the lounge C220 in

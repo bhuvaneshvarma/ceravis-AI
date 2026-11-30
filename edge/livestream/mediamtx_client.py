@@ -507,6 +507,18 @@ def path_codec(camera_id: str) -> str | None:
     return (_wire_info(camera_id, blocking=True) or {}).get("codec")
 
 
+def record_source_codec(camera) -> str | None:
+    """The codec recording remuxes: of the stream that FEEDS it
+    (record_source_name), not of the live view — the C260 is viewed in 720p
+    H.264 and recorded from its 4K H.265. The live path's codec is the probed
+    truth (path_codec); a separate AI path's is the one MediaMTX negotiated for
+    it (source_state). None = not known yet. Blocking: background threads only."""
+    src = record_source_name(camera)
+    if src == stream_path(camera.camera_id):
+        return path_codec(camera.camera_id)
+    return source_state(src)[1]
+
+
 def path_stream_info(camera_id: str) -> dict | None:
     """Codec, profile and real resolution of the live path, for the status
     surface. NON-BLOCKING: returns the cached answer and refreshes in the
