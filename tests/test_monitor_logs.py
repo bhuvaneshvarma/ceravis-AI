@@ -133,9 +133,10 @@ check("beside the main camera: only the other cameras' tiles",
       'id="m-thumbs"' in side and "hc-body" not in side, side[:120])
 check("each other camera streams once: the main camera's tile is given up, a gone camera's stopped",
       "filter(c => c !== mainCam)" in page and "t.stream.stop()" in page and "syncThumbs(camId)" in page)
-check("a click watches a camera large until 'Follow the person'",
-      "el.onclick = () => followCamera(cam)" in page and 'followCamera(null)' in page
-      and "M.pinned && CAM_NAMES[M.pinned]" in page)
+check("a click watches a camera large; the main camera never follows people by itself",
+      "el.onclick = () => chooseCamera(cam)" in page
+      and "reg.includes(M.chosen) ? M.chosen : reg.includes(M.cam) ? M.cam" in page
+      and "followCamera" not in page and "m-follow" not in page and "follow them" not in page)
 check("switched-off cameras get no tile", "cams.filter(c => c.is_enabled !== false)" in page)
 
 shutil.rmtree(DATA, ignore_errors=True)

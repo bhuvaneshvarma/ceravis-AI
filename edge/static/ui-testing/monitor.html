@@ -197,17 +197,15 @@
 <div class="page">
   <div class="page-head">
     <h1>AI monitor</h1>
-    <div class="sub">The camera the person is on, large, with every other camera beside it
-      (click one to watch it); below, every log by category — each
-      call with its request and response.</div>
+    <div class="sub">One camera large — the first, until you click another — with every
+      other camera beside it (a tile shows when people are there); below, every log by
+      category — each call with its request and response.</div>
   </div>
 
   <div class="row mb" style="align-items:center; gap:10px">
-    <span class="pill pill-mute" id="m-mode">SEARCHING</span>
+    <span class="pill pill-mute" id="m-mode">…</span>
     <span id="m-active" class="faint"></span>
     <span id="m-state" class="faint"></span>
-    <button id="m-follow" class="btn btn-ghost btn-sm" hidden
-            title="Go back to following the person across cameras">↺ Follow the person</button>
     <button id="snap-btn" class="btn btn-ghost btn-sm" style="margin-left:auto"
             title="Capture a still of the camera in view at this instant. Sends the
 current timestamp, so even with network latency the edge picks the frame for the
@@ -353,11 +351,11 @@ document.getElementById("snap-btn").onclick = async () => {
   } finally { btn.disabled = false; }
 };
 
-/* ---- people-driven camera selection -----------------------------
-   Everyone is "a person" (2.0): the monitor shows a camera where people are,
-   and marks every one of them. With nobody in view it falls back to the
-   busiest camera in a "searching" state. Camera choice is sticky to avoid
-   flapping when several cameras see people. */
+/* ---- the main camera ------------------------------------------------
+   The camera the operator chose (a click on its tile); before any click, the
+   first registered camera. It never changes by itself (owner, 2026-11-30: no
+   following the person): the tiles beside it mark where people are, and every
+   person on the main camera is marked. "searching" = nobody in view on it. */
 function camsWithPeople(state) {
   return Object.keys(state).filter(cam => (state[cam].tracks || []).length > 0);
 }
@@ -365,29 +363,11 @@ function people(camState) {
   return (camState && camState.tracks) || [];
 }
 function pickCamera(state) {
-  // A camera the operator clicked stays the main picture until "Follow the person".
-  if (M.pinned && CAM_NAMES[M.pinned])
-    return { cam: M.pinned, searching: !camsWithPeople(state).includes(M.pinned) };
-  const cams = Object.keys(state);
-  // The AI has no frame from ANY camera: still show a registered camera's live
-  // video. Live view comes from MediaMTX, not the AI — blanking it because the
-  // AI is starved hid a working stream behind "NO SIGNAL".
-  if (!cams.length) {
-    const reg = Object.keys(CAM_NAMES);
-    return { cam: reg.includes(M.cam) ? M.cam : (reg[0] || null), searching: true };
-  }
-  const withPeople = camsWithPeople(state);
-  if (M.cam && withPeople.includes(M.cam))      // people still here -> stay
-    return { cam: M.cam, searching: false };
-  if (withPeople.length)                        // they moved -> follow them
-    return { cam: withPeople[0], searching: false };
-  // Nobody anywhere: keep the current camera if it still exists, else the
-  // most-active one (max raw detections). Either way we are "searching".
-  if (M.cam && state[M.cam]) return { cam: M.cam, searching: true };
-  let best = cams[0], bestN = -1;
-  cams.forEach(c => { const n = state[c].detections || 0;
-    if (n > bestN) { bestN = n; best = c; } });
-  return { cam: best, searching: true };
+  // Live view comes from the video server, not the AI: a registered camera is
+  // shown even when the AI has no frame from it (switched off, or starved).
+  const reg = Object.keys(CAM_NAMES).length ? Object.keys(CAM_NAMES) : Object.keys(state);
+  const cam = reg.includes(M.chosen) ? M.chosen : reg.includes(M.cam) ? M.cam : (reg[0] || null);
+  return { cam, searching: !camsWithPeople(state).includes(cam) };
 }
 function setCamera(camId, searching) {
   M.searching = searching;
@@ -431,7 +411,7 @@ function syncThumbs(mainCam) {
       el.innerHTML = `<video muted playsinline></video><div class="nosig">CONNECTING…</div>
         <div class="cap"><i></i><b></b><span></span></div>`;
       el.querySelector("b").textContent = CAM_NAMES[cam];
-      el.onclick = () => followCamera(cam);
+      el.onclick = () => chooseCamera(cam);
       const stream = liveView(el.querySelector("video"), cam, { onState: s => {
         el.classList.toggle("live", s === "live");
         el.querySelector(".nosig").textContent =
@@ -456,16 +436,14 @@ function markThumbs() {
   }
 }
 
-/* A click makes a camera the main picture until "Follow the person". */
-function followCamera(cam) {
-  M.pinned = cam;
-  document.getElementById("m-follow").hidden = !cam;
+/* A click on a tile makes that camera the main picture. */
+function chooseCamera(cam) {
+  M.chosen = cam;
   const pick = pickCamera(M.state);
   setCamera(pick.cam, pick.searching);
   updateHeader();
   markThumbs();
 }
-document.getElementById("m-follow").onclick = () => followCamera(null);
 
 /* ---- overlay -------------------------------------------------------
    Only the target marker is drawn — the picture itself is the <video> beneath.
@@ -558,14 +536,11 @@ function updateHeader() {
   const modeEl = document.getElementById("m-mode");
   const activeEl = document.getElementById("m-active");
   const camName = CAM_NAMES[M.cam] || M.cam || "—";
-  if (M.pinned) {
-    modeEl.className = "pill pill-info"; modeEl.textContent = "CHOSEN CAMERA";
-    activeEl.textContent = `${camName}${M.searching ? "" : " · people are here"}`;
-  } else if (M.searching) {
-    modeEl.className = "pill pill-warn"; modeEl.textContent = "SEARCHING";
+  if (M.searching) {
+    modeEl.className = "pill pill-mute"; modeEl.textContent = "NOBODY IN VIEW";
     activeEl.textContent = !M.cam ? "No cameras registered"
-      : !M.state[M.cam] ? `${camName} — the AI is not receiving video yet`
-      : `Scanning ${camName} — nobody in view`;
+      : !M.state[M.cam] ? `${camName} — the AI is not receiving video from it`
+      : camName;
   } else {
     const n = people(M.state[M.cam]).length;
     modeEl.className = "pill pill-ok"; modeEl.textContent = "PEOPLE IN VIEW";
