@@ -65,6 +65,9 @@ logging.getLogger("monitoring").addHandler(lines)
 logging.getLogger("monitoring").setLevel(logging.INFO)
 settings.system_load_log_secs = 60.0
 
+NET = {"eth0": (0, 0), "wlan0": (0, 0)}
+system_monitor._net_counters = lambda: dict(NET)
+
 print("\n1. a JetPack 6 tegrastats line")
 metrics = MetricsRegistry()
 mon = SystemMonitor(metrics)
@@ -82,6 +85,7 @@ for _ in range(600):
     det.record(0.05)
 for _ in range(300):
     pose.record(0.06)
+NET = {"eth0": (15_000_000, 1_500_000), "wlan0": (60_000_000, 0)}   # a minute of traffic
 Clock.now += 30.0
 mon._parse(LINE)
 check("nothing between two lines", len(lines.lines) == 1)
@@ -91,6 +95,8 @@ last = lines.lines[-1] if lines.lines else ""
 check("a minute on: one more line", len(lines.lines) == 2, last)
 check("...with the load", "cpu=33.0% (busiest core 61.0%) gpu=52% ram=2510/7620MB temp=57C "
       "power=9.6W" in last, last)
+check("...the network per interface, in / out Mbit/s",
+      "net(in/out Mbit/s) eth0=2.0/0.2 wlan0=8.0/0.0" in last, last)
 check("...and each pipeline's rate over the minute",
       "detection=10.0/s" in last and "pose=5.0/s" in last, last)
 Clock.now += 60.0

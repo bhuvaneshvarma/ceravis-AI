@@ -519,6 +519,9 @@ class Settings(BaseSettings):
     posture_own_sit_head_drop: float = 0.5
     posture_own_sit_hip_drop: float = 0.1
     posture_own_sit_secs: float = 0.5
+    # ...and up again: the head back within this many torso lengths of the
+    # height they stood at, the hips above the seat (posture_own_sit_hip_drop).
+    posture_own_stand_head_frac: float = 0.3
     posture_own_ref_secs: float = 5.0
     posture_hidden_sit_max_move: float = 0.3
     posture_hidden_sit_max_torso_deg: float = 45.0
@@ -618,6 +621,17 @@ class Settings(BaseSettings):
     #     rest place (bed, sofa, recliner) at furniture height it is "lying
     #     down".
     fall_slump_secs: float = 5.0
+    # (e) lying: the spine at least fall_torso_angle_deg from vertical and the
+    # legs level with the body — the lowest knee / ankle seen at most this many
+    # torso lengths below the hips (sitting, a slump or a stoop: 2-3) — for
+    # fall_lying_secs. Swept on the 11-29 office session (owner, 2026-11-30):
+    # all five sofa lie-downs, no false fire in 43 min, day and night. In a rest
+    # zone at bed height it is "lying down"; elsewhere a fall.
+    fall_lying_legs_drop: float = 0.8
+    # ...and no shin hanging: an ankle at most this far below its knee (seated,
+    # even slumped onto a desk, the shin hangs ~0.7-1 torso length).
+    fall_lying_shin_drop: float = 0.5
+    fall_lying_secs: float = 1.0
     # ...and a fall the detector loses sight of — face-down on the floor or
     # lying behind a chair often has no box at all until the person gets up
     # (bench 2026-11-29: three falls, 2-5 s gaps). V1: a track lost for

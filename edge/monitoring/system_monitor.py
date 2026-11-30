@@ -44,6 +44,22 @@ def _oc_events() -> int | None:
     return total if seen else None
 
 
+
+def _net_counters() -> dict[str, tuple[int, int]]:
+    """Bytes received / sent so far per network interface (loopback left out),
+    from /proc/net/dev; empty where that cannot be read."""
+    out: dict[str, tuple[int, int]] = {}
+    try:
+        with open("/proc/net/dev", encoding="ascii") as fh:
+            for line in fh.readlines()[2:]:
+                name, _, data = line.partition(":")
+                name, cols = name.strip(), data.split()
+                if name and name != "lo" and len(cols) >= 9:
+                    out[name] = (int(cols[0]), int(cols[8]))
+    except (OSError, ValueError):
+        return {}
+    return out
+
 class SystemMonitor:
     """
     Polls Jetson tegrastats for CPU / GPU / RAM / temperatures / board power
@@ -181,8 +197,10 @@ class SystemMonitor:
 
     def _log_load(self, s: dict) -> None:
         """One journal line every system_load_log_secs: CPU (average and the
-        busiest core), GPU, RAM, the hottest sensor, board power, and each AI
-        pipeline's inferences a second over the span since the last line."""
+        busiest core), GPU, RAM, the hottest sensor, board power, the network
+        (Mbit/s in and out per interface — the cameras arrive on one, uploads
+        leave on another) and each AI pipeline's inferences a second, all over
+        the span since the last line."""
         now = time.monotonic()
         span = now - self._load_at
         if settings.system_load_log_secs <= 0 or span < settings.system_load_log_secs:
@@ -196,14 +214,26 @@ class SystemMonitor:
             self._load_totals[m["name"]] = m.get("total", 0)
             if not first:
                 speeds.append(f"{m['name']}={done / span:.1f}/s")
+        net = _net_counters()
+        rates = []
+        for name, (rx, tx) in sorted(net.items()):
+            was = self._net_last.get(name)
+            if was is not None and not first:
+                rates.append(f"{name}={(rx - was[0]) * 8 / span / 1e6:.1f}/"
+                             f"{(tx - was[1]) * 8 / span / 1e6:.1f}")
+        self._net_last = net
         cores = s.get("cpu_pct_per_core") or [0.0]
         hottest = max((s.get(k) or 0.0) for k in
                       ("junction_temp_c", "cpu_temp_c", "gpu_temp_c"))
         logger.info("load: cpu=%s%% (busiest core %s%%) gpu=%s%% ram=%s/%sMB "
-                    "temp=%.0fC power=%sW%s",
+                    "temp=%.0fC power=%sW%s%s",
                     s.get("cpu_pct_avg"), max(cores), s.get("gpu_pct"),
                     s.get("ram_used_mb"), s.get("ram_total_mb"), hottest,
-                    s.get("power_in_w"), (" | " + " ".join(speeds)) if speeds else "")
+                    s.get("power_in_w"),
+                    (" net(in/out Mbit/s) " + " ".join(rates)) if rates else "",
+                    (" | " + " ".join(speeds)) if speeds else "")
+
+    _net_last: dict = {}
 
     def problems(self) -> list[str]:
         """Plain warnings for what is wrong right now (empty = fine)."""

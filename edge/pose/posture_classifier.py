@@ -98,6 +98,10 @@ class PostureResult:
     # The head itself was seen (nose / eyes / ears); False = head_y is the
     # shoulders' fallback, which must never read as the head going down.
     head_seen: bool = True
+    # The lowest knee / ankle seen below the hips, in torso lengths (None: no
+    # leg joint seen) — lying has the legs level with the body.
+    legs_drop: float | None = None
+    shin_drop: float | None = None       # an ankle below its knee (None: no pair seen)
 
 
 # =====================================================================
@@ -203,6 +207,18 @@ def classify_frame(pose: PoseEstimation, frame_h: int = 0) -> PostureResult:
     if body_ref < 1.0:
         body_ref = (max(ys) - min(ys)) if ys else 1.0
     body_ref = max(body_ref, 1.0)
+    # How far the lowest knee / ankle seen lies below the hips (torso lengths):
+    # about 2-3 standing or seated (the feet are on the floor), under 1 lying
+    # (the legs are level with the body) — None when no leg joint is seen.
+    legs = [kps[i][1] for i in (LEFT_KNEE, RIGHT_KNEE, LEFT_ANKLE, RIGHT_ANKLE)
+            if kps[i][2] > _MIN_KP_CONF]
+    legs_drop = (max(legs) - hy) / body_ref if legs else None
+    # ...and how far an ankle hangs below its knee: about a shin length seated
+    # (even slumped onto a desk), little when the legs lie on a sofa or a bed.
+    shins = [(kps[a][1] - kps[k][1]) / body_ref
+             for k, a in ((LEFT_KNEE, LEFT_ANKLE), (RIGHT_KNEE, RIGHT_ANKLE))
+             if kps[k][2] > _MIN_KP_CONF and kps[a][2] > _MIN_KP_CONF]
+    shin_drop = max(shins) if shins else None
 
     # Posture-invariant scale for the recede/approach guard (see PostureResult):
     # shoulder width, then head width, and only then the torso as a last resort.
@@ -264,7 +280,8 @@ def classify_frame(pose: PoseEstimation, frame_h: int = 0) -> PostureResult:
         return PostureResult(Posture.FALLEN, 0.85, torso_ang, knee_ang,
                              centroid, body_ref, head_y, head_x,
                              legs_visible=bool(present), span_px=span, hip_x=hx, hip_y=hy,
-                             head_seen=head is not None)
+                             head_seen=head is not None, legs_drop=legs_drop,
+                             shin_drop=shin_drop)
 
     # Decide sit vs stand ONLY when the legs are actually visible (knee joint
     # angle available). Bent knees => sitting, straight => standing — or a
@@ -280,11 +297,13 @@ def classify_frame(pose: PoseEstimation, frame_h: int = 0) -> PostureResult:
             return PostureResult(Posture.SITTING, 0.80, torso_ang, knee_ang,
                                  centroid, body_ref, head_y, head_x,
                                  legs_visible=True, span_px=span, hip_x=hx, hip_y=hy,
-                             head_seen=head is not None)
+                             head_seen=head is not None, legs_drop=legs_drop,
+                             shin_drop=shin_drop)
         return PostureResult(Posture.STANDING, 0.75, torso_ang, knee_ang,
                              centroid, body_ref, head_y, head_x,
                              legs_visible=True, span_px=span, hip_x=hx, hip_y=hy,
-                             head_seen=head is not None)
+                             head_seen=head is not None, legs_drop=legs_drop,
+                             shin_drop=shin_drop)
 
     # Legs NOT visible: two very different reasons, and the tracker must tell
     # them apart (see PostureTracker.update):
@@ -300,7 +319,8 @@ def classify_frame(pose: PoseEstimation, frame_h: int = 0) -> PostureResult:
                          centroid, body_ref, head_y, head_x,
                          legs_visible=False, truncated_bottom=truncated,
                          span_px=span, hip_x=hx, hip_y=hy,
-                             head_seen=head is not None)
+                             head_seen=head is not None, legs_drop=legs_drop,
+                             shin_drop=shin_drop)
 
 
 def _held(streak: int, since, ts, frames: int, secs: float) -> bool:
@@ -320,6 +340,11 @@ def _run(run: tuple | None, on: bool, ts) -> tuple | None:
     if run is None or (ts - run[2]).total_seconds() > settings.fall_hold_secs:
         return (ts, 1, ts)
     return (run[0], run[1] + 1, ts)
+
+
+# (e) lying: the longest gap between lying frames that still continues a run
+# (a frame of jitter); the 11-29 office skeletons were swept at this value.
+_LYING_GAP_SECS = 0.6
 
 
 def _run_held(run: tuple | None, ts, secs: float) -> bool:
@@ -378,6 +403,7 @@ class _TrackState:
     head_low: tuple | None = None        # (b) head below the hips
     floor: tuple | None = None           # (c) hips at floor height
     slump: tuple | None = None           # (d) seated, torso tipped
+    lying: tuple | None = None           # (e) the spine flat, the legs level
     floor_x: float = 0.0                 # (c) where the hips were when that run began
     cue_down: bool = False
     # Lost from view while down (check_vanished / _found_down): the last frame
@@ -391,6 +417,10 @@ class _TrackState:
     # when the drop from them has held.
     upright: deque = field(default_factory=lambda: deque(maxlen=96))
     own_sit_since: datetime | None = None
+    # ...and their standing pose when they sat down (the _own_ref tuple), for
+    # reading the stand-up the same way (_own_stand); None while standing.
+    seat_ref: tuple | None = None
+    own_stand_since: datetime | None = None
 
 
 class PostureTracker:
@@ -571,6 +601,14 @@ class PostureTracker:
                 and self._travelling_across(st, raw)):
             st.stable = before
             st.sit_stand_streak = st.occluded_streak = 0
+        if st.stable == Posture.SITTING:
+            if before != Posture.SITTING and st.seat_ref is None and len(st.upright) >= 3:
+                st.seat_ref = self._own_ref(st)    # sat down by another path
+            if self._own_stand(st, raw, ts):
+                st.stable, st.soft = Posture.STANDING, False
+                st.sit_stand_streak = st.occluded_streak = 0
+        if st.stable != Posture.SITTING:
+            st.seat_ref, st.own_stand_since = None, None
 
         # A horizontal frame the fall machine did not confirm is not FALLEN.
         stable = (st.stable if st.stable != Posture.UNKNOWN
@@ -646,7 +684,34 @@ class PostureTracker:
         if (ts - st.own_sit_since).total_seconds() < settings.posture_own_sit_secs:
             return False
         st.own_sit_since = None
+        st.seat_ref = (head, hip, hip_x, torso)
         st.upright.clear()                 # seated now: a new reference when up again
+        return True
+
+    def _own_stand(self, st: _TrackState, raw: PostureResult, ts) -> bool:
+        """A seated person is UP again: for posture_own_sit_secs the head is back
+        within posture_own_stand_head_frac torso lengths of the height they
+        stood at before sitting down, the hips back above their seat height,
+        at the same spot, the torso upright — the stand-up read by the person's
+        own height, as the sit-down was (owner, 2026-11-30: a standing person
+        far away stayed "sitting" with the legs hidden behind a desk)."""
+        ref = st.seat_ref
+        if ref is None or not raw.head_seen or raw.hip_y <= 0.0:
+            st.own_stand_since = None
+            return False
+        head, hip, hip_x, torso = ref
+        up = (raw.head_y - head <= settings.posture_own_stand_head_frac * torso
+              and raw.hip_y - hip < settings.posture_own_sit_hip_drop * torso
+              and abs(raw.hip_x - hip_x) < self._OWN_SIT_SIDE * torso
+              and raw.body_ref_px <= self._OWN_SIT_GROW * torso
+              and raw.torso_angle_deg < 20.0)
+        if not up:
+            st.own_stand_since = None
+            return False
+        st.own_stand_since = st.own_stand_since or ts
+        if (ts - st.own_stand_since).total_seconds() < settings.posture_own_sit_secs:
+            return False
+        st.own_stand_since = None
         return True
 
     @staticmethod
@@ -1024,9 +1089,32 @@ class PostureTracker:
                   or (below is not None
                       and settings.fall_min_hip_drop <= below < settings.fall_floor_drop))
         st.slump = _run(st.slump, seated and raw.torso_angle_deg >= settings.fall_torso_angle_deg, ts)
+        # (e) lying: the spine (hips to head) flat and the legs level with the
+        # body — on a sofa, a bed or the floor, however slowly they got there
+        # (owner, 2026-11-30: the sofa lie-downs read as sitting). Sitting, a
+        # seated slump and a stoop all have the feet far below the hips. A
+        # frame that does not show it ends nothing; a gap longer than
+        # _LYING_GAP_SECS starts the run again.
+        # (A level body like (a): off in the opt-in strict mode, where a level
+        # body counts only when proven near the floor.)
+        flat = (not settings.fall_require_near_floor
+                and raw.head_seen and raw.legs_drop is not None
+                and raw.legs_drop <= settings.fall_lying_legs_drop
+                and (raw.shin_drop is None or raw.shin_drop <= settings.fall_lying_shin_drop)
+                and math.degrees(math.atan2(abs(raw.head_x - raw.hip_x),
+                                            raw.hip_y - raw.head_y))
+                >= settings.fall_torso_angle_deg
+                # a change seen happening: upright or seated lately, as in (b) —
+                # someone found already lying (asleep in bed) is no new fall
+                and self._seen_upright(camera_id, track_id, st, raw, ts))
+        if flat:
+            run = st.lying
+            st.lying = ((ts, 1, ts) if run is None or (ts - run[2]).total_seconds() > _LYING_GAP_SECS
+                        else (run[0], run[1] + 1, ts))
         st.cue_down = (_run_held(st.head_low, ts, settings.fall_head_low_secs)
                        or _run_held(st.floor, ts, settings.fall_floor_secs)
-                       or _run_held(st.slump, ts, settings.fall_slump_secs))
+                       or _run_held(st.slump, ts, settings.fall_slump_secs)
+                       or (flat and _run_held(st.lying, ts, settings.fall_lying_secs)))
         return st.cue_down
 
     @staticmethod
@@ -1034,7 +1122,8 @@ class PostureTracker:
         """Which of the other ways in has held (the first that did)."""
         for run, secs, name in ((st.head_low, settings.fall_head_low_secs, "head below the hips"),
                                 (st.floor, settings.fall_floor_secs, "hips at floor height"),
-                                (st.slump, settings.fall_slump_secs, "seated, slumped")):
+                                (st.slump, settings.fall_slump_secs, "seated, slumped"),
+                                (st.lying, settings.fall_lying_secs, "lying, the legs level")):
             if _run_held(run, ts, secs):
                 return name
         return "another way in"

@@ -231,6 +231,31 @@ def test_seated_slump_held_is_a_fall():
     print("[seated-slump] PASS")
 
 
+# Lying down on a sofa after sitting on it (lounge, 11-29 L1): the spine flat,
+# head at the sofa arm, the legs up on the seat — level with the body.
+LIE_SOFA = {0: (60, 420), 1: (58, 418), 2: (62, 418), 3: (55, 420), 4: (65, 420),
+            5: (110, 405), 6: (115, 425), 11: (270, 425), 12: (275, 440),
+            13: (360, 430), 14: (365, 445), 15: (450, 440), 16: (455, 452)}
+
+
+def test_lying_down_on_a_sofa_is_way_e():
+    no_ref = lambda x, y: None
+    tr = PostureTracker()
+    _, t = _feed(tr, "c", 46, SIT, clock.now(), 20, fq=no_ref)        # sat on the sofa
+    lay, _ = _feed(tr, "c", 46, LIE_SOFA, t, 15, fq=no_ref)            # 1.5 s lying
+    tr2 = PostureTracker()
+    found, _ = _feed(tr2, "c", 47, LIE_SOFA, clock.now(), 30, fq=no_ref)  # first seen lying
+    tr3 = PostureTracker()
+    _, t = _feed(tr3, "c", 48, SIT, clock.now(), 20, fq=no_ref)
+    slump, _ = _feed(tr3, "c", 48, SIT_SLUMP, t, 30, fq=no_ref)        # 3 s onto the desk
+    print(f"[lying] lay down={lay} way={tr.fall_way('c', 46)!r} found lying={found} "
+          f"desk slump 3 s={slump}")
+    assert lay and tr.fall_way("c", 46) == "lying, the legs level", "lying down is way (e)"
+    assert not found, "someone first seen already lying is no new fall"
+    assert not slump, "a desk slump keeps its own 5 s rule: the shin hangs, it is not lying"
+    print("[lying] PASS")
+
+
 def test_fall_across_an_id_switch_fires():
     # The tracker swaps ids mid-fall: the new track is born lying down, but the
     # old track stood at that spot a moment ago — the hip drop still counts.
@@ -616,6 +641,7 @@ if __name__ == "__main__":
     test_head_below_hips_held_is_a_fall()
     test_hips_at_floor_height_is_a_fall()
     test_seated_slump_held_is_a_fall()
+    test_lying_down_on_a_sofa_is_way_e()
     test_fall_across_an_id_switch_fires()
     test_neighbour_standing_beside_does_not_lend_height()
     test_found_lying_alone_does_not_fire()

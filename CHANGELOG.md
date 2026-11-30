@@ -89,6 +89,19 @@ phase is listed here by its code as it lands.
   camera no longer reads upright. The pre-fall hip height is frozen when the
   streak begins.
 
+- **1C — lying is a fifth way in; the stand-up read by the person's own
+  height** (owner, 2026-11-30). (e) The spine flat, the legs level with the
+  body (the lowest knee / ankle at most 0.8 torso lengths below the hips, no
+  shin hanging more than 0.5), for 1 s, after being seen upright or seated:
+  the sofa lie-downs read as "sitting". On the 11-29 skeletons the fall
+  machine now sees all 6 sofa lie-downs (night 2/2, day 4/4) and every day
+  fall, with no alert on anything unlabelled; repeats within the 30 s cooldown
+  are one alert. In a rest zone at bed height it is "lying down", elsewhere a
+  fall. A seated person whose head and hips come back up to the height they
+  stood at, at the same spot, is standing again ("sitting" while walking
+  10 % -> 8 %). The load line also gives each network interface's Mbit/s
+  in and out.
+
 - **The AI switch without a sign-in on the device's own networks** (owner,
   2026-11-30). On the LAN or the camera hotspot — judged by the connection,
   never a header — the AI switch needs no sign-in; through the tunnel (a phone

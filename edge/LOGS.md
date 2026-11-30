@@ -60,8 +60,10 @@ journalctl -u ceravis --since "-2 h" --no-pager | grep "fps=.*frames="  # each c
 ```
 
 A `load:` line reads `cpu=33% (busiest core 61%) gpu=52% ram=2510/7620MB
-temp=57C power=9.6W | detection=7.9/s pose=11.6/s`: the board's load at that
-moment and each AI stage's inferences a second over the past minute (0/s when
+temp=57C power=9.6W net(in/out Mbit/s) enP8p1s0=2.0/0.2 wlP1p1s0=8.0/0.0 |
+detection=7.9/s pose=11.6/s`: the board's load at that moment, each network
+interface's traffic over the past minute (the cameras arrive on the hotspot,
+uploads leave on the LAN) and each AI stage's inferences a second (0/s when
 nobody was in view). `SYSTEM_LOAD_LOG_SECS` sets the interval (60; 0 = off).
 
 ## States
