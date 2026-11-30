@@ -126,7 +126,7 @@ det = yolo_detector.YOLODetector()
 check("the detector's own 6-column rows, as today",
       len(det.detect(frame, "LOUNGE", 1, NOW).detections) == 1)
 
-print("\n5. the replay plays a recording at the rate it really has")
+print("\n5. the replay plays a recording at the rate it really has, each frame at its own time")
 import json as _json                                          # noqa: E402
 import subprocess as _sp                                      # noqa: E402
 from types import SimpleNamespace as _NS                      # noqa: E402
@@ -148,6 +148,23 @@ def _no_ffprobe(cmd, **kw):
 
 replay.subprocess.run = _no_ffprobe
 check("no ffprobe: the declared rate stands", replay._real_rate(Path("x.ts"), 25.0, 1500) == (25.0, 60.0))
+check("no ffprobe: no frame times (the file's rate is used)", replay._frame_times(Path("x.mp4")) is None)
+
+# A file joined from recordings: 2 s of infrared at 20 a second, then 2 s of day at
+# 25 — listed by ffprobe in packet order (not always the order shown), from 100 s.
+joined = [100 + i / 20 for i in range(40)] + [102 + i / 25 for i in range(50)]
+listed = joined[:]
+listed[3], listed[4] = listed[4], listed[3]
+replay.subprocess.run = lambda cmd, **kw: _NS(stdout="\n".join(f"{v:.6f}," for v in listed) + "\n")
+times = replay._frame_times(Path("joined.mp4"))
+check("each frame's own time, from 0, in the order shown",
+      times is not None and len(times) == 90 and times[0] == 0 and times == sorted(times)
+      and abs(times[40] - 2.0) < 1e-6, str(times and times[:5]))
+due = replay._frame_due
+check("1 s in: frame 20 (the infrared part at 20 a second, not 23.5)", due(times, 22.5, 1.0) == 20)
+check("3 s in: frame 65 (2 s at 20, then 1 s at 25)", due(times, 22.5, 3.0) == 65)
+check("past the last listed frame: on at the file's rate", due(times, 25.0, 4.5) == 89 + 13)
+check("no times: the rate as before", due(None, 25.0, 2.0) == 50)
 replay.subprocess.run = real_run
 
 print("\n6. the replay's proof video: real speed, the person's own labels")

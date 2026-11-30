@@ -43,15 +43,16 @@ found in it) and every event as it fires; writes report.json (timeline, events, 
 keeps each event's snapshot in --out.
 
 --annotate also writes <out>/<camera>.mp4 per camera, at 10 fps: the picture
-with every person's box, track number and posture (coloured: standing green,
-sitting blue, walking teal, FALLEN red), their skeleton with the spine (mid-hip
-to head) in magenta, the camera's zones, a header (camera, video time, night
-vision) and each event as it fires (6 s on screen) — what the AI saw, to audit
-by eye.
+with every person's box (green), track number and posture, their skeleton in
+green lines with the spine (mid-hip to head) drawn thicker and every keypoint
+as a dot, the camera's zones, a header (camera, video time, night vision) and
+each event as it fires (6 s on screen) — what the AI saw, to audit by eye. A
+box the rules do not count yet (a weak box with no skeleton, "#7?") is grey.
 """
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import os
 import subprocess
@@ -124,9 +125,8 @@ def segments(path: Path) -> list[tuple[datetime | None, Path]]:
 
 _TORSO = (5, 6, 11, 12)                               # COCO shoulders + hips
 # --annotate: posture colours (BGR), the COCO skeleton, event colours.
-_POSTURE_BGR = {"standing": (153, 211, 52), "sitting": (250, 165, 96),
-                "walking": (191, 212, 45), "fallen": (80, 80, 248),
-                "unknown": (191, 163, 143)}
+_GREEN = (0, 220, 0)                    # boxes and skeleton lines (owner, 2026-11-30)
+_UNCOUNTED = (150, 150, 150)            # a box the rules do not count yet
 _LIMBS = ((5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12),
           (11, 13), (13, 15), (12, 14), (14, 16), (0, 5), (0, 6))
 _SEVERITY_BGR = {"critical": (60, 60, 230), "warning": (0, 140, 255), "info": (200, 140, 40)}
@@ -214,12 +214,12 @@ class Annotator:
                 for a, b in _LIMBS:
                     if kps[a].confidence > 0.3 and kps[b].confidence > 0.3:
                         cv2.line(img, (int(kps[a].x), int(kps[a].y)),
-                                 (int(kps[b].x), int(kps[b].y)), (255, 255, 255), max(1, int(s)))
-                # The spine: mid-hip to the head (nose, eyes, ears), in magenta
-                # — the body's axis the sit and fall rules read.
+                                 (int(kps[b].x), int(kps[b].y)), _GREEN, max(2, int(2 * s)))
+                # The spine: mid-hip to the head (nose, eyes, ears), thicker —
+                # the body's axis the sit and fall rules read.
                 spine = [_mid(kps, (11, 12)), _mid(kps, range(5))]
                 if None not in spine:
-                    cv2.line(img, spine[0], spine[1], (255, 0, 255), max(2, int(3 * s)))
+                    cv2.line(img, spine[0], spine[1], _GREEN, max(3, int(4 * s)))
                 for k in kps:
                     if k.confidence > 0.3:
                         cv2.circle(img, (int(k.x), int(k.y)), max(2, int(2 * s)), (0, 215, 255), -1)
@@ -231,7 +231,7 @@ class Annotator:
                 posture = rec.posture.value if rec is not None else "unknown"
                 person = ctx.is_person(cam.camera_id, t)
                 people += person
-                color = _POSTURE_BGR.get(posture, _POSTURE_BGR["unknown"]) if person else (150, 150, 150)
+                color = _GREEN if person else _UNCOUNTED
                 p1, p2 = (int(t.bbox.x1), int(t.bbox.y1)), (int(t.bbox.x2), int(t.bbox.y2))
                 cv2.rectangle(img, p1, p2, color, max(2, int(2 * s)))
                 label = f"#{t.track_id}{'' if person else '?'} {posture.upper()}"
@@ -377,16 +377,49 @@ def _real_rate(path: Path, declared: float, frames: float) -> tuple[float, float
     return (real if abs(real - declared) > 0.05 * declared else declared), secs
 
 
+def _frame_times(path: Path) -> list[float] | None:
+    """Each frame's own time in a recording, from 0, in the order shown.
+
+    One rate cannot play a file whose rate changes inside it at true speed: a
+    file joined from a camera's recordings (11-29 living room: 20 frames a
+    second in infrared, 25 by day) ran its night 17 % fast and its day 6 % slow
+    at the average. ffprobe lists the packets' times without decoding them;
+    None without it (the file's rate is used instead)."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "packet=pts_time", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=300).stdout
+        t = sorted(float(v) for v in (line.strip().strip(",") for line in out.splitlines())
+                   if v and v != "N/A")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return [x - t[0] for x in t] if len(t) > 1 else None
+
+
+def _frame_due(times: list[float] | None, fps: float, elapsed: float) -> int:
+    """The frame a camera shows `elapsed` seconds into a piece: by each frame's
+    own time when known, else by the file's rate."""
+    if not times:
+        return int(elapsed * fps)
+    i = bisect.bisect_right(times, elapsed) - 1
+    if i == len(times) - 1:                    # past the last listed frame: on at the rate
+        i += int((elapsed - times[-1]) * fps)
+    return i
+
+
 class VideoCamera(threading.Thread):
     """Publishes the frame the wall clock has reached, like a camera. Its
     pieces play at their offsets on the run's shared clock (0 for a single
-    video); between them it publishes nothing, like a room nobody is in."""
+    video); between them it publishes nothing, like a room nobody is in. Within
+    a piece each frame comes at its own recorded time (_frame_times), so a file
+    whose rate changes inside it plays at true speed."""
 
     def __init__(self, path: Path, camera_id: str, frames: FrameBuffer,
                  mirror: bool, pieces: list[tuple[float, Path]]) -> None:
         super().__init__(daemon=True, name=f"replay-{camera_id}")
         self.path, self.camera_id, self.frames, self.mirror = path, camera_id, frames, mirror
-        self.pieces = []                           # (offset s, file, fps, duration s)
+        self.pieces = []                           # (offset s, file, fps, duration s, frame times)
         for offset, f in pieces:
             cap = cv2.VideoCapture(str(f))
             if not cap.isOpened():
@@ -394,8 +427,13 @@ class VideoCamera(threading.Thread):
             declared = cap.get(cv2.CAP_PROP_FPS) or 25.0
             n = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
             cap.release()
-            fps, secs = _real_rate(f, declared, n)
-            self.pieces.append((offset, f, fps, secs))
+            times = _frame_times(f)
+            if times:
+                secs = times[-1] * len(times) / (len(times) - 1)   # + one mean frame time
+                fps = len(times) / secs
+            else:
+                fps, secs = _real_rate(f, declared, n)
+            self.pieces.append((offset, f, fps, secs, times))
         self.fps = self.pieces[0][2]
         last = self.pieces[-1]
         self.duration = last[0] + last[3] if last[3] else None
@@ -405,14 +443,14 @@ class VideoCamera(threading.Thread):
 
     def run(self) -> None:
         t0, fid = time.monotonic(), 0
-        for offset, f, fps, _ in self.pieces:
+        for offset, f, fps, _, times in self.pieces:
             while time.monotonic() - t0 < offset:  # a gap: nothing recorded
                 self.position = time.monotonic() - t0
                 time.sleep(0.05)
             cap, index = cv2.VideoCapture(str(f)), -1
             start = t0 + offset
             while True:
-                want = int((time.monotonic() - start) * fps)
+                want = _frame_due(times, fps, time.monotonic() - start)
                 frame, ended = None, False
                 while index < want:                # skip what the clock passed
                     ok, img = cap.read()
@@ -425,12 +463,14 @@ class VideoCamera(threading.Thread):
                     if self.mirror:
                         frame = cv2.flip(frame, 1)
                     fid += 1
-                    self.position = offset + index / fps
+                    self.position = offset + (times[min(index, len(times) - 1)] if times
+                                              else index / fps)
                     self.frames.update(self.camera_id, frame, fid, clock.now(), fps)
                     self.published += 1
                 if ended:
                     break
-                time.sleep(max(0.0, (index + 1) / fps - (time.monotonic() - start)))
+                nxt = times[index + 1] if times and index + 1 < len(times) else (index + 1) / fps
+                time.sleep(max(0.0, nxt - (time.monotonic() - start)))
             cap.release()
         self.done.set()
 
