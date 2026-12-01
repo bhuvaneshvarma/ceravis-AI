@@ -84,6 +84,26 @@ def _exit_cause(code: int | None) -> str:
     return f"exited (code {code})"
 
 
+# The edge app's own HTTP listener on this device (serve.HTTP_PORT).
+_APP_LOCAL_URL = "http://127.0.0.1:8000"
+
+
+def _auth_lines() -> list[str]:
+    """Who may watch (ACCESS_TOKENS, api/control_auth): MediaMTX asks the app
+    about every WebRTC / HLS client — the same rule as every other cloud action
+    — and lets its own API, metrics and pprof (loopback-only) by unasked. Off:
+    nothing here, MediaMTX's open default as before."""
+    if settings.access_tokens == "off":
+        return []
+    return ["authMethod: http",
+            f"authHTTPAddress: {_APP_LOCAL_URL}/api/v1/media/auth",
+            "authHTTPExclude:",
+            "- action: api",
+            "- action: metrics",
+            "- action: pprof",
+            ""]
+
+
 def _shutdown(proc: subprocess.Popen | None, timeout: float = 5.0) -> None:
     """Stop MediaMTX the way it can close cleanly: SIGINT is the ONLY signal it
     handles (finalises the recording segment, stops its FFmpeg children);
@@ -264,6 +284,7 @@ class MediaMTXSupervisor:
             "api: yes",
             f"apiAddress: 127.0.0.1:{settings.mediamtx_api_port}",
             "",
+            *_auth_lines(),
             # No playback server: playback reads the recorded segments straight
             # off disk (media/recording_index), so MediaMTX never re-serves them.
             "",

@@ -330,6 +330,23 @@ phase is listed here by its code as it lands.
   with the API key, a new key from its randomId); a data call signed with that
   key -> 200, the reply signed with it. Every call is signed again.
 
+- **3A — access tokens for the cloud's actions on the device** (first step:
+  the device side, accepted alongside the old way). Live video, recordings and
+  snapshots, PTZ, camera start / stop / restart and talk-back each take an
+  access token besides the edge_id — a JWT (HS256) the app server signs for one
+  carer, this device (`aud` = deviceId), one action (`live`, `playback`, `ptz`,
+  `control`, `talk`, `talk-setup`), at most 15 minutes (talk: 2, used once). Its
+  key is the device's own: HMAC-SHA256(device key, "ceravis-access-v1"), so the
+  device checks it offline and a renewed key ends older tokens. Sent as
+  `Authorization: Bearer`, or `?access_token=` where a browser cannot set a
+  header. One check, `api/control_auth.authorize`; live video through
+  MediaMTX's auth hook (`POST /api/v1/media/auth`, from the device itself only).
+  `ACCESS_TOKENS` = off | optional (default: a token, when sent, must be valid;
+  none still works and is counted in `/system/health` "access") | required.
+  The console's own live wall gets a 5-minute live token
+  (`POST /api/v1/media/token`, behind its sign-in); its other calls ride on its
+  sign-in.
+
 ## 1.5.1 — 2026-11-28 (`dev_ceravis1.1`)
 
 The one 1.1 branch keeps everything 1.1 had: the fleet agent's code, installer,

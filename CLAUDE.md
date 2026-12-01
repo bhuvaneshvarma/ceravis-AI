@@ -277,6 +277,28 @@ Pages under `edge/static` need no restart at all (served from disk).
   sections 6–8 (sign-in, renewal, removal) and `tests/test_signed_calls.py`
   (every data call, the manifest, the clock).
 
+## Access tokens for the cloud's actions (3A, 2026-12-02)
+
+- The edge_id is an ADDRESS (it is in every live link), so live video,
+  recordings and snapshots, PTZ, camera control and talk-back also take an
+  ACCESS TOKEN: one check, `api/control_auth.authorize(scope, action, edge_id,
+  camera)` — the edge_id match first, then the token. Live video: MediaMTX's
+  auth hook (`authMethod: http` → `POST /api/v1/media/auth`, reachable from the
+  device itself only; RTSP and MediaMTX's API are the device's own and pass).
+- The token: a JWT, HS256, key = HMAC-SHA256(device key, "ceravis-access-v1")
+  (32 bytes) — the app server already holds every device's key, so nothing is
+  fetched and nothing is called back. Claims: `aud` = deviceId, `act` = live |
+  playback | ptz | control | talk | talk-setup (one or a list), `cam` optional,
+  `iat`, `exp` (≤ 15 min; talk ≤ 2 min and `jti` used once), `sub`. Carried as
+  `Authorization: Bearer`, or `?access_token=` (WebSocket, HLS links; a playlist
+  passes it on to its segments). A refusal is one fixed 401 sentence.
+- `ACCESS_TOKENS` (jetson.env): off | optional (default) | required. optional =
+  a sent token must be valid, none still works the old way; every way in is
+  counted in `/api/v1/system/health` "access". Switch to required only when
+  those numbers show every app sends tokens. The device's own signed-in console
+  counts as signed in; its live wall gets a 5-minute token
+  (`POST /api/v1/media/token`). Test: `tests/test_access_tokens.py`.
+
 ## Tests
 
 ```bash

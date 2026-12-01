@@ -12,16 +12,28 @@ at enrollment (config.account_config.effective_edge_id), and also used for the
 live-link first segment and the frp routing `locations`. Only the app server that
 provisioned the device knows that value, so the match IS the authentication.
 
-There is NO token here (the legacy X-Ceravis-Control-Token was removed for good):
-the edge_id match is the single check. One place, so every control endpoint
-authenticates identically — see [[ceravis-one-mechanism-principle]].
+The edge_id is an ADDRESS, not a secret: it is in every live link. So every
+cloud action also takes an ACCESS TOKEN (`authorize`, below) — a short note the
+app server signs for one signed-in carer, one device, one action, valid for
+minutes. One place, so every control endpoint authenticates identically — see
+[[ceravis-one-mechanism-principle]].
 """
 
+import base64
+import hashlib
 import hmac
+import json
+import logging
+import threading
+from collections import Counter
+from urllib.parse import parse_qs
 
-from fastapi import HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request, Response
 
 from config.account_config import effective_edge_id
+from config.settings import settings
+
+logger = logging.getLogger("access")
 
 EDGE_ID_MISMATCH = "edgeId does not match this device"
 
@@ -67,3 +79,267 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
         raise HTTPException(401, "edgeId required")
     if not hmac.compare_digest(req.encode("utf-8"), mine.encode("utf-8")):
         raise HTTPException(409, EDGE_ID_MISMATCH)
+
+
+# ---------------------------------------------------------------------------
+# Access tokens (3A) — who may act on this device from the cloud.
+#
+# A token is a JSON Web Token (RFC 7519) signed with HS256:
+#     header   {"alg": "HS256", "typ": "JWT"}
+#     payload  {"aud": "<this device's deviceId>", "act": "playback",
+#               "cam": "LIVING_ROOM", "iat": 1795173392, "exp": 1795173692,
+#               "jti": "<random>", "sub": "<the carer, opaque>"}
+# The key is THIS device's own: HMAC-SHA256(device key, "ceravis-access-v1"),
+# 32 bytes. The app server already holds every device's key (it signs and
+# checks this device's calls with it), so it signs a token for this device and
+# no other, and the device checks it offline: no call back, nothing to fetch.
+# A renewed device key (a new care recipient) ends every older token.
+#
+#   act   live | playback | ptz | control | talk | talk-setup  (one, or a list)
+#   cam   optional: the one camera it opens ("*" or absent = any)
+#   exp   at most 15 minutes after iat; talk: 2 minutes, and used ONCE (jti)
+#
+# Carried as  Authorization: Bearer <token>  or, where a browser cannot set a
+# header (a WebSocket, HLS segment links), as  ?access_token=<token>.
+#
+# ACCESS_TOKENS (jetson.env) is the one switch, for every action:
+#   off       the edge_id alone, as before (no token read, no check on video)
+#   optional  a token, when sent, must be valid; a request without one is
+#             still accepted the old way — and counted (/system/health,
+#             "access"), so the switch to `required` is made on numbers
+#   required  no valid token, no action (the device's own signed-in console
+#             counts as signed in)
+# A refusal is one fixed 401 sentence; the reason is logged on the device only.
+# ---------------------------------------------------------------------------
+ACTIONS = ("live", "playback", "ptz", "control", "talk", "talk-setup")
+MODES = ("off", "optional", "required")
+_MAX_LIFE_SECS = 15 * 60
+_TALK_MAX_LIFE_SECS = 2 * 60
+_LEEWAY_SECS = 60.0
+_KEY_LABEL = b"ceravis-access-v1"
+TOKEN_REFUSED = "access token not valid"
+TOKEN_REQUIRED = "access token required"
+
+
+class TokenError(Exception):
+    """Why a token was refused — logged on the device, never told the caller."""
+
+
+def mode() -> str:
+    return settings.access_tokens
+
+
+def _b64url(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _b64url_text(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def access_key() -> bytes | None:
+    """This device's token key, or None before its first sign-in."""
+    from integration.ceravis_api import _edge_key
+    key = _edge_key()
+    return hmac.new(key.encode("utf-8"), _KEY_LABEL, hashlib.sha256).digest() if key else None
+
+
+def mint(claims: dict) -> str:
+    """A token signed with this device's key (its own console's live token)."""
+    key = access_key()
+    if key is None:
+        raise TokenError("this device has no key yet")
+    head = _b64url_text(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    body = _b64url_text(json.dumps(claims, separators=(",", ":")).encode())
+    sig = hmac.new(key, f"{head}.{body}".encode("ascii"), hashlib.sha256).digest()
+    return f"{head}.{body}.{_b64url_text(sig)}"
+
+
+_used: dict[str, float] = {}               # one-time tokens already used: jti -> exp
+_used_lock = threading.Lock()
+
+
+def verify_token(token: str, action: str, camera: str | None = None, *,
+                 once: bool = False) -> dict:
+    """The claims of a valid token for `action` (and `camera`) on THIS device;
+    TokenError with the reason otherwise. `once`: the token opens one action,
+    never two (talk)."""
+    from common.device_identity import identity
+    from integration.ceravis_api import _now
+    parts = (token or "").split(".")
+    if len(parts) != 3 or not all(parts):
+        raise TokenError("not a token")
+    try:
+        header = json.loads(_b64url(parts[0]))
+        claims = json.loads(_b64url(parts[1]))
+        signature = _b64url(parts[2])
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise TokenError("unreadable") from exc
+    if not isinstance(header, dict) or header.get("alg") != "HS256" or not isinstance(claims, dict):
+        raise TokenError("not an HS256 token")             # never "none", never another algorithm
+    key = access_key()
+    if key is None:
+        raise TokenError("this device has no key yet (no care recipient signed in)")
+    expected = hmac.new(key, f"{parts[0]}.{parts[1]}".encode("ascii"), hashlib.sha256).digest()
+    if not hmac.compare_digest(expected, signature):
+        raise TokenError("signature does not match")
+    if claims.get("aud") != identity().name:
+        raise TokenError("for another device")
+    acts = claims.get("act")
+    if action not in ([acts] if isinstance(acts, str) else acts if isinstance(acts, list) else []):
+        raise TokenError(f"not for {action}")
+    cam = claims.get("cam")
+    if cam not in (None, "", "*") and (not camera or canon(str(cam)) != canon(camera)):
+        raise TokenError("for another camera")
+    iat, exp = claims.get("iat"), claims.get("exp")
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (iat, exp)):
+        raise TokenError("iat / exp missing")
+    now = _now()                                           # this device's clock, server-corrected
+    life = _TALK_MAX_LIFE_SECS if action == "talk" else _MAX_LIFE_SECS
+    if exp <= now - _LEEWAY_SECS:
+        raise TokenError("expired")
+    if iat > now + _LEEWAY_SECS or exp <= iat or exp - iat > life:
+        raise TokenError("issued in the future, or lives too long")
+    if once:
+        jti = claims.get("jti")
+        if not isinstance(jti, str) or not jti:
+            raise TokenError("a one-time token without a jti")
+        with _used_lock:
+            for k in [k for k, v in _used.items() if v < now - _LEEWAY_SECS]:
+                del _used[k]
+            if jti in _used:
+                raise TokenError("already used")
+            _used[jti] = exp
+    return claims
+
+
+def token_of(scope: dict) -> str | None:
+    """The token a request carries: Authorization: Bearer, else ?access_token=."""
+    for name, value in scope.get("headers") or []:
+        if name == b"authorization":
+            text = value.decode("latin-1").strip()
+            if text[:7].lower() == "bearer ":
+                return text[7:].strip() or None
+    query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
+    return (query.get("access_token") or [""])[0] or None
+
+
+# How each action was let in (or not) since the service started.
+_seen: dict[str, Counter] = {}
+_seen_lock = threading.Lock()
+
+
+def _count(action: str, how: str) -> None:
+    with _seen_lock:
+        _seen.setdefault(action, Counter())[how] += 1
+
+
+def access_report() -> dict:
+    """For /system/health: the switch, and per action how requests came in —
+    token, session (the device's own console), edge_id (the old way),
+    refused."""
+    with _seen_lock:
+        return {"mode": mode(), "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
+
+
+def _signed_in_here(scope: dict) -> bool:
+    from api import auth
+    return auth.is_local(scope) or auth.sessions.check(auth._cookie(scope)) is not None
+
+
+def authorize(scope: dict, action: str, req_edge_id: str | None = None,
+              camera: str | None = None, *, once: bool = False) -> str:
+    """Every cloud action's one check: the address (check_edge_id), then the
+    token as ACCESS_TOKENS says. Returns how the request was let in — token,
+    session or edge_id; raises HTTPException 401 when it is refused."""
+    check_edge_id(req_edge_id, scope)
+    current = mode()
+    if current == "off":
+        return "edge_id"
+    token = token_of(scope)
+    if token:
+        try:
+            verify_token(token, action, camera, once=once)
+        except TokenError as exc:
+            _count(action, "refused")
+            logger.warning("%s refused: %s", action, exc)
+            raise HTTPException(401, TOKEN_REFUSED) from None
+        _count(action, "token")
+        return "token"
+    if _signed_in_here(scope):
+        _count(action, "session")
+        return "session"
+    if current == "required":
+        _count(action, "refused")
+        logger.warning("%s refused: no access token", action)
+        raise HTTPException(401, TOKEN_REQUIRED)
+    _count(action, "edge_id")
+    return "edge_id"
+
+
+def media_decision(request: dict) -> bool:
+    """MediaMTX's question about one client (authMethod http, the body it
+    posts: action, protocol, path, query, …): may it? RTSP and MediaMTX's own
+    API listen on 127.0.0.1 only, so they are this device's own readers (the AI,
+    the audio republisher) and are let through. Watching over WebRTC or HLS is
+    the `live` action, judged like every other; anything else from outside
+    (publishing, playback) is refused."""
+    action, protocol = request.get("action"), request.get("protocol")
+    if action in ("api", "metrics", "pprof") or protocol == "rtsp":
+        return True
+    if action != "read" or protocol not in ("webrtc", "hls"):
+        return False
+    if mode() == "off":
+        return True
+    # WHEP's "Authorization: Bearer" reaches here as jwt=… (MediaMTX v1.9);
+    # an HLS link carries ?access_token=….
+    query = parse_qs(str(request.get("query") or ""))
+    token = (query.get("jwt") or query.get("access_token") or [""])[0]
+    camera = str(request.get("path") or "").rsplit("/", 1)[-1]
+    if token:
+        try:
+            verify_token(token, "live", camera)
+        except TokenError as exc:
+            _count("live", "refused")
+            logger.warning("live refused (%s): %s", protocol, exc)
+            return False
+        _count("live", "token")
+        return True
+    if mode() == "required":
+        _count("live", "refused")
+        return False
+    _count("live", "edge_id")
+    return True
+
+
+# ---- the two endpoints of this module -------------------------------------
+router = APIRouter(prefix="/api/v1/media", tags=["Media"])
+
+
+@router.post("/auth")
+def media_auth(body: dict = Body(default={})) -> Response:
+    """MediaMTX's auth hook (authHTTPAddress) — reachable only from this device
+    itself, never through the tunnel or the LAN (api/auth). 2xx = allow."""
+    return Response(status_code=204 if media_decision(body) else 403)
+
+
+_CONSOLE_LIVE_SECS = 300
+
+
+@router.post("/token")
+def console_live_token(request: Request, body: dict = Body(default={})) -> dict:
+    """A `live` token for this device's OWN signed-in console (its live wall
+    plays over WebRTC, which MediaMTX checks without the console's cookie).
+    Behind the console's sign-in (api/auth); `live` only, five minutes."""
+    from common.device_identity import identity
+    from integration.ceravis_api import _now
+    now = int(_now())
+    claims = {"aud": identity().name, "act": "live", "iat": now,
+              "exp": now + _CONSOLE_LIVE_SECS, "sub": "console"}
+    camera = str(field(body, "camera", default="") or "").strip()
+    if camera:
+        claims["cam"] = canon(camera)
+    try:
+        return {"token": mint(claims), "expiresIn": _CONSOLE_LIVE_SECS}
+    except TokenError:
+        raise HTTPException(409, "no care recipient signed in on this device yet") from None

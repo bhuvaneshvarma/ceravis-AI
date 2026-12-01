@@ -22,12 +22,15 @@ next press is instant — without holding the room. The camera side is the edge'
 own always-open LINE (talkback.lines), so no press waits for a camera handshake.
 A refusal is always an {"type":"error"} frame followed by a coded close.
 
-AUTHENTICATION is the edge_id, exactly as every other control surface on this
-device (api.control_auth). Through the fleet it is already in the URL —
-/<edge_id>/api/v1/talkback/… reaches this device only because of it — so there
-the `edge_id` parameter is optional; one that IS sent must still match. A direct
-LAN call has no prefix and must send it. (A WebSocket can only carry it in the
-URL: a browser cannot set headers on the handshake.)
+AUTHENTICATION is api.control_auth.authorize, exactly as every other control
+surface on this device: the edge_id (the address) and an access token —
+`talk` to speak (two minutes, used ONCE: the socket checks it at its start),
+`talk-setup` for the camera password, the checks and the log. Through the fleet
+the edge_id is already in the URL — /<edge_id>/api/v1/talkback/… reaches this
+device only because of it — so there the `edge_id` parameter is optional; one
+that IS sent must still match. A direct LAN call has no prefix and must send it.
+A WebSocket carries both in the URL (?edge_id=…&access_token=…): a browser
+cannot set headers on the handshake.
 
 The socket is ACCEPTED before a refusal. Closing a WebSocket before accept() is,
 by the ASGI spec, an HTTP 403 on the handshake: the browser sees 1006 and an empty
@@ -44,7 +47,7 @@ import uuid
 from fastapi import (APIRouter, Body, HTTPException, Query, Request, WebSocket,
                      WebSocketDisconnect)
 
-from api.control_auth import check_edge_id, field
+from api.control_auth import TOKEN_REFUSED, TOKEN_REQUIRED, authorize, field
 from config.settings import settings
 from talkback import audit, credentials, guard
 from talkback.lines import lines
@@ -126,7 +129,7 @@ def list_cameras(request: Request, edge_id: str | None = Query(None)) -> dict:
     for "the talk-back state" — so both spellings are the SAME call. Both "" and
     "/" are declared: a trailing-slash redirect would be built from the path the
     fleet prefix was already stripped from, and send a fleet client nowhere."""
-    check_edge_id(edge_id, request.scope)
+    authorize(request.scope, "talk", edge_id)
     return {
         "enabled": settings.talkback_enabled,
         "home_configured": credentials.home_configured(),
@@ -142,7 +145,7 @@ def talk_log(request: Request, edge_id: str | None = Query(None),
     Newest first. `event` picks the kinds: talk, refused (the default, as the
     app teams were given it), session (each talk socket as a call and its
     response, with an audio check), or `all`."""
-    check_edge_id(edge_id, request.scope)
+    authorize(request.scope, "talk-setup", edge_id)
     kinds = None if event.strip() == "all" else {e.strip() for e in event.split(",") if e.strip()}
     return {"entries": audit.recent(hub.canonical(camera) if camera else None, limit, kinds)}
 
@@ -153,7 +156,7 @@ def health(request: Request, edge_id: str | None = Query(None)) -> dict:
     every camera, how long each connection to its speaker lasted and why it
     ended. That record is the answer to "how long does a camera hold the line".
     `queued_ms` is the answer to "why does it sound delayed"."""
-    check_edge_id(edge_id, request.scope)
+    authorize(request.scope, "talk", edge_id)
     return {
         "enabled": settings.talkback_enabled,
         "home_configured": credentials.home_configured(),
@@ -192,7 +195,7 @@ async def set_home_credential(request: Request, body: dict = Body(...)) -> dict:
     """Set THE TP-Link account password for this home, once, for every camera —
     then open every camera's line and answer with what each one said."""
     _require_enabled()
-    check_edge_id(field(body, "edgeId", "edge_id"), request.scope)
+    authorize(request.scope, "talk-setup", field(body, "edgeId", "edge_id"))
     password = field(body, "password", "cloudPassword", "cloud_password",
                      "tplinkPassword", default="")
     try:
@@ -209,7 +212,7 @@ async def set_home_credential(request: Request, body: dict = Body(...)) -> dict:
 @router.delete("/credential")
 def forget_home_credential(request: Request, edge_id: str | None = Query(None)) -> dict:
     _require_enabled()
-    check_edge_id(edge_id, request.scope)
+    authorize(request.scope, "talk-setup", edge_id)
     removed = credentials.forget_home()
     lines.kick()
     return {"configured": False, "scope": "home", "removed": removed}
@@ -221,7 +224,7 @@ async def check_all(request: Request, body: dict = Body(default={})) -> dict:
     re-pairing a camera in the Tapo app. Lines are kept open anyway; this only
     retries the ones that are not."""
     _require_enabled()
-    check_edge_id(field(body, "edgeId", "edge_id"), request.scope)
+    authorize(request.scope, "talk-setup", field(body, "edgeId", "edge_id"))
     verdicts = await _verdicts()
     return {"cameras": verdicts, **_summary(verdicts)}
 
@@ -231,7 +234,7 @@ def set_credential(camera_id: str, request: Request, body: dict = Body(...)) -> 
     """An override for one camera paired to a different TP-Link account. The
     plaintext is hashed here and discarded (talkback.credentials)."""
     _require_enabled()
-    check_edge_id(field(body, "edgeId", "edge_id"), request.scope)
+    authorize(request.scope, "talk-setup", field(body, "edgeId", "edge_id"), camera_id)
     password = field(body, "password", "cloudPassword", "cloud_password", default="")
     camera_id = hub.canonical(camera_id)
     try:
@@ -247,7 +250,7 @@ def set_credential(camera_id: str, request: Request, body: dict = Body(...)) -> 
 def forget_credential(camera_id: str, request: Request,
                       edge_id: str | None = Query(None)) -> dict:
     _require_enabled()
-    check_edge_id(edge_id, request.scope)
+    authorize(request.scope, "talk-setup", edge_id, camera_id)
     camera_id = hub.canonical(camera_id)
     removed = credentials.forget(camera_id)
     lines.kick(camera_id)
@@ -261,7 +264,7 @@ async def test_camera(camera_id: str, request: Request,
     line carries no sound until somebody speaks. `force` skips the lock-out
     pause, for a technician who has just fixed the account."""
     _require_enabled()
-    check_edge_id(field(body, "edgeId", "edge_id"), request.scope)
+    authorize(request.scope, "talk-setup", field(body, "edgeId", "edge_id"), camera_id)
     force = str(field(body, "force", default="")).lower() in ("1", "true", "yes")
     try:
         return await lines.test(hub.canonical(camera_id), force=force)
@@ -307,8 +310,14 @@ async def _talk(websocket: WebSocket, log: audit.Session, camera_id: str,
         return await _refuse(websocket, "disabled",
                              "Talk-back is switched off on this device.", log)
     try:
-        check_edge_id(edge_id, websocket.scope)
-    except HTTPException:
+        # A talk token opens ONE talk: the socket checks it once, at the start.
+        authorize(websocket.scope, "talk", edge_id, camera_id, once=True)
+    except HTTPException as exc:
+        if exc.detail in (TOKEN_REFUSED, TOKEN_REQUIRED):
+            return await _refuse(websocket, "token",
+                                 "This device did not accept the access token (missing, "
+                                 "expired, used already, or for another device or "
+                                 "camera).", log)
         return await _refuse(websocket, "edge_id",
                              "This device did not accept the request (edge_id "
                              "missing or for another device).", log)
@@ -398,7 +407,7 @@ async def _talk(websocket: WebSocket, log: audit.Session, camera_id: str,
         logger.info("talk %s closed for %s (%s)", talker.camera_id, name or holder, client_id)
 
 
-_CLOSE_FOR = {"edge_id": WS_UNAUTHORIZED, "disabled": WS_UNAVAILABLE,
+_CLOSE_FOR = {"edge_id": WS_UNAUTHORIZED, "token": WS_UNAUTHORIZED, "disabled": WS_UNAVAILABLE,
               "busy": WS_BUSY, "taken": WS_BUSY, "cooldown": WS_COOLDOWN}
 
 

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from api import ptz_control
-from api.control_auth import canon, check_edge_id, field
+from api.control_auth import authorize, canon, field
 from common import clock
 from common.rtsp import normalize_rtsp_url
 from config.camera_config import CameraConfig
@@ -210,7 +210,7 @@ def _duration_ms(body: dict) -> int:
 
 
 @router.post("/ptz")
-def ptz_by_label(body: dict):
+def ptz_by_label(body: dict, request: Request):
     """
     Pan/tilt ONE camera by its CameraName label — the cloud control call.
 
@@ -226,15 +226,15 @@ def ptz_by_label(body: dict):
                          first move of this override, and forget it. Idempotent:
                          a camera already home answers "unchanged".
 
-    zoom is not accepted (client-side digital zoom). Auth = the edgeId match
-    (api/control_auth): the request must carry THIS device's edge_id.
+    zoom is not accepted (client-side digital zoom). Auth = api/control_auth
+    authorize: THIS device's edge_id, and a `ptz` access token.
     """
     body = body or {}
     req_id = str(field(body, "edgeId", "edge_id", default="")).strip()
     label = str(field(body, "cameraLabel", "camera_label", "cameraNumber",
                       default=""))
     try:
-        check_edge_id(req_id)
+        authorize(request.scope, "ptz", req_id, label)
     except HTTPException as exc:
         ptz_control.log(False, label, f"rejected: {exc.detail}", exc.status_code)
         raise
@@ -399,8 +399,8 @@ def camera_control(body: dict, request: Request):
     cloud-driven twin of PTZ and recording playback (the three old per-id
     endpoints folded into one). Body (camelCase or snake_case):
         { "edgeId": "<edge_id>", "cameraLabel": "KITCHEN", "action": "restart" }
-    action ∈ start | stop | restart. Auth = the edgeId match (api/control_auth):
-    the request must carry THIS device's edge_id — the SAME one rule PTZ and
+    action ∈ start | stop | restart. Auth = api/control_auth authorize: THIS
+    device's edge_id and a `control` access token — the SAME one rule PTZ and
     playback use. Every hit (and rejection) lands on the sync console.
     """
     body = body or {}
@@ -409,7 +409,7 @@ def camera_control(body: dict, request: Request):
     label = str(field(body, "cameraLabel", "camera_label", "cameraNumber",
                       default=""))
     try:
-        check_edge_id(req_id)
+        authorize(request.scope, "control", req_id, label)
     except HTTPException as exc:
         call_log.record("camera-control", False, direction="in", status=exc.status_code,
                         label=f"{canon(label)} {action or '?'} rejected: {exc.detail}")

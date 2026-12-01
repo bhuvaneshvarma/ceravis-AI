@@ -40,12 +40,12 @@ value is edge-local time (common.clock).
 import base64
 import hashlib
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from api.control_auth import check_edge_id
+from api.control_auth import authorize
 from common import clock
 from config.settings import settings
 from config.camera_config import CameraConfig
@@ -107,7 +107,7 @@ def recording_status(request: Request, edge_id: str | None = None):
 
     503 while the recorder is not running (MediaMTX down): "unknown" is the
     honest answer, and better than reporting every camera as not recording."""
-    check_edge_id(edge_id)
+    authorize(request.scope, "playback", edge_id)
     return {"cameras": _controller(request).status()}
 
 
@@ -155,7 +155,7 @@ def _camera_timeline(cam, window_start: datetime) -> dict:
 
 
 @router.get("/timeline")
-def recording_timeline_all(edge_id: str | None = None):
+def recording_timeline_all(request: Request, edge_id: str | None = None):
     """EVERY camera's availability in ONE call — no camera in the path.
 
     Same window, same segment shape and same auth as the per-camera form below;
@@ -166,7 +166,7 @@ def recording_timeline_all(edge_id: str | None = None):
 
     `label` on each entry is what you pass back as `cameraLabel` / `{camera}` to
     playback, snapshot and PTZ — one addressing rule everywhere."""
-    check_edge_id(edge_id)
+    authorize(request.scope, "playback", edge_id)
     now, window_start = _window()
     cameras = [_camera_timeline(cam, window_start)
                for cam in sorted(CameraConfig().get_all(),
@@ -182,7 +182,7 @@ def recording_timeline_all(edge_id: str | None = None):
 
 
 @router.get("/{camera}/timeline")
-def recording_timeline(camera: str, edge_id: str | None = None):
+def recording_timeline(camera: str, request: Request, edge_id: str | None = None):
     """ONE camera's availability data for the scrub bar: which stretches of the
     last `retention_hours` actually have footage (i.e. someone was present) —
     read straight off the stored segments. The frontend draws a bar from
@@ -191,7 +191,7 @@ def recording_timeline(camera: str, edge_id: str | None = None):
     the rolling window (oldest aged out, newest added).
 
     Drop the `{camera}` segment to get every camera in one response instead."""
-    check_edge_id(edge_id)
+    authorize(request.scope, "playback", edge_id, camera)
     cam = _resolve_camera(camera)
     now, window_start = _window()
     return {
@@ -237,12 +237,16 @@ def recording_playlist(camera: str, request: Request, edge_id: str | None = None
     jump to — the whole window is served regardless and the client seeks to it
     (the player knows every segment's wall-clock time), so this one URL stays the
     single source of a camera's timeline."""
-    check_edge_id(edge_id)
+    authorize(request.scope, "playback", edge_id, camera)
     cam = _resolve_camera(camera)
     window_start = clock.now() - timedelta(hours=settings.record_retention_hours)
-    # Carry the edge_id onto every segment URI so each segment fetch authenticates
-    # too (works for hls.js AND native HLS, which can't attach headers).
-    suffix = f"?edge_id={quote(edge_id)}" if edge_id else ""
+    # Carry the edge_id — and an access token given in the link — onto every
+    # segment URI, so each segment fetch authenticates too (hls.js AND native
+    # HLS, which can't attach headers). A token sent as a header is the
+    # player's to send again (hls.js xhrSetup).
+    carried = {k: v for k, v in (("edge_id", edge_id),
+                                 ("access_token", request.query_params.get("access_token"))) if v}
+    suffix = f"?{urlencode(carried)}" if carried else ""
     # Segment URIs are RELATIVE (`segment/<file>?edge_id=…`) — the HLS standard.
     # The player resolves them against the playlist's OWN url, so if the client
     # loads playback.m3u8 from the per-edge url (…/<edge_id>/api/…/playback.m3u8)
@@ -322,9 +326,11 @@ def recording_snapshot_endpoint(camera: str, request: Request,
     Either way the instant the frame represents is on the SAME device clock the
     camera OSD is disciplined to, so the reported time matches the pixels.
 
-    Addressing (camera_id OR the PTZ-style label) and auth (the edgeId match) are
+    Addressing (camera_id OR the PTZ-style label) and auth (the edgeId match and
+    an access token: `live` for now, `playback` for an earlier instant) are
     identical to playback and PTZ — one rule everywhere."""
-    check_edge_id(edge_id)
+    # Now = a live still; an earlier instant = playback.
+    authorize(request.scope, "live" if ts is None else "playback", edge_id, camera)
     cam = _resolve_camera(camera)
     quality = max(1, min(100, int(quality)))
 
@@ -392,9 +398,10 @@ def recording_snapshot_endpoint(camera: str, request: Request,
 
 
 @router.get("/{camera}/segment/{filename}")
-def recording_segment(camera: str, filename: str, edge_id: str | None = None):
+def recording_segment(camera: str, filename: str, request: Request,
+                      edge_id: str | None = None):
     """One recorded segment, served straight from disk exactly as recorded."""
-    check_edge_id(edge_id)
+    authorize(request.scope, "playback", edge_id, camera)
     cam = _resolve_camera(camera)
     path = recording_index.segment_file(record_path_name(cam), filename)
     if path is None:

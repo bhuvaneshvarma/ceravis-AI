@@ -12,8 +12,11 @@ the URL. Now one gate in front of every /api route decides, closed by default:
                            tunnel (tools.status, scripts, a local agent);
   * the CLOUD routes     — the endpoints the app server and the carers' app call
                            (PTZ, camera control, recordings, talk-back), which
-                           authenticate by the edge_id match in their own
-                           handler (api/control_auth) exactly as before;
+                           authenticate in their own handler: the edge_id match
+                           and the access token (api/control_auth.authorize);
+  * the MEDIA hook       — MediaMTX asking whether a viewer may watch
+                           (api/control_auth.media_auth): from this device
+                           itself only, never through the tunnel or the LAN;
   * the PUBLIC routes    — the sign-in endpoints themselves, the health check,
                            the session check and the first-run setup status;
   * the TESTING reads    — only with UI_TESTING_OPEN (a bench's systemd drop-in,
@@ -80,7 +83,8 @@ _PUBLIC = [
     ("GET", r"/api/v1/account"),            # reduced answer unless signed in
     ("GET", r"/api/v1/setup/state"),        # first-run status; reduced once set up
 ]
-# Authenticated by the edge_id match inside each handler (api/control_auth).
+# Authenticated inside each handler: the edge_id match and the access token
+# (api/control_auth.authorize).
 _CLOUD = [
     ("POST", r"/api/v1/cameras/(ptz|control)"),
     ("GET", r"/api/v1/recordings/(status|timeline)"),
@@ -110,6 +114,9 @@ _PUBLIC_RE = [(m, re.compile(p + r"/?")) for m, p in _PUBLIC]
 _TESTING_RE = [(m, re.compile(p + r"/?")) for m, p in _TESTING]
 _LOCAL_READ_RE = [(m, re.compile(p + r"/?")) for m, p in _LOCAL_READ]
 _CLOUD_RE = [(m, re.compile(p + r"/?")) for m, p in _CLOUD]
+# MediaMTX's question "may this viewer watch?" (authHTTPAddress) — it comes from
+# this device itself; _loopback already refuses a tunnel or LAN caller.
+_MEDIA_HOOK_RE = [("POST", re.compile(r"/api/v1/media/auth/?"))]
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 # The AI switch opens WITHOUT a sign-in to someone on one of this device's own
 # networks — the home's / office's LAN or the camera hotspot (owner, 2026-11-30:
@@ -366,6 +373,7 @@ class SessionGate:
         allowed = (method == "OPTIONS"
                    or is_local(scope)
                    or (_loopback(scope) and _matches(_LOCAL_READ_RE, method, path))
+                   or (_loopback(scope) and _matches(_MEDIA_HOOK_RE, method, path))
                    or _matches(_PUBLIC_RE, method, path)
                    or _matches(_CLOUD_RE, method, path)
                    or (_matches(_SWITCH_OPEN_RE, method, path)

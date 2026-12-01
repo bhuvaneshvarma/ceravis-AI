@@ -728,8 +728,12 @@ def system_health(request: Request):
         "over_current_events": snap.get("overcurrent_events"),
         "warnings": hw_warn,
     }
+    from api.control_auth import access_report
     return {"backend": backend, "hardware": hardware, "network": network, "setup": setup,
-            "ai": ai, "services": services, "cameras": cameras}
+            "ai": ai, "services": services, "cameras": cameras,
+            # How the cloud's actions came in (token / console session / the old
+            # edge_id alone / refused): the numbers ACCESS_TOKENS=required waits on.
+            "access": access_report()}
 
 
 # ---- reboot ---------------------------------------------------------

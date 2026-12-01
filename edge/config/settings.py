@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
@@ -313,6 +314,15 @@ class Settings(BaseSettings):
     #      edgeId matches this, so a misrouted command can't touch the wrong home.
     # Empty = single LAN device: no live-link prefix and no control check.
     edge_id: str = ""
+    # Who may act on this device from the cloud — watch live, play back, move or
+    # switch a camera, talk into a room (api/control_auth.authorize). The edge_id
+    # above is an ADDRESS (it is in every live link), so each action also takes
+    # an access token the app server signs for one carer, this device, one
+    # action, for minutes. off = the edge_id alone, as before; optional = a
+    # token, when sent, must be valid, a request without one still works (and is
+    # counted: /system/health "access"); required = no token, no action (the
+    # device's own signed-in console counts as signed in).
+    access_tokens: Literal["off", "optional", "required"] = "optional"
     # Hard ceiling on a single PTZ move (ms). The edge always auto-stops after
     # this even if no stop/duration arrives, so a lost command can never leave a
     # motor spinning — which is why the cloud PTZ call has no stop action at all.
