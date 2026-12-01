@@ -18,7 +18,9 @@ the URL. Now one gate in front of every /api route decides, closed by default:
                            the session check and the first-run setup status;
   * the TESTING reads    — only with UI_TESTING_OPEN (a bench's systemd drop-in,
                            off by default): what the /ui/ui-testing consoles
-                           read, on the LAN and through the tunnel.
+                           read, on the LAN and through the tunnel — and the
+                           AI switch, from any network;
+  * the AI SWITCH        — on any device, from its own LAN or hotspot.
 
 Everything else gets 401. A new route is protected without anyone remembering
 to protect it.
@@ -93,9 +95,9 @@ _CLOUD = [
 _LOCAL_READ = [("GET", r"/api/v1/system/(status|health)"),
                ("GET", r"/api/v1/metrics(/(system|pipelines|postures))?")]
 # BENCH / TEST DEVICES ONLY (UI_TESTING_OPEN): the reads the /ui/ui-testing
-# consoles — recordings.html, monitor.html (its AI switch's state too; changing
-# it needs a session) — make, open without a session, on
-# the LAN and through the tunnel. Reads only: no change, no other screen. The
+# consoles — recordings.html, monitor.html (its AI switch's state too) — make,
+# open without a session, on the LAN and through the tunnel. Reads only, with
+# ONE change: switching the AI on and off (below). No other screen. The
 # camera list then leaves the credentials out (api/camera_routes). Their
 # recordings, snapshot and talk-back calls are already _CLOUD.
 _TESTING = [("GET", r"/api/v1/cameras(/status)?"),
@@ -114,6 +116,10 @@ _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 # a busy office switches it off and on). Through the tunnel (a phone on mobile
 # data) it still needs a sign-in: a carrier's public address is shared by many
 # strangers and changes, so it can never be trusted.
+# BENCH / TEST DEVICES ONLY (UI_TESTING_OPEN): the AI switch opens with no
+# sign-in from ANY network, the tunnel too (owner, 2026-12-01: the owner works
+# from many networks and needs the switch most when a sign-in is in the way).
+# A device without the bench drop-in keeps the rule above.
 _SWITCH_OPEN_RE = [(m, re.compile(r"/api/v1/ai/switch/?")) for m in ("GET", "PUT")]
 _SUBNETS_TTL_SECS = 60.0
 _subnets: tuple[float, list] = (0.0, [])
@@ -346,7 +352,7 @@ class SessionGate:
     def __init__(self, app):
         self.app = app
         if settings.ui_testing_open:
-            logger.warning("UI_TESTING_OPEN is on: the /ui/ui-testing consoles' reads "
+            logger.warning("UI_TESTING_OPEN is on: the AI switch and the /ui/ui-testing consoles' reads "
                            "(cameras, status, recordings) are open WITHOUT sign-in, on the "
                            "LAN and through the fleet tunnel — a bench or test device only.")
 
@@ -362,7 +368,8 @@ class SessionGate:
                    or (_loopback(scope) and _matches(_LOCAL_READ_RE, method, path))
                    or _matches(_PUBLIC_RE, method, path)
                    or _matches(_CLOUD_RE, method, path)
-                   or (_matches(_SWITCH_OPEN_RE, method, path) and on_device_network(scope))
+                   or (_matches(_SWITCH_OPEN_RE, method, path)
+                       and (settings.ui_testing_open or on_device_network(scope)))
                    or (settings.ui_testing_open and _matches(_TESTING_RE, method, path))
                    or sessions.check(_cookie(scope)) is not None)
         if not allowed:

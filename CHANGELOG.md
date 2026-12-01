@@ -132,6 +132,12 @@ phase is listed here by its code as it lands.
   Nothing else opens. `diagnose_reboot.sh` section 7 now runs as the service
   user (as root a dev clone's Python could not import its packages).
 
+- **3B — on a bench, the AI switch needs no sign-in from any network** (owner,
+  2026-12-01: the owner works from many networks). Only with the bench's
+  `UI_TESTING_OPEN` drop-in, never set in `jetson.env` and removed by
+  `seal.sh`: the switch then opens through the tunnel too. Every other
+  device keeps the rule above; every other change still needs a sign-in.
+
 - **1C — walking across behind a desk is never a sit** (owner, 2026-11-30).
   With the legs hidden the hips' guess wanders and a passer-by read as
   sitting. Sideways travel at the walking speed now vetoes every way into a

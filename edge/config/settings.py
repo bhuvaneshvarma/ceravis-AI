@@ -69,8 +69,10 @@ class Settings(BaseSettings):
     # BENCH / TEST DEVICES ONLY. On: the /ui/ui-testing consoles (recordings.html,
     # monitor.html) work without the email sign-in, on the LAN and through the
     # fleet tunnel — the READ routes they need open (api/auth _TESTING), and the
-    # camera list they read leaves every credential out. Every other screen and
-    # every change still needs sign-in. Off by default; switched on per device
+    # camera list they read leaves every credential out. The AI switch then
+    # needs no sign-in from any network, the tunnel too (owner, 2026-12-01).
+    # Every other screen and every other change still needs sign-in. Off by
+    # default; switched on per device
     # with a systemd drop-in (Environment=UI_TESTING_OPEN=true), never jetson.env.
     ui_testing_open: bool = False
     # FastAPI's /docs and /openapi.json list every endpoint — off unless asked.

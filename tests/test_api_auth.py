@@ -222,9 +222,15 @@ settings.ui_testing_open = True
 check("on: the testing reads open on the LAN", all(call(p)[0] == 200 for p in READS))
 check("on: …and through the tunnel (/<edge_id> prefix)",
       all(call(p, client="127.0.0.1", fleet="E1")[0] == 200 for p in READS))
-check("on: a change is still 401 (recording on/off, the AI switch, a camera edit)",
+auth._device_subnets = lambda: []                 # judged without the LAN rule
+check("on: the AI switch changes with no sign-in, from ANY network (owner, 2026-12-01)",
+      call("/api/v1/ai/switch", "PUT", client="152.57.157.165", answer={"on": False})[0] == 200
+      and call("/api/v1/ai/switch", "PUT", client="127.0.0.1", fleet="E1")[0] == 200
+      and call("/api/v1/ai/switch", "PUT", client="127.0.0.1",
+               headers=[(b"x-forwarded-for", b"152.57.157.165")])[0] == 200)
+check("on: every other change is still 401 (recording on/off, a camera edit)",
       call("/api/v1/recordings/toggle", "POST")[0] == 401
-      and call("/api/v1/ai/switch", "PUT", answer={"on": False})[0] == 401
+      and call("/api/v1/recordings/toggle", "POST", fleet="E1")[0] == 401
       and call("/api/v1/cameras", "POST")[0] == 401
       and call("/api/v1/cameras/LOUNGE", "PUT", fleet="E1")[0] == 401)
 check("on: every other screen's data is still 401",
