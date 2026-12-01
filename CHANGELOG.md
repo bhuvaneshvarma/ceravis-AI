@@ -326,6 +326,9 @@ phase is listed here by its code as it lands.
   confirmed. Sign-in stays signed, so a stranded device cannot sign in until the
   app server resets its key. Set it back to `false` once the app server keeps
   a renewed key.
+  **Off since 2026-12-01:** the app server re-keyed the bench (sign-in signed
+  with the API key, a new key from its randomId); a data call signed with that
+  key -> 200, the reply signed with it. Every call is signed again.
 
 ## 1.5.1 — 2026-11-28 (`dev_ceravis1.1`)
 
