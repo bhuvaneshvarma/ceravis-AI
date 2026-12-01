@@ -5,6 +5,22 @@ branches are explained in `CLAUDE.md` ("Branches").
 
 ## Next (on `dev_ceravis2.0`, not released yet)
 
+- **1G — the AI decodes on the GPU, the CPU is a short stop-gap, and the start-up
+  crash is gone** (owner, 2026-12-18; MediaMTX audit 12-01). The reader's plain
+  fallback opened OpenCV's "any backend", which went on to gPhoto2: two readers
+  falling back at once (MediaMTX answers 401 while the app starts) crashed the
+  service ~1 s after start (bench: 17 times 12-02..12-14). It now names FFmpeg,
+  with its own open / read limits (15 s / 5 s). The GPU decoder (nvv4l2decoder)
+  is tried first, always: only GStreamer opens that hung in the last 10 minutes
+  and are still stuck skip it (before: any two, for good, so the bench decoded
+  on the CPU for 933 of 1,211 opens since 12-17); a GPU open that failed because
+  the stream itself went away waits for the stream instead of falling to the
+  CPU; on the CPU the reader goes back for the GPU every 2 minutes; four stuck
+  opens ask for one clean restart. On the CPU, FFmpeg takes every frame and
+  converts only those the AI uses, and reconnects to catch up when it stays more
+  than 3 s behind live (it ran 21-28 s late). How each camera decodes:
+  `GET /api/v1/ai/decoders`, for the bench's ui-testing AI monitor only (behind
+  the console sign-in). Test: `tests/test_ai_reader_decode.py`.
 - **1B — no floor zone, no furniture height guess** (owner, 2026-12-18). A zone
   drawn on the picture is not the floor plane: a head landing outside a drawn
   "floor" (short polygon, furniture in the way, a fall toward a wall) switched

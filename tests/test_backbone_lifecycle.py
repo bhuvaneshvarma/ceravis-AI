@@ -243,6 +243,15 @@ class FakeCap:
     def read(self):
         return True, np.zeros((36, 64, 3), np.uint8)
 
+    def grab(self):            # FFmpeg: every frame decoded (a subclass's read()
+        time.sleep(0.002)      # stalls or blocks it the same way)...
+        ok, self._frame = self.read()
+        return ok
+
+    def retrieve(self):        # ...only those the AI is given are converted
+        frame = getattr(self, "_frame", None)
+        return frame is not None, frame
+
     def release(self):
         self.released = True
 
@@ -259,14 +268,15 @@ try:
     check("a hung open is ABANDONED at the timeout, not waited on forever",
           got is None and time.monotonic() - t0 < 2.0)
     check("…and remembered as still stuck",
-          len(reader._hung_opens) == 1 and reader._hung_opens[0].is_alive())
+          len(reader._hung_opens) == 1 and reader._hung_opens[0][0].is_alive())
 
     object.__setattr__(rr.settings, "is_production", True)
     OPENS.clear()
     rr.cv2.VideoCapture = lambda src, *a: FakeCap(src)
     reader._connect("h264")
     check("ONE stuck open does not bar the hardware decoder (it is tried first)",
-          bool(OPENS) and "nvv4l2decoder" in OPENS[0] and not reader._software, str(OPENS))
+          bool(OPENS) and "nvv4l2decoder" in OPENS[0] and reader.decoder == "hw-gst-h264",
+          str(OPENS))
     reader._capture = None
     rr.cv2.VideoCapture = lambda src, *a: FakeCap(src, block=gate)
     reader._open("hw-gst-h264", "rtspsrc ! fake")          # a second open hangs too
@@ -275,9 +285,10 @@ try:
     reader._connect("h264")
     check(f"with {rr._MAX_HUNG_OPENS} opens stuck, only FFmpeg is tried (bounded, no pile-up)",
           OPENS == [reader._source_url], str(OPENS))
-    check("…and the reader knows it is on software decoding", reader._software)
+    check("…and the reader knows it is on CPU decoding",
+          reader.decoder == "ffmpeg" and reader.cpu_decoding_secs is not None)
     gate.set()
-    for t in reader._hung_opens:
+    for t, *_ in reader._hung_opens:
         t.join(2)
     check("the abandoned opens, when they finally return, release themselves",
           sum(c.src == "rtspsrc ! fake" and c.released for c in CAPS) == 2)
@@ -339,7 +350,9 @@ try:
           str(boot.frames_captured))
 
     # A decoder skip that no longer feeds the AI (the camera slowed down in
-    # low light) is dropped: the reader reconnects decoding every frame.
+    # low light) is dropped: the reader reconnects decoding every frame. Only
+    # the GPU decoder applies a skip, so this runs on it.
+    object.__setattr__(rr.settings, "is_production", True)
     real_check, real_need = rr._SKIP_CHECK_SECS, rr._ai_fps
     rr._SKIP_CHECK_SECS, rr._ai_fps = 0.2, (lambda: 1e6)
     mtx.source_state = lambda name: (True, "h264")
@@ -355,8 +368,8 @@ try:
           starve._decode_every == 1 and starve.reconnect_count >= 1,
           f"every={starve._decode_every} reconnects={starve.reconnect_count}")
 
-    # Software decoding is a stop-gap: a reader that could only open FFmpeg
-    # goes back for the hardware decoder every _SW_RETRY_SECS.
+    # CPU decoding is a stop-gap: a reader that could only open FFmpeg goes
+    # back for the hardware decoder every _SW_RETRY_SECS.
     real_sw = rr._SW_RETRY_SECS
     rr._SW_RETRY_SECS = 0.2
     object.__setattr__(rr.settings, "is_production", True)

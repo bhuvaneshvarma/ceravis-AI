@@ -101,3 +101,43 @@ def ai_state(request: Request, camera_id: str | None = None):
             "tracks": entries,
         }
     return out
+
+
+# How the AI decodes each camera is shown on the ui-testing AI monitor ONLY
+# (owner, 2026-12-02): not in /system/status, the health report, the camera
+# list, the status CLI or the per-minute log line - nothing else shows or sends
+# it. (The reader still logs, on the device only, when it reconnects to catch up
+# or to get the GPU decoder back.)
+# A camera still on the CPU after this long is flagged there: the CPU does not
+# keep up with every stream (bench, 2026-12-01: ~17 of the 4K H.265 camera's 25
+# frames a second), so its AI may run behind live.
+_CPU_WARN_SECS = 300.0
+
+
+@router.get("/decoders")
+def ai_decoders(request: Request):
+    """Per camera, for the ui-testing AI monitor only: the decoder the AI uses
+    (hw-gst-<codec> on the GPU; sw-gst-<codec> or ffmpeg on the CPU), how far
+    its frames run behind live (measured on FFmpeg, which hands frames over in
+    order), how long it has been on the CPU where the GPU is expected, and a
+    warning once that passes _CPU_WARN_SECS. The figures are the reader's own
+    (ingestion/rtsp_reader.py)."""
+    mgr = getattr(request.app.state, "camera_manager", None)
+    readers = mgr.stream_registry.get_all() if mgr is not None else {}
+    out: dict = {}
+    for cam, reader in readers.items():
+        decoder = getattr(reader, "decoder", None)
+        behind = getattr(reader, "behind_secs", None)
+        cpu = getattr(reader, "cpu_decoding_secs", None)
+        warning = None
+        if cpu is not None and cpu >= _CPU_WARN_SECS:
+            warning = (f"decoded on the CPU for {cpu / 60:.0f} min - the GPU decoder is "
+                       f"not available, so the AI may run behind live")
+        out[cam] = {
+            "decoder": decoder,
+            "on": None if decoder is None else "GPU" if decoder.startswith("hw-gst") else "CPU",
+            "behind_secs": None if behind is None else round(behind, 1),
+            "cpu_secs": None if cpu is None else int(cpu),
+            "warning": warning,
+        }
+    return out

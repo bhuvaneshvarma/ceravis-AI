@@ -51,15 +51,37 @@ _OPEN_TIMEOUT_SECS = 20.0
 # local HTTP call, so it is cheap and the AI starts within seconds of the camera.
 _READY_POLL_SECS = 2.0
 _SKIP_CHECK_SECS = 10.0    # window over which a decoder skip must still feed the AI
-# Software decoding is a stop-gap, never a home. One hung hardware open
-# (2026-09-25 14:14, living room, during a stream stall) left the 4K H.265 camera
-# on CPU FFmpeg for over two hours: a big share of the CPU, and a decoder that
-# could not keep up turned the stream into grey concealment frames. So a hung
-# open no longer bars GStreamer while fewer than _MAX_HUNG_OPENS are still
-# stuck, and a reader on software decoding goes back for the hardware decoder
-# every _SW_RETRY_SECS.
+# CPU decoding is a stop-gap, never a home: only the GPU decoder (nvv4l2decoder)
+# keeps up with every camera. A GStreamer open waits for its first frame with no
+# time limit, and a camera dropping during the open can leave it there for good;
+# such an open is abandoned after _OPEN_TIMEOUT_SECS. GStreamer is skipped only
+# while _MAX_HUNG_OPENS opens abandoned in the last _HUNG_RECENT_SECS are still
+# stuck (a camera reconnect storm), and a reader on the CPU goes back for the
+# GPU every _SW_RETRY_SECS once it may. (Bench, 2026-12-01: with every stuck
+# open counted for good, two that never returned kept both cameras on the CPU
+# until a restart, and the 2-minute retry reconnected straight back to the CPU.)
+# Opens still stuck past _MAX_STUCK_OPENS for one camera ask for the clean
+# service restart, which frees them: a bounded pile, never a growing one.
 _MAX_HUNG_OPENS = 2
+_HUNG_RECENT_SECS = 600.0
+_MAX_STUCK_OPENS = 4
 _SW_RETRY_SECS = 120.0
+# FFmpeg's own limits (OpenCV's interrupt callback; 30 s each by default): an
+# open gives up before _OPEN_TIMEOUT_SECS would abandon it, a read before the
+# stall watchdog would, so an FFmpeg capture always ends on its own thread.
+_FFMPEG_OPEN_TIMEOUT_MS = 15000
+_FFMPEG_READ_TIMEOUT_MS = 5000
+# FFmpeg hands frames over strictly in order and leaves the rest queued in its
+# socket, so a CPU decoder slower than the camera falls further behind live
+# every second (bench, 2026-12-01: the 4K H.265 living room decodes ~17 of its
+# 25 frames a second on the CPU; paced at 15 it ran 21-28 s late until MediaMTX
+# dropped its packets). The reader measures that from the frames' own
+# timestamps (_LiveLag) and, once it has stayed more than _MAX_BEHIND_SECS
+# behind for _BEHIND_HOLD_SECS, reconnects: a new session starts at live. The
+# hold rides out a Wi-Fi hiccup that the decoder catches up from by itself.
+_MAX_BEHIND_SECS = 3.0
+_BEHIND_HOLD_SECS = 5.0
+_TIMESTAMP_JUMP_SECS = 5.0   # a bigger step between two frames starts a new timeline
 
 
 def _ai_fps() -> float:
@@ -82,6 +104,40 @@ _STOP_WAIT_SECS = 2.0
 _MAX_STUCK_READS = 3
 
 
+class _LiveLag:
+    """How far an in-order decoder runs behind the live stream, from the frames'
+    own timestamps: wall time minus stream time, against the most caught-up
+    frame of this connection. 0 while the decoder keeps up; it grows by the
+    decoder's shortfall when it cannot. A stream without timestamps reads 0."""
+
+    def __init__(self) -> None:
+        self.behind = 0.0
+        self._best: float | None = None       # smallest (wall - stream) so far
+        self._last: float | None = None       # stream time of the previous frame
+        self._over_since: float | None = None
+
+    def update(self, now: float, stream_secs: float) -> float:
+        last, self._last = self._last, stream_secs
+        if last is not None and stream_secs == last:
+            return self.behind                         # no new timestamp
+        offset = now - stream_secs
+        if (self._best is None or stream_secs < last
+                or stream_secs - last > _TIMESTAMP_JUMP_SECS):
+            self._best = offset                        # first frame, or a new timeline
+        self._best = min(self._best, offset)
+        self.behind = offset - self._best
+        return self.behind
+
+    def too_far(self, now: float) -> bool:
+        """More than _MAX_BEHIND_SECS behind for _BEHIND_HOLD_SECS straight."""
+        if self.behind <= _MAX_BEHIND_SECS:
+            self._over_since = None
+            return False
+        if self._over_since is None:
+            self._over_since = now
+        return now - self._over_since >= _BEHIND_HOLD_SECS
+
+
 class RTSPReader:
     """One camera, one daemon thread, frames into the FrameBuffer."""
 
@@ -100,13 +156,17 @@ class RTSPReader:
         self._via_mediamtx = source_url is not None
         self._mtx_path = (urlparse(self._source_url).path.lstrip("/")
                           if self._via_mediamtx else None)
-        # Opens abandoned after _OPEN_TIMEOUT_SECS that have STILL not returned.
-        # GStreamer is tried again while fewer than _MAX_HUNG_OPENS are stuck —
-        # bounded, never a pile-up of stuck threads per camera.
-        self._hung_opens: list[threading.Thread] = []
+        # Opens abandoned after _OPEN_TIMEOUT_SECS that have STILL not returned,
+        # each with the monotonic instant it was abandoned (see _MAX_HUNG_OPENS).
+        self._hung_opens: list[tuple[threading.Thread, float]] = []
+        self._gst_barred = False                # GStreamer skipped at the last connect
+        self._gst_tried_at = 0.0                # monotonic, of the last GStreamer try
         self._was_ready: bool | None = None     # last logged path readiness
         self._decode_every: int | None = None   # hw decoder frame skip, learned once
-        self._software = False                  # connected via plain FFmpeg (stop-gap)
+        self._decoder: str | None = None        # how the current connection decodes
+        self._source_rechecked = False          # this connect asked again after a GPU failure
+        self._cpu_since: float | None = None    # monotonic: the CPU stop-gap began
+        self._behind: float | None = None       # FFmpeg: seconds behind live
 
         self._capture: cv2.VideoCapture | None = None
         # The capture already handed to _release — never released twice.
@@ -177,6 +237,27 @@ class RTSPReader:
             return None
         return time.monotonic() - since
 
+    @property
+    def decoder(self) -> str | None:
+        """How the current connection decodes: hw-gst-<codec> on the GPU,
+        sw-gst-<codec> or ffmpeg on the CPU. None while not running."""
+        return self._decoder if self._health_state == CameraHealthState.RUNNING else None
+
+    @property
+    def behind_secs(self) -> float | None:
+        """How far the AI's frames run behind live, where that can grow: FFmpeg,
+        which hands frames over in order. None on the GStreamer paths, whose
+        appsink keeps only the newest frame."""
+        return self._behind if self.decoder == "ffmpeg" else None
+
+    @property
+    def cpu_decoding_secs(self) -> float | None:
+        """How long this camera has been decoded on the CPU where the GPU
+        decoder is expected (a production device), across reconnects. None on
+        the GPU, and while the camera is away."""
+        since = self._cpu_since
+        return None if since is None else time.monotonic() - since
+
     # ---- lifecycle ------------------------------------------------------
     def start(self) -> None:
         if self._running:
@@ -203,6 +284,7 @@ class RTSPReader:
         self._running = False
         self._gen += 1
         self._health_state = CameraHealthState.OFFLINE
+        self._cpu_since = None
         t = self._thread
         if t is not None and t is not threading.current_thread():
             t.join(_STOP_WAIT_SECS)
@@ -280,18 +362,17 @@ class RTSPReader:
         self._reconnect_count += 1
         self._health_state = CameraHealthState.RECONNECTING
         if len(self._stuck_reads) >= _MAX_STUCK_READS:
-            self._request_restart()
+            self._request_restart(f"{len(self._stuck_reads)} reads stuck inside the decoder")
             return
         self._spawn_reader()
 
-    def _request_restart(self) -> None:
+    def _request_restart(self, why: str) -> None:
         """Ask the service for the nightly refresh's clean restart (main.py:
         SIGUSR1 -> ordered shutdown -> exit 75 -> systemd starts it again)."""
         if self._restart_asked:
             return
         self._restart_asked = True
-        logger.error("camera=%s %d reads stuck inside the decoder — restarting the "
-                     "service cleanly", self.camera_id, len(self._stuck_reads))
+        logger.error("camera=%s %s — restarting the service cleanly", self.camera_id, why)
         try:
             os.kill(os.getpid(), signal.SIGUSR1)
         except (AttributeError, OSError, ValueError):   # no SIGUSR1 (dev PC)
@@ -347,11 +428,13 @@ class RTSPReader:
             cap = None
             try:
                 if pipeline is None:
-                    cap = cv2.VideoCapture(self._source_url)
-                    # FFmpeg has no appsink to drop old frames: cap its internal
-                    # queue to 1 so an uncapped reader can't build a latency
-                    # backlog (the GStreamer paths bound this at the appsink).
-                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    # No queue setting bounds FFmpeg's backlog (it has no
+                    # appsink; CAP_PROP_BUFFERSIZE is ignored, bench 2026-12-01):
+                    # _run takes every frame instead. Its own time limits end
+                    # a hung open or read on this thread.
+                    cap = cv2.VideoCapture(self._source_url, cv2.CAP_FFMPEG, [
+                        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, _FFMPEG_OPEN_TIMEOUT_MS,
+                        cv2.CAP_PROP_READ_TIMEOUT_MSEC, _FFMPEG_READ_TIMEOUT_MS])
                 else:
                     cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
             except (RuntimeError, ValueError, OSError, cv2.error):
@@ -371,10 +454,22 @@ class RTSPReader:
             if done.is_set():
                 return box["cap"]
             box["abandoned"] = True
-        self._hung_opens.append(t)
+        self._hung_opens.append((t, time.monotonic(), pipeline is not None))
         logger.error("camera=%s open via %s HUNG for %.0fs — abandoned; the reader "
                      "carries on", self.camera_id, name, _OPEN_TIMEOUT_SECS)
+        stuck = sum(1 for h, _, _ in self._hung_opens if h.is_alive())
+        if stuck >= _MAX_STUCK_OPENS:
+            self._request_restart(f"{stuck} opens stuck inside the decoder")
         return None
+
+    def _recent_hung_opens(self) -> int:
+        """GStreamer opens still stuck that hung in the last _HUNG_RECENT_SECS.
+        Older ones, and FFmpeg's, never bar GStreamer; they only count towards
+        _MAX_STUCK_OPENS."""
+        now = time.monotonic()
+        self._hung_opens = [h for h in self._hung_opens if h[0].is_alive()]
+        return sum(1 for _, at, gst in self._hung_opens
+                   if gst and now - at < _HUNG_RECENT_SECS)
 
     def _connect(self, codec: str | None = None) -> bool:
         self._health_state = CameraHealthState.CONNECTING
@@ -384,26 +479,43 @@ class RTSPReader:
         os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
 
         codecs = [codec] if codec else ["h264", "h265"]
-        # hw GStreamer first (per codec), then sw GStreamer, then plain FFmpeg —
-        # so ingestion still works where the NVIDIA plugins aren't available.
-        # Too many GStreamer opens still stuck from earlier attempts means
-        # GStreamer is not trusted for this camera until they return: FFmpeg.
-        self._hung_opens = [t for t in self._hung_opens if t.is_alive()]
-        gst_ok = len(self._hung_opens) < _MAX_HUNG_OPENS
+        self._source_rechecked = False
+        # The GPU decoder (hw GStreamer) first, always; the CPU (sw GStreamer,
+        # then FFmpeg) only while the GPU cannot open a stream that is still
+        # live, and only until the next _SW_RETRY_SECS. GStreamer is skipped
+        # while GStreamer opens that hung recently are still stuck (a camera
+        # reconnect storm): FFmpeg, until they have aged out.
         attempts: list[tuple[str, str | None]] = []
-        if settings.is_production and gst_ok:
-            attempts += [(f"hw-gst-{c}", self._gst_pipeline(c, hw=True)) for c in codecs]
-            attempts += [(f"sw-gst-{c}", self._gst_pipeline(c, hw=False)) for c in codecs]
+        if settings.is_production:
+            recent = self._recent_hung_opens()
+            barred = recent >= _MAX_HUNG_OPENS
+            if barred and not self._gst_barred:
+                logger.warning("camera=%s GStreamer skipped: %d opens that hung in the last "
+                               "%.0f min are still stuck — decoding on the CPU until they "
+                               "age out", self.camera_id, recent, _HUNG_RECENT_SECS / 60)
+            self._gst_barred = barred
+            if not barred:
+                self._gst_tried_at = time.monotonic()
+                attempts += [(f"hw-gst-{c}", self._gst_pipeline(c, hw=True)) for c in codecs]
+                attempts += [(f"sw-gst-{c}", self._gst_pipeline(c, hw=False)) for c in codecs]
         attempts.append(("ffmpeg", None))
 
         for name, pipeline in attempts:
+            if (not name.startswith("hw-gst") and self._via_mediamtx
+                    and self._gpu_failed_for_absent_source(attempts)):
+                return False
             cap = self._open(name, pipeline)
             if cap is not None and cap.isOpened():
                 if name.startswith("hw-gst") and self._learn_decode_skip(cap):
                     self._release(cap, "decode skip")   # reopen with the skip applied
                     return self._connect(codec)
                 self._capture = cap
-                self._software = name == "ffmpeg" and settings.is_production
+                self._decoder = name
+                self._behind = 0.0 if name == "ffmpeg" else None
+                if not settings.is_production or name.startswith("hw-gst"):
+                    self._cpu_since = None
+                elif self._cpu_since is None:
+                    self._cpu_since = time.monotonic()
                 self._health_state = CameraHealthState.RUNNING
                 logger.info("Connected camera=%s via %s (%s)", self.camera_id, name,
                             "mediamtx" if self._via_mediamtx else "direct")
@@ -412,6 +524,23 @@ class RTSPReader:
                 cap.release()
                 logger.warning("Open via %s failed camera=%s", name, self.camera_id)
         return False
+
+    def _gpu_failed_for_absent_source(self, attempts: list) -> bool:
+        """After the GPU decoder failed: is the stream itself gone? Then the
+        reader waits for it again (_run) instead of falling to the CPU — a
+        camera dropping mid-open is not a GPU problem, and the CPU taken
+        instead held it for _SW_RETRY_SECS (bench, 2026-12-18). Asked once per
+        connect, only when the GPU was tried."""
+        if not any(n.startswith("hw-gst") for n, _ in attempts):
+            return False
+        if self._source_rechecked:
+            return False
+        self._source_rechecked = True
+        ready, _ = self._wait_for_source()
+        if not ready:
+            logger.info("camera=%s GPU open failed while MediaMTX lost the stream — "
+                        "waiting for it again, not falling to the CPU", self.camera_id)
+        return not ready
 
     def _learn_decode_skip(self, cap: cv2.VideoCapture) -> bool:
         """Once per reader: let the hardware decoder hand over only every Nth
@@ -458,19 +587,17 @@ class RTSPReader:
             return self._running and self._gen == gen
 
         reconnect_delay = settings.reconnect_delay_secs
-        # target_fps <= 0 => UNCAPPED: drain the decoder at the camera's native
-        # rate and publish every frame to the latest-frame buffer, so consumers
-        # (detection/pose) always see the freshest frame and motion is
-        # smooth. Decimating capture below native never helps latency — both
-        # backends already hand back only the newest frame (GStreamer appsink
-        # drop / FFmpeg BUFFERSIZE=1) — it only makes movement choppy. A positive
-        # value re-imposes a soft ceiling for weak / many-camera boxes.
+        # The AI is handed at most target_fps frames a second (<= 0: every frame
+        # the camera sends). The frame buffer keeps only the newest, so this sets
+        # how many frames are converted for it, never how many are taken off the
+        # wire: a frame left unread is latency (see the loop).
         frame_interval = 1.0 / self._target_fps if self._target_fps > 0 else 0.0
 
         while current():
             ready, codec = self._wait_for_source()
             if not ready:
                 self._health_state = CameraHealthState.RECONNECTING
+                self._cpu_since = None           # nothing is decoded while it is away
                 time.sleep(_READY_POLL_SECS)
                 continue
             if not self._connect(codec):
@@ -494,18 +621,28 @@ class RTSPReader:
             # never delivered a first frame" is caught too, not just mid-stream stalls.
             self._last_frame_monotonic = time.monotonic()
             skip_window, skip_frames = time.monotonic(), 0
-            connected_at = time.monotonic()
-            self._connected_at = connected_at
+            self._connected_at = time.monotonic()
+            # FFmpeg hands frames over strictly in order: every frame is taken
+            # off the wire as it arrives (grab: decode only) and only those the
+            # AI is given are converted (retrieve), so nothing waits unread.
+            # GStreamer's appsink keeps only the newest frame by itself, so
+            # there the loop just takes one when it is due.
+            in_order = self._decoder == "ffmpeg"
+            on_gpu = (self._decoder or "").startswith("hw-gst")
+            lag = _LiveLag()
 
             while current() and cap is not None:
-                if frame_interval:                       # 0 => uncapped, no pacing
+                if frame_interval and not in_order:
                     now = time.perf_counter()
                     if now < next_frame_time:
                         time.sleep(next_frame_time - now)
                     next_frame_time += frame_interval
 
                 read_started = time.perf_counter()
-                success, frame = cap.read()
+                if in_order:
+                    success, frame = cap.grab(), None
+                else:
+                    success, frame = cap.read()
                 if not current():                        # abandoned during read()
                     break
                 if time.perf_counter() - read_started > settings.read_timeout_secs:
@@ -514,6 +651,27 @@ class RTSPReader:
                 if not success:
                     logger.warning("Read failure camera=%s", self.camera_id)
                     break
+                self._last_frame_monotonic = time.monotonic()   # feed the watchdog
+
+                if in_order:
+                    now = time.monotonic()
+                    self._behind = lag.update(now, cap.get(cv2.CAP_PROP_POS_MSEC) / 1000.0)
+                    if lag.too_far(now):
+                        logger.warning("camera=%s %.1fs behind live — the %s decoder takes "
+                                       "fewer frames than the camera sends; reconnecting "
+                                       "to catch up", self.camera_id, lag.behind,
+                                       self._decoder)
+                        break
+                    if frame_interval:
+                        now = time.perf_counter()
+                        if now < next_frame_time:
+                            continue                     # decoded; not due to the AI
+                        next_frame_time = max(next_frame_time + frame_interval,
+                                              now - frame_interval)
+                    success, frame = cap.retrieve()
+                    if not success:
+                        logger.warning("Read failure camera=%s", self.camera_id)
+                        break
 
                 if not logged_size:
                     # What the AI is REALLY being fed. A camera configured with
@@ -533,15 +691,16 @@ class RTSPReader:
                 # transport delay, which is below one frame interval and cannot be
                 # recovered from OpenCV (no RTP/RTCP capture time is exposed).
                 self._last_frame_time = clock.now()
-                self._last_frame_monotonic = time.monotonic()   # feed the watchdog
                 self._update_fps()
                 # The camera's reported rate is nominal: in low light it sends
                 # far fewer frames (the C260: 25 -> ~7.6 fps at night), and a skip
                 # learned from 25 then starved the AI at 3.8 fps (2026-09-24).
-                # A skip that no longer feeds the AI is dropped for good.
+                # A skip that no longer feeds the AI is dropped for good. Only
+                # the GPU decoder applies a skip: on the CPU a low rate is the
+                # CPU's limit, not the camera's.
                 skip_frames += 1
                 span = time.monotonic() - skip_window
-                if (self._decode_every or 1) > 1 and span >= _SKIP_CHECK_SECS:
+                if on_gpu and (self._decode_every or 1) > 1 and span >= _SKIP_CHECK_SECS:
                     if skip_frames / span < 0.9 * _ai_fps():
                         logger.warning("camera=%s delivers %.1f fps while decoding every %d "
                                        "frames (camera slowed down, e.g. low light) — "
@@ -550,10 +709,14 @@ class RTSPReader:
                         self._decode_every = 1
                         break
                     skip_window, skip_frames = time.monotonic(), 0
-                if self._software and time.monotonic() - connected_at >= _SW_RETRY_SECS:
-                    logger.warning("camera=%s on software decoding for %.0fs — "
-                                   "reconnecting to get the hardware decoder back",
-                                   self.camera_id, _SW_RETRY_SECS)
+                # On the CPU stop-gap: back for the GPU decoder every
+                # _SW_RETRY_SECS, but only once GStreamer may be tried again — a
+                # reconnect that can only land on the CPU again buys nothing.
+                if (self._cpu_since is not None
+                        and time.monotonic() - self._gst_tried_at >= _SW_RETRY_SECS
+                        and self._recent_hung_opens() < _MAX_HUNG_OPENS):
+                    logger.warning("camera=%s decoding on the CPU (%s) — reconnecting to "
+                                   "get the GPU decoder back", self.camera_id, self._decoder)
                     break
                 self._frame_buffer.update(
                     camera_id=self.camera_id, frame=frame,
