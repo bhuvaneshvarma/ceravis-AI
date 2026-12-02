@@ -345,9 +345,7 @@ phase is listed here by its code as it lands.
   none still works and is counted in `/system/health` "access") | required.
   The console's own live wall gets a 5-minute live token
   (`POST /api/v1/media/token`, behind its sign-in); its other calls ride on its
-  sign-in. A bench may hold one fixed live token for the UI team
-  (`ACCESS_LIVE_TOKEN_SHA256`, a drop-in, the token known by its SHA-256 only):
-  it opens live video only, and set, live video without a token is refused.
+  sign-in.
 
 ## 1.5.1 — 2026-11-28 (`dev_ceravis1.1`)
 

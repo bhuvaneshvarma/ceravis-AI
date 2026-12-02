@@ -111,13 +111,6 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #   required  no valid token, no action (the device's own signed-in console
 #             counts as signed in)
 # A refusal is one fixed 401 sentence; the reason is logged on the device only.
-#
-# A BENCH may also hold one FIXED live token (ACCESS_LIVE_TOKEN_SHA256, a
-# systemd drop-in): known to the device only by its SHA-256, it opens live
-# video on every camera and nothing else. Set, live video takes that token or a
-# signed one and refuses everyone else, whatever ACCESS_TOKENS says (off still
-# switches everything off). It lets a UI team build against tokens before the
-# app server signs them.
 # ---------------------------------------------------------------------------
 _MAX_LIFE_SECS = 15 * 60
 _TALK_MAX_LIFE_SECS = 2 * 60
@@ -219,27 +212,6 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
     return claims
 
 
-def _is_live_token(token: str) -> bool:
-    """The bench's fixed live token? Compared by SHA-256, in constant time."""
-    want = settings.access_live_token_sha256
-    got = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    return bool(want) and hmac.compare_digest(got, want)
-
-
-def _admit(token: str, action: str, camera: str | None = None, *, once: bool = False) -> str:
-    """How a token lets `action` in: "static" (the bench's fixed live token)
-    or "token" (one the app server signed); TokenError otherwise."""
-    if action == "live" and _is_live_token(token):
-        return "static"
-    verify_token(token, action, camera, once=once)
-    return "token"
-
-
-def _required(action: str) -> bool:
-    """Is a token (or the console's sign-in) a must for `action`?"""
-    return mode() == "required" or (action == "live" and bool(settings.access_live_token_sha256))
-
-
 def token_of(scope: dict) -> str | None:
     """The token a request carries: Authorization: Bearer, else ?access_token=."""
     for name, value in scope.get("headers") or []:
@@ -279,12 +251,11 @@ def _refused(action: str, why: str, where: str = "") -> None:
 
 
 def access_report() -> dict:
-    """For /system/health: the switch, whether a fixed live token is set, and
-    per action how requests came in — token, static (the fixed live token),
-    session (the device's own console), edge_id (the old way), refused."""
+    """For /system/health: the switch, and per action how requests came in —
+    token, session (the device's own console), edge_id (the old way),
+    refused."""
     with _seen_lock:
-        return {"mode": mode(), "fixed_live_token": bool(settings.access_live_token_sha256),
-                "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
+        return {"mode": mode(), "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
 
 
 def _signed_in_here(scope: dict) -> bool:
@@ -296,23 +267,23 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
               camera: str | None = None, *, once: bool = False) -> str:
     """Every cloud action's one check: the address (check_edge_id), then the
     token as ACCESS_TOKENS says. Returns how the request was let in — token,
-    static, session or edge_id; raises HTTPException 401 when it is refused."""
+    session or edge_id; raises HTTPException 401 when it is refused."""
     check_edge_id(req_edge_id, scope)
     if mode() == "off":
         return "edge_id"
     token = token_of(scope)
     if token:
         try:
-            how = _admit(token, action, camera, once=once)
+            verify_token(token, action, camera, once=once)
         except TokenError as exc:
             _refused(action, str(exc))
             raise HTTPException(401, TOKEN_REFUSED) from None
-        _count(action, how)
-        return how
+        _count(action, "token")
+        return "token"
     if _signed_in_here(scope):
         _count(action, "session")
         return "session"
-    if _required(action):
+    if mode() == "required":
         _refused(action, "no access token")
         raise HTTPException(401, TOKEN_REQUIRED)
     _count(action, "edge_id")
@@ -341,13 +312,13 @@ def media_decision(request: dict) -> bool:
     where = f"{protocol} {camera} from {request.get('ip') or '?'}"
     if token:
         try:
-            how = _admit(token, "live", camera)
+            verify_token(token, "live", camera)
         except TokenError as exc:
             _refused("live", str(exc), where)
             return False
-        _count("live", how)
+        _count("live", "token")
         return True
-    if _required("live"):
+    if mode() == "required":
         _refused("live", "no access token", where)
         return False
     _count("live", "edge_id")
