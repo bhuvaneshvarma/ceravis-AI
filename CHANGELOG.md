@@ -375,6 +375,23 @@ phase is listed here by its code as it lands.
   unless told otherwise (`--power-mode`): the bench counted ~10,800
   over-current events in 3 days at 25W, the board slowing itself.
 
+- **1F — swap in two tiers: zram first, a file on the SSD as the backstop.**
+  Until now the device had only the compressed swap in RAM that NVIDIA's image
+  ships (zram, 3.8 GB) and nothing behind it: once that filled, the kernel
+  killed a process. `setup/tune_swap.sh` (step 8 of `tune_os.sh`, and run alone
+  on a device already installed) keeps NVIDIA's zram as it is and enabled
+  (priority 5), and adds a 4 GB swap file on the NVMe at priority 1, which is
+  used only once zram is full. A spike (an engine build, an upgrade beside the
+  running AI, a leak) then slows the device instead of killing a service. The
+  file is never made on an SD card, an eMMC or a spinning disk, never beside
+  another swap, never over a file the script did not make, and never when it
+  would leave less than 20 GB for recordings. `vm.page-cluster = 0`: a swapped
+  page comes back alone instead of with the 7 after it (each one a zram
+  decompression). `vm.swappiness` stays the kernel's 60. `--status`,
+  `--dry-run` (no root, changes nothing), `--undo`; `seal.sh` writes the file
+  over with zeros before a master image is copied (`--wipe`: its pages are
+  the device's memory); `check_jetson.sh` reports both tiers.
+
 - **1G — the device keeps its own load history.** Once a minute the app
   writes one journal line: CPU (average and busiest core), GPU, RAM, the
   hottest sensor, board power, and each AI stage's inferences a second over

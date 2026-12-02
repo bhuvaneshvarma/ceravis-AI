@@ -437,7 +437,8 @@ r = sh('set -euo pipefail\nip() { return 2; }\n'
 check("a device with no internet route at all gets through the uplink check (offline install)",
       "survived:[]" in r.stdout, r.stdout + r.stderr[-120:])
 device_side = ["setup/install.sh", "setup/install_native.sh", "setup/tune_os.sh", "setup/update.sh",
-               "setup/firstboot.sh", "setup/usb/install.sh", "setup/lib.sh", "setup/seal.sh"]
+               "setup/firstboot.sh", "setup/usb/install.sh", "setup/lib.sh", "setup/seal.sh",
+               "setup/tune_swap.sh"]
 unguarded = []
 for rel in device_side:
     text = (ROOT / rel).read_text(encoding="utf-8").replace("\\\n", " ")

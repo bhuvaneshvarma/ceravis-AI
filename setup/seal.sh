@@ -12,7 +12,9 @@
 #              Wi-Fi networks, fleet identity, tunnel routes and prefix
 #   traces     logs, shell histories, temporary files, DHCP leases, delivered
 #              release folders (~/CERAVIS — they hold the keys) and downloaded
-#              release files (CERAVIS-<version>.tar), pip caches
+#              release files (CERAVIS-<version>.tar), pip caches, the disk
+#              swap file's pages (written over with zeros: they are this
+#              device's memory)
 #
 # Kept: the installed software, the AI engines, the cloud server settings, the
 # operator's manual-reboot password and the developers' SSH access (keys +
@@ -120,6 +122,10 @@ if [ -f /etc/systemd/system/usb-internet.service ]; then      # a testing aid on
     systemctl disable --now usb-internet >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/usb-internet.service && systemctl daemon-reload
 fi
+
+say "the disk swap file: emptied (its pages are this device's memory)"
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tune_swap.sh" --wipe \
+    || say "  WARNING: not emptied — run: sudo bash setup/tune_swap.sh --wipe"
 
 say "first boot will run on the next start"
 rm -f /etc/ceravis/.firstboot-done
