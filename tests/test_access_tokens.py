@@ -20,7 +20,11 @@ the edge is held to the rule the app server will implement.
      action; the console's own live token; the hook reachable from the device
      itself only; mediamtx.yml asks the hook only when the switch is on;
   5. the routes: playback carries a link token onto its segments; PTZ and
-     talk-back refuse a bad token with the right answer.
+     talk-back refuse a bad token with the right answer;
+  6. a bench's fixed live token (ACCESS_LIVE_TOKEN_SHA256): it opens live video
+     on every camera and nothing else; set, live video without a token is
+     refused while every other action keeps its rule; counted as "static";
+     a refusal repeated within a minute is counted, logged once.
 
     python tests/test_access_tokens.py
 """
@@ -245,7 +249,7 @@ check("optional: no token -> watches the old way; required: refused",
       and (setattr(settings, "access_tokens", "required") or True)
       and not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": ""}))
 settings.access_tokens = "optional"
-own = ca.console_live_token(None, {"camera": "LIVING_ROOM"})
+own = ca.console_live_token(Request(scope(cookie=console, fleet=False)), {"camera": "LIVING_ROOM"})
 check("the console's own live token (5 minutes) opens its camera and no other",
       own["expiresIn"] == 300
       and D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
@@ -284,9 +288,14 @@ check("the hook is reachable from this device itself (MediaMTX)",
 check("...never from the home network, never through the tunnel",
       gate("/api/v1/media/auth", client="192.168.0.50") == 401
       and gate("/api/v1/media/auth", fleet=True) == 401)
-check("the console's live token needs the console's sign-in",
-      gate("/api/v1/media/token", client="192.168.0.50") == 401
-      and gate("/api/v1/media/token", client="192.168.0.50", cookie=console) == 200)
+try:
+    ca.console_live_token(Request(scope(fleet=False)), {"camera": "LIVING_ROOM"})
+    unsigned = None
+except HTTPException as exc:
+    unsigned = exc.status_code
+check("the console's live token needs the console's sign-in: without it 403, never the gate's "
+      "'sign in' 401 (that signs a page out — the AI monitor opens without a sign-in on a bench)",
+      gate("/api/v1/media/token", client="192.168.0.50") == 200 and unsigned == 403, str(unsigned))
 
 from livestream import mediamtx_supervisor as sup                    # noqa: E402
 settings.access_tokens = "off"
@@ -354,6 +363,80 @@ asyncio.run(talkback_routes._talk(ws, FakeLog(), "LIVING_ROOM", None, "c1", "Car
 check("talk with a bad token: refused 'token', closed 4401 (unauthorized), before any sound",
       ws.sent and ws.sent[0]["code"] == "token" and ws.closed and ws.closed[0] == talkback_routes.WS_UNAUTHORIZED,
       f"{ws.sent[:1]} {ws.closed}")
+
+
+# --------------------------------------------------------------------------
+print("\n6. a bench's fixed live token")
+import logging                                                       # noqa: E402
+
+from pydantic import ValidationError                                 # noqa: E402
+
+from config.settings import Settings                                 # noqa: E402
+
+FIXED = "ceravis-bench-live-EXAMPLE-not-a-real-token"
+settings.access_live_token_sha256 = hashlib.sha256(FIXED.encode()).hexdigest()
+watch = {"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM"}
+check("WHEP with Authorization: Bearer <fixed token> -> watches, on every camera",
+      D({**watch, "query": f"jwt={FIXED}"})
+      and D({**watch, "path": f"{EDGE}/LOUNGE", "query": f"jwt={FIXED}"}))
+check("HLS with ?access_token=<fixed token> -> watches",
+      D({**watch, "protocol": "hls", "query": f"access_token={FIXED}"}))
+check("set, live video WITHOUT a token is refused (ACCESS_TOKENS still optional)",
+      settings.access_tokens == "optional" and not D({**watch, "query": ""}))
+check("...another fixed-looking token is refused; a signed live token still opens",
+      not D({**watch, "query": "jwt=ceravis-bench-live-guess"}) and D({**watch, "query": f"jwt={live}"}))
+check("the fixed token opens live only: playback / PTZ / talk with it -> 401",
+      allow(scope(bearer=FIXED)) == (401, ca.TOKEN_REFUSED)
+      and allow(scope(bearer=FIXED), "ptz", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED)
+      and allow(scope(query=f"access_token={FIXED}"), "talk", camera="LIVING_ROOM", once=True)
+      == (401, ca.TOKEN_REFUSED))
+check("every other action keeps its rule (optional: no token, the old way)",
+      allow(scope()) == "edge_id" and allow(scope(), "ptz", camera="LIVING_ROOM") == "edge_id")
+check("a live snapshot (the same `live` action): fixed token in, no token 401",
+      allow(scope(bearer=FIXED), "live", camera="LIVING_ROOM") == "static"
+      and allow(scope(), "live", camera="LIVING_ROOM") == (401, ca.TOKEN_REQUIRED))
+check("the device's own signed-in console still watches without it",
+      allow(scope(cookie=console), "live", camera="LIVING_ROOM") == "session")
+report = ca.access_report()
+check("counted as 'static', and /system/health says a fixed token is set",
+      report["fixed_live_token"] is True and report["since_start"]["live"].get("static", 0) >= 3,
+      json.dumps(report))
+settings.access_tokens = "off"
+check("ACCESS_TOKENS=off switches it off too (no check at all, as before)",
+      allow(scope(), "live", camera="LIVING_ROOM") == "edge_id" and sup._auth_lines() == [])
+settings.access_tokens = "optional"
+
+
+class Lines(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+
+
+said = Lines()
+ca.logger.addHandler(said)
+ca._last_logged.clear()
+before = ca.access_report()["since_start"]["live"]["refused"]
+for _ in range(5):
+    D({**watch, "query": "", "ip": "198.51.100.7"})
+ca.logger.removeHandler(said)
+check("a viewer without the token, retrying: every try counted, logged once a minute (with where from)",
+      ca.access_report()["since_start"]["live"]["refused"] == before + 5 and len(said.lines) == 1
+      and "no access token" in said.lines[0] and "198.51.100.7" in said.lines[0] and FIXED not in said.lines[0],
+      str(said.lines))
+try:
+    Settings(access_live_token_sha256="not-a-sha256")
+    bad_value = None
+except ValidationError:
+    bad_value = "refused"
+check("a value that is not a SHA-256 stops the service at start (never a silent open door)",
+      bad_value == "refused")
+settings.access_live_token_sha256 = ""
+check("unset (every device but a bench): live video without a token works the old way",
+      D({**watch, "query": ""}) and ca.access_report()["fixed_live_token"] is False)
 
 print()
 if FAILURES:

@@ -25,6 +25,7 @@ import hmac
 import json
 import logging
 import threading
+import time
 from collections import Counter
 from urllib.parse import parse_qs
 
@@ -110,9 +111,14 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #   required  no valid token, no action (the device's own signed-in console
 #             counts as signed in)
 # A refusal is one fixed 401 sentence; the reason is logged on the device only.
+#
+# A BENCH may also hold one FIXED live token (ACCESS_LIVE_TOKEN_SHA256, a
+# systemd drop-in): known to the device only by its SHA-256, it opens live
+# video on every camera and nothing else. Set, live video takes that token or a
+# signed one and refuses everyone else, whatever ACCESS_TOKENS says (off still
+# switches everything off). It lets a UI team build against tokens before the
+# app server signs them.
 # ---------------------------------------------------------------------------
-ACTIONS = ("live", "playback", "ptz", "control", "talk", "talk-setup")
-MODES = ("off", "optional", "required")
 _MAX_LIFE_SECS = 15 * 60
 _TALK_MAX_LIFE_SECS = 2 * 60
 _LEEWAY_SECS = 60.0
@@ -213,6 +219,27 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
     return claims
 
 
+def _is_live_token(token: str) -> bool:
+    """The bench's fixed live token? Compared by SHA-256, in constant time."""
+    want = settings.access_live_token_sha256
+    got = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return bool(want) and hmac.compare_digest(got, want)
+
+
+def _admit(token: str, action: str, camera: str | None = None, *, once: bool = False) -> str:
+    """How a token lets `action` in: "static" (the bench's fixed live token)
+    or "token" (one the app server signed); TokenError otherwise."""
+    if action == "live" and _is_live_token(token):
+        return "static"
+    verify_token(token, action, camera, once=once)
+    return "token"
+
+
+def _required(action: str) -> bool:
+    """Is a token (or the console's sign-in) a must for `action`?"""
+    return mode() == "required" or (action == "live" and bool(settings.access_live_token_sha256))
+
+
 def token_of(scope: dict) -> str | None:
     """The token a request carries: Authorization: Bearer, else ?access_token=."""
     for name, value in scope.get("headers") or []:
@@ -234,12 +261,30 @@ def _count(action: str, how: str) -> None:
         _seen.setdefault(action, Counter())[how] += 1
 
 
-def access_report() -> dict:
-    """For /system/health: the switch, and per action how requests came in —
-    token, session (the device's own console), edge_id (the old way),
-    refused."""
+_LOG_EVERY_SECS = 60.0
+_last_logged: dict[tuple[str, str], float] = {}
+
+
+def _refused(action: str, why: str, where: str = "") -> None:
+    """Count a refusal and log why, on the device only. The same refusal is
+    logged at most once a minute: a viewer retrying every second fills the
+    counter, not the log."""
+    _count(action, "refused")
+    now = time.monotonic()
     with _seen_lock:
-        return {"mode": mode(), "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
+        if now - _last_logged.get((action, why), -_LOG_EVERY_SECS) < _LOG_EVERY_SECS:
+            return
+        _last_logged[(action, why)] = now
+    logger.warning("%s refused%s: %s", action, f" ({where})" if where else "", why)
+
+
+def access_report() -> dict:
+    """For /system/health: the switch, whether a fixed live token is set, and
+    per action how requests came in — token, static (the fixed live token),
+    session (the device's own console), edge_id (the old way), refused."""
+    with _seen_lock:
+        return {"mode": mode(), "fixed_live_token": bool(settings.access_live_token_sha256),
+                "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
 
 
 def _signed_in_here(scope: dict) -> bool:
@@ -251,27 +296,24 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
               camera: str | None = None, *, once: bool = False) -> str:
     """Every cloud action's one check: the address (check_edge_id), then the
     token as ACCESS_TOKENS says. Returns how the request was let in — token,
-    session or edge_id; raises HTTPException 401 when it is refused."""
+    static, session or edge_id; raises HTTPException 401 when it is refused."""
     check_edge_id(req_edge_id, scope)
-    current = mode()
-    if current == "off":
+    if mode() == "off":
         return "edge_id"
     token = token_of(scope)
     if token:
         try:
-            verify_token(token, action, camera, once=once)
+            how = _admit(token, action, camera, once=once)
         except TokenError as exc:
-            _count(action, "refused")
-            logger.warning("%s refused: %s", action, exc)
+            _refused(action, str(exc))
             raise HTTPException(401, TOKEN_REFUSED) from None
-        _count(action, "token")
-        return "token"
+        _count(action, how)
+        return how
     if _signed_in_here(scope):
         _count(action, "session")
         return "session"
-    if current == "required":
-        _count(action, "refused")
-        logger.warning("%s refused: no access token", action)
+    if _required(action):
+        _refused(action, "no access token")
         raise HTTPException(401, TOKEN_REQUIRED)
     _count(action, "edge_id")
     return "edge_id"
@@ -296,17 +338,17 @@ def media_decision(request: dict) -> bool:
     query = parse_qs(str(request.get("query") or ""))
     token = (query.get("jwt") or query.get("access_token") or [""])[0]
     camera = str(request.get("path") or "").rsplit("/", 1)[-1]
+    where = f"{protocol} {camera} from {request.get('ip') or '?'}"
     if token:
         try:
-            verify_token(token, "live", camera)
+            how = _admit(token, "live", camera)
         except TokenError as exc:
-            _count("live", "refused")
-            logger.warning("live refused (%s): %s", protocol, exc)
+            _refused("live", str(exc), where)
             return False
-        _count("live", "token")
+        _count("live", how)
         return True
-    if mode() == "required":
-        _count("live", "refused")
+    if _required("live"):
+        _refused("live", "no access token", where)
         return False
     _count("live", "edge_id")
     return True
@@ -329,10 +371,14 @@ _CONSOLE_LIVE_SECS = 300
 @router.post("/token")
 def console_live_token(request: Request, body: dict = Body(default={})) -> dict:
     """A `live` token for this device's OWN signed-in console (its live wall
-    plays over WebRTC, which MediaMTX checks without the console's cookie).
-    Behind the console's sign-in (api/auth); `live` only, five minutes."""
+    plays over WebRTC, which MediaMTX checks without the console's cookie);
+    `live` only, five minutes. Not signed in: 403 — never the gate's "sign in"
+    401, which would sign a page out (the AI monitor opens without a sign-in on
+    a bench); its player then asks for the stream without a token."""
     from common.device_identity import identity
     from integration.ceravis_api import _now
+    if not _signed_in_here(request.scope):
+        raise HTTPException(403, "sign in on this device's console first")
     now = int(_now())
     claims = {"aud": identity().name, "act": "live", "iat": now,
               "exp": now + _CONSOLE_LIVE_SECS, "sub": "console"}

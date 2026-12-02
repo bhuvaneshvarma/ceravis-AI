@@ -323,6 +323,12 @@ class Settings(BaseSettings):
     # counted: /system/health "access"); required = no token, no action (the
     # device's own signed-in console counts as signed in).
     access_tokens: Literal["off", "optional", "required"] = "optional"
+    # BENCH ONLY — set in a systemd drop-in, never in jetson.env or a release:
+    # the SHA-256 (64 lower-case hex) of one FIXED live token, for a UI team
+    # building against tokens before the app server signs them. Set, live video
+    # takes that token (or a signed one) and refuses everyone else; it opens
+    # live video only, every camera. Empty = no fixed token.
+    access_live_token_sha256: str = Field("", pattern=r"^([0-9a-f]{64})?$")
     # Hard ceiling on a single PTZ move (ms). The edge always auto-stops after
     # this even if no stop/duration arrives, so a lost command can never leave a
     # motor spinning — which is why the cloud PTZ call has no stop action at all.

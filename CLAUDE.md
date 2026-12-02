@@ -298,6 +298,14 @@ Pages under `edge/static` need no restart at all (served from disk).
   those numbers show every app sends tokens. The device's own signed-in console
   counts as signed in; its live wall gets a 5-minute token
   (`POST /api/v1/media/token`). Test: `tests/test_access_tokens.py`.
+- **The bench's fixed live token** (owner, 2026-12-02): for the UI team, before
+  the app server signs tokens. One fixed token, known to the bench only by its
+  SHA-256 in a drop-in (`/etc/systemd/system/ceravis.service.d/live-token.conf`:
+  `Environment=ACCESS_LIVE_TOKEN_SHA256=…`; never jetson.env, never a release).
+  It opens live video only, every camera; set, live video without a token is
+  refused while every other action keeps `ACCESS_TOKENS`. Counted as "static"
+  in `/system/health` "access". Remove the drop-in once the app server signs
+  live tokens. The token itself is never printed or committed.
 
 ## Tests
 

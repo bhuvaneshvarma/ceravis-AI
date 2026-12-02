@@ -452,6 +452,18 @@ function liveOrigin(secure){
                : `${secure?"https":"http"}://${location.hostname}:${MTX_WEBRTC_PORT}`;
 }
 
+/* A short "live" token for a signed-in console (api/control_auth) — MediaMTX
+   asks the device about every viewer. null when not signed in: the stream is
+   then asked for without one. */
+async function liveToken(path){
+  try {
+    const r = await fetch(`${CV_PREFIX}/api/v1/media/token`, { method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      body: JSON.stringify({ camera: path.split("/").pop() }) });
+    return r.ok ? (await r.json()).token || null : null;
+  } catch(_) { return null; }
+}
+
 /* ---- 2. edge API fetch (NO token; carries edge_id — the control endpoints
    verify it matches this device, playback + PTZ). ------------------------- */
 async function apiGet(path){
@@ -633,7 +645,8 @@ function whep(path, secure){
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
       await iceComplete(peer);                        // non-trickle: send full SDP
-      const res = await fetch(url, { method:"POST",
+      const token = await liveToken(path);
+      const res = await fetch(token ? `${url}?access_token=${encodeURIComponent(token)}` : url, { method:"POST",
         headers:{ "Content-Type":"application/sdp" }, body: peer.localDescription.sdp });
       if (!res.ok) throw new Error("WHEP HTTP "+res.status);
       const answer = await res.text();
