@@ -353,6 +353,11 @@ phase is listed here by its code as it lands.
   The same payload and the same checks as the JWT (device, action, camera,
   time); the JWT keeps working beside it. Checked on the bench against the
   app server's own sample token.
+- **3A Phase 2 — a token works until its `exp`, never after** (owner,
+  2026-12-04). The 60-second grace after `exp` is gone: refused from the `exp`
+  second on, for every action and both forms. Until then a live token may
+  start live again (a reconnect). A one-time talk token's number is forgotten
+  once it has expired.
 
 ## 1.5.1 — 2026-11-28 (`dev_ceravis1.1`)
 

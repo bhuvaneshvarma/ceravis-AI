@@ -105,6 +105,10 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #   act   live | playback | ptz | control | talk | talk-setup  (one, or a list)
 #   cam   optional: the one camera it opens ("*" or absent = any)
 #   exp   at most 15 minutes after iat; talk: 2 minutes, and used ONCE (jti)
+#         A token works until its exp and never from that second on (owner,
+#         2026-12-04): no grace after it — the device's clock is the app
+#         server's (ceravis_api._now). Starting a stream is a use; a stream
+#         already playing is not cut at exp.
 #
 # Carried as  Authorization: Bearer <token>  or, where a browser cannot set a
 # header (a WebSocket, HLS segment links), as  ?access_token=<token>.
@@ -120,7 +124,7 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # ---------------------------------------------------------------------------
 _MAX_LIFE_SECS = 15 * 60
 _TALK_MAX_LIFE_SECS = 2 * 60
-_LEEWAY_SECS = 60.0
+_LEEWAY_SECS = 60.0                        # for iat only: the issuer's clock a little ahead
 _KEY_LABEL = b"ceravis-access-v1"
 TOKEN_REFUSED = "access token not valid"
 TOKEN_REQUIRED = "access token required"
@@ -231,7 +235,7 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
         raise TokenError("iat / exp missing")
     now = _now()                                           # this device's clock, server-corrected
     life = _TALK_MAX_LIFE_SECS if action == "talk" else _MAX_LIFE_SECS
-    if exp <= now - _LEEWAY_SECS:
+    if now >= exp:
         raise TokenError("expired")
     if iat > now + _LEEWAY_SECS or exp <= iat or exp - iat > life:
         raise TokenError("issued in the future, or lives too long")
@@ -240,7 +244,7 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
         if not isinstance(jti, str) or not jti:
             raise TokenError("a one-time token without a jti")
         with _used_lock:
-            for k in [k for k, v in _used.items() if v < now - _LEEWAY_SECS]:
+            for k in [k for k, v in _used.items() if v <= now]:   # past exp: refused as expired
                 del _used[k]
             if jti in _used:
                 raise TokenError("already used")

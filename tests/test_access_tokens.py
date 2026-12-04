@@ -25,7 +25,11 @@ the edge is held to the rule the app server will implement.
   7. the app server's stream token (two parts: base64url(payload) "." hex
      HMAC-SHA256(device key, part 1)): live video opens with it, by Bearer or
      link, its camera only; a changed payload, another key, a seal over the
-     JSON instead of part 1, a short seal, another device, expired — refused.
+     JSON instead of part 1, a short seal, another device, expired — refused;
+  8. a token works until its exp and never from that second on (no grace),
+     again and again until then (live is not single use); the same through
+     MediaMTX's hook, for both forms; a one-time talk token's jti is
+     forgotten once it has expired.
 
     python tests/test_access_tokens.py
 """
@@ -459,6 +463,56 @@ check("a device with no key refuses a stream token too",
 KEY_FILE.write_text(DEVICE_KEY, encoding="utf-8")
 check("the three-part token still works beside it",
       ca.verify_token(token(act="live", cam="LIVING_ROOM"), "live", "LIVING_ROOM") is not None)
+
+
+# --------------------------------------------------------------------------
+print("\n8. a token works until its exp, never from that second on (owner, 2026-12-04)")
+T = 1796362460                                   # 2026-12-04 11:04:20 IST: Java's sample iat
+_real_now = ceravis_api._now
+
+
+def at(when: float, fn):
+    """fn() with this device's (server-corrected) clock pinned at `when`."""
+    ceravis_api._now = lambda: when
+    try:
+        return fn()
+    finally:
+        ceravis_api._now = _real_now
+
+
+settings.access_tokens = "optional"
+live = stream(iat=T, exp=T + 60)
+for when, label in ((T, "at iat"), (T + 59.999, "a millisecond before exp")):
+    check(f"a 60 s stream token is accepted {label}",
+          at(when, lambda: ca.verify_token(live, "live", "LIVING_ROOM")) is not None)
+for when, label in ((T + 60, "at exp itself"), (T + 61, "one second after exp"),
+                    (T + 119, "59 s after exp (accepted before 2026-12-04)")):
+    check(f"...and refused as expired {label}",
+          refused(lambda: at(when, lambda: ca.verify_token(live, "live", "LIVING_ROOM"))) == "expired")
+check("until exp the same live token may start live again (a reconnect): not single use",
+      at(T + 10, lambda: ca.verify_token(live, "live", "LIVING_ROOM")) is not None
+      and at(T + 40, lambda: ca.verify_token(live, "live", "LIVING_ROOM")) is not None)
+hook = {"action": "read", "protocol": "webrtc", "path": "edge/LIVING_ROOM", "ip": "127.0.0.1",
+        "query": f"jwt={live}"}
+check("through MediaMTX's hook: allowed at exp - 1 s, refused at exp",
+      at(T + 59, lambda: ca.media_decision(hook)) is True
+      and at(T + 60, lambda: ca.media_decision(hook)) is False)
+check("the three-part token follows the same exp rule",
+      at(T + 59, lambda: ca.verify_token(token(act="live", iat=T, exp=T + 60), "live")) is not None
+      and refused(lambda: at(T + 60, lambda: ca.verify_token(token(act="live", iat=T, exp=T + 60), "live")))
+      == "expired")
+check("a token issued up to a minute ahead of this clock is still taken (the issuer's clock ahead)",
+      at(T, lambda: ca.verify_token(stream(iat=T + 30, exp=T + 90), "live", "LIVING_ROOM")) is not None
+      and refused(lambda: at(T, lambda: ca.verify_token(stream(iat=T + 61, exp=T + 120), "live",
+                                                         "LIVING_ROOM"))) is not None)
+talk_t = token(act="talk", jti="j-exp", iat=T, exp=T + 90)
+check("a one-time talk token: once before exp; at exp refused as expired, and its jti forgotten",
+      at(T + 1, lambda: ca.verify_token(talk_t, "talk", once=True)) is not None
+      and refused(lambda: at(T + 2, lambda: ca.verify_token(talk_t, "talk", once=True))) == "already used"
+      and refused(lambda: at(T + 90, lambda: ca.verify_token(talk_t, "talk", once=True))) == "expired"
+      and at(T + 90, lambda: ca.verify_token(token(act="talk", jti="j-next", iat=T + 80, exp=T + 150),
+                                            "talk", once=True)) is not None
+      and "j-exp" not in ca._used)
 
 print()
 if FAILURES:
