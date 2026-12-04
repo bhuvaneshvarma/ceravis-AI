@@ -33,7 +33,8 @@
   // the device about every viewer, and the console's sign-in cookie never
   // reaches it. A token starts ONE stream and lives a minute, so a fresh one is
   // asked for right before every start and reconnect, never kept. null when the
-  // device gives none: the stream is then asked for without one.
+  // device gives none (not signed in): live video always takes a token, so no
+  // stream is asked for until it does.
   function liveToken(name) {
     return fetch("/api/v1/media/token", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -199,11 +200,14 @@
           .then(function () { return iceComplete(peer); })
           .then(function () { return liveToken(pathName(cameraId)); })
           .then(function (token) {
+            if (!token) throw new Error("not signed in");
             // As a Bearer header, the way the app sends it (MediaMTX's CORS
             // allows Authorization, also on the LAN's other port).
-            var headers = { "Content-Type": "application/sdp" };
-            if (token) headers.Authorization = "Bearer " + token;
-            return fetch(url, { method: "POST", headers: headers, body: peer.localDescription.sdp });
+            return fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/sdp", Authorization: "Bearer " + token },
+              body: peer.localDescription.sdp,
+            });
           })
           .then(function (res) {
             if (!res.ok) throw new Error("WHEP HTTP " + res.status);

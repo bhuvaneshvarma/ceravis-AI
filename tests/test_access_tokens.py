@@ -11,15 +11,16 @@ the edge is held to the rule the app server will implement.
      another device, another action, another camera, a used one-time token,
      a device with no key or a renewed key — each refused;
   2. where a token travels: Authorization: Bearer, else ?access_token=;
-  3. the switch ACCESS_TOKENS: off = the edge_id alone as before; optional =
-     a token when sent must be valid, none still works; required = no token, no
-     action (the device's own signed-in console counts); the address check
-     comes first; refusals say one fixed sentence; every way in is counted;
-     ACCESS_TOKENS_LIVE sets it for live alone (live token-only, the rest not);
+  3. the switch ACCESS_TOKENS (every action but live video): off = the edge_id
+     alone as before; optional = a token when sent must be valid, none still
+     works; required = no token, no action (the device's own signed-in console
+     counts); the address check comes first; refusals say one fixed sentence;
+     every way in is counted;
   4. live video: MediaMTX's hook — its own RTSP readers and API pass, outside
-     publishing / playback never, WebRTC and HLS viewers judged like every
-     action; the console's own live token; the hook reachable from the device
-     itself only; mediamtx.yml asks the hook only when the switch is on;
+     publishing / playback never, HLS never (live is WebRTC only); a WebRTC
+     viewer ALWAYS needs a live token, whatever ACCESS_TOKENS says; the
+     console's own live token; the hook reachable from the device itself only;
+     mediamtx.yml always asks the hook;
   5. the routes: playback carries a link token onto its segments; PTZ and
      talk-back refuse a bad token with the right answer;
   6. a refusal repeated within a minute is counted every time, logged once;
@@ -180,7 +181,7 @@ def scope(*, bearer: str | None = None, query: str = "", client: str = "203.0.11
 
 
 check("Authorization: Bearer <token>", ca.token_of(scope(bearer="abc")) == "abc")
-check("?access_token=<token> (a WebSocket, an HLS link)",
+check("?access_token=<token> (a WebSocket, a recordings playlist)",
       ca.token_of(scope(query="edge_id=x&access_token=abc")) == "abc")
 check("a Basic header is not a token; nothing sent = None",
       ca.token_of(scope(headers=[(b"authorization", b"Basic dTpw")])) is None
@@ -251,10 +252,10 @@ check("WHEP with Authorization: Bearer (MediaMTX hands it over as jwt=) -> watch
 check("...ONE stream start: the same token again is refused (owner, 2026-12-04)",
       not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": f"jwt={live}"})
       and refused(lambda: ca.verify_token(live, "live", "LIVING_ROOM", once=True)) == "already used")
-hls = {"action": "read", "protocol": "hls", "path": f"{EDGE}/LIVING_ROOM", "query": f"access_token={live_token()}"}
-check("HLS: MediaMTX asks about EVERY request, so a one-start token opens only the first (the "
-      "playlist) — live with a token is WebRTC (seen on the bench, 2026-12-04)",
-      D(hls) and not D(hls))
+check("HLS never, not even with a fresh live token: live is WebRTC only (MediaMTX would ask about "
+      "every HLS request, and a live token starts ONE stream)",
+      not D({"action": "read", "protocol": "hls", "path": f"{EDGE}/LIVING_ROOM",
+             "query": f"access_token={live_token()}"}))
 other = live_token()
 check("a live token for one camera does not open another — and that refusal does not use it up",
       not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/KITCHEN", "query": f"jwt={other}"})
@@ -267,11 +268,16 @@ check("a playback token does not open live video; a forged one never",
              "query": f"jwt={token()}"})
       and not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
                  "query": f"jwt={bad}"}))
-check("optional: no token -> watches the old way; required: refused",
-      D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": ""})
-      and (setattr(settings, "access_tokens", "required") or True)
-      and not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": ""}))
+no_token = []
+for switch in ("off", "optional", "required"):
+    settings.access_tokens = switch
+    no_token.append(D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": ""}))
 settings.access_tokens = "optional"
+check("no token, no live video — whatever ACCESS_TOKENS says (off, optional, required)",
+      no_token == [False, False, False], str(no_token))
+check("...while a live picture, playback and PTZ follow ACCESS_TOKENS (optional: the old way)",
+      allow(scope(), "live", camera="LIVING_ROOM") == "edge_id"
+      and allow(scope()) == "edge_id" and allow(scope(), "ptz") == "edge_id")
 own = ca.console_live_token(Request(scope(cookie=console, fleet=False)), {"camera": "LIVING_ROOM"})
 check("the console's own live token (a minute, as Bearer) starts its camera ONCE and no other",
       own["expiresIn"] == 60
@@ -329,27 +335,12 @@ check("the console's live token needs the console's sign-in: without it 403, nev
 
 from livestream import mediamtx_supervisor as sup                    # noqa: E402
 settings.access_tokens = "off"
-check("mediamtx.yml, off: no hook (MediaMTX's open default, as before)", sup._auth_lines() == [])
-settings.access_tokens = "optional"
 lines = sup._auth_lines()
-check("mediamtx.yml, optional / required: every viewer asked; its API, metrics, pprof not",
+settings.access_tokens = "optional"
+check("mediamtx.yml asks the hook about every viewer, also with ACCESS_TOKENS off; its API, "
+      "metrics, pprof not",
       "authMethod: http" in lines and "authHTTPAddress: http://127.0.0.1:8000/api/v1/media/auth" in lines
       and {"- action: api", "- action: metrics", "- action: pprof"} <= set(lines), str(lines))
-
-settings.access_tokens, settings.access_tokens_live = "off", "required"
-check("ACCESS_TOKENS_LIVE=required with the switch off: mediamtx.yml still asks the hook",
-      "authMethod: http" in sup._auth_lines())
-settings.access_tokens = "optional"
-view = {"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "ip": "198.51.100.8"}
-check("live token-only, the rest optional: live video without a token refused, a fresh token "
-      "starts it; a live picture needs one too; playback, PTZ still the old way",
-      not D({**view, "query": ""}) and D({**view, "query": f"jwt={live_token()}"})
-      and allow(scope(), "live", camera="LIVING_ROOM") == (401, ca.TOKEN_REQUIRED)
-      and allow(scope()) == "edge_id" and allow(scope(), "ptz") == "edge_id"
-      and ca.access_report()["live_mode"] == "required" and ca.access_report()["mode"] == "optional")
-settings.access_tokens_live = ""
-check("ACCESS_TOKENS_LIVE empty: live follows ACCESS_TOKENS",
-      ca.mode("live") == "optional" and D({**view, "query": ""}))
 
 
 # --------------------------------------------------------------------------
@@ -425,7 +416,6 @@ class Lines(logging.Handler):
 
 
 watch = {"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM"}
-settings.access_tokens = "required"
 said = Lines()
 ca.logger.addHandler(said)
 ca._last_logged.clear()
@@ -433,13 +423,10 @@ before = ca.access_report()["since_start"]["live"].get("refused", 0)
 for _ in range(5):
     D({**watch, "query": "", "ip": "198.51.100.7"})
 ca.logger.removeHandler(said)
-settings.access_tokens = "optional"
 check("a viewer without a token, retrying: every try counted, logged once a minute (with where from)",
       ca.access_report()["since_start"]["live"]["refused"] == before + 5 and len(said.lines) == 1
       and "no access token" in said.lines[0] and "198.51.100.7" in said.lines[0],
       str(said.lines))
-check("optional (the default): live video without a token works the old way",
-      D({**watch, "query": ""}))
 
 
 # --------------------------------------------------------------------------

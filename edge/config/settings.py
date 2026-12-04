@@ -124,13 +124,12 @@ class Settings(BaseSettings):
     # MediaMTX is supervised as a CHILD of this process (one systemd service).
     # It connects to each camera exactly ONCE and fans the compressed stream
     # out to every consumer without re-encoding: the AI pipeline (local RTSP),
-    # the browser/cloud (WebRTC + HLS over HTTPS), and the disk recorder
+    # the browser/cloud (WebRTC), and the disk recorder
     # (person-triggered fMP4 segments). If the binary is missing the app falls
     # back to reading cameras directly (dev machines / degraded mode).
     mediamtx_binary: str = "/usr/local/bin/mediamtx"
     mediamtx_rtsp_port: int = 8554         # local restream the AI reads
     mediamtx_api_port: int = 9997          # control API (localhost only)
-    mediamtx_hls_port: int = 8888          # HLS over HTTPS
     mediamtx_webrtc_port: int = 8889       # WebRTC signaling (WHEP) — the tunneled port
     # Fixed UDP port MediaMTX gathers WebRTC MEDIA on. The hybrid CCTV model:
     # signaling is TCP (WHEP over the frp tunnel), the video itself is UDP and
@@ -318,15 +317,12 @@ class Settings(BaseSettings):
     # switch a camera, talk into a room (api/control_auth.authorize). The edge_id
     # above is an ADDRESS (it is in every live link), so each action also takes
     # an access token the app server signs for one carer, this device, one
-    # action, for minutes. off = the edge_id alone, as before; optional = a
+    # action, for minutes. Live video takes one ALWAYS (owner, 2026-12-04); for
+    # every other action: off = the edge_id alone, as before; optional = a
     # token, when sent, must be valid, a request without one still works (and is
     # counted: /system/health "access"); required = no token, no action (the
     # device's own signed-in console counts as signed in).
     access_tokens: Literal["off", "optional", "required"] = "optional"
-    # The same switch for the `live` action alone (live video, a live picture);
-    # empty = as ACCESS_TOKENS. Live can go token-only while the other actions
-    # still take the old way: the bench, by a drop-in (owner, 2026-12-04).
-    access_tokens_live: Literal["", "off", "optional", "required"] = ""
     # Hard ceiling on a single PTZ move (ms). The edge always auto-stops after
     # this even if no stop/duration arrives, so a lost command can never leave a
     # motor spinning — which is why the cloud PTZ call has no stop action at all.

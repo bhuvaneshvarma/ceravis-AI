@@ -69,5 +69,4 @@ echo
 echo "Done. MediaMTX is supervised by ceravis.service itself — just restart it:"
 echo "  sudo systemctl restart ceravis"
 echo "LAN-direct live links:  https://<jetson-ip>:8889/<camera-id>/whep  (WebRTC)"
-echo "                        https://<jetson-ip>:8888/<camera-id>/index.m3u8  (HLS)"
 echo "Fleet (remote) link:    https://<domain>/<edge_id>/<camera-id>/whep  (see cloud/)"

@@ -360,6 +360,14 @@ phase is listed here by its code as it lands.
   live token is used once (its `jti`, at MediaMTX's hook), so every start and
   reconnect takes a fresh one. The device's own screens ask for a one-minute
   token right before each start and send it as `Authorization: Bearer`.
+- **3A — live video takes a token, always** (owner, 2026-12-04, every
+  device). MediaMTX's hook refuses a viewer without a valid live token,
+  whatever `ACCESS_TOKENS` says; `ACCESS_TOKENS` now covers every other action
+  (recordings and the live picture, PTZ, camera control, talk-back). Live is
+  WebRTC only: MediaMTX's HLS server (port 8888) is off — it asked the edge
+  about every HLS request, and a live token starts ONE stream. The console's
+  players ask for no stream without a token; the Video Console says "Sign in
+  to watch live" and has no HLS fallback any more.
 - **3B — the route list is off on every device** (owner, 2026-12-04).
   `/docs` and `/openapi.json` stand outside the sign-in gate, and jetson.env
   had them on, so anyone on the home network could read the device's whole

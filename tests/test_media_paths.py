@@ -129,6 +129,8 @@ check("the republish copies the video (native quality, no re-encode)",
       yml.count("-c:v copy") == len(cams))
 check("no speculative reader-queue tuning is emitted",
       "writeQueueSize" not in yml)
+check("live is WebRTC only: no HLS server, and MediaMTX asks the app about every viewer",
+      "hls: no" in yml and "hlsAddress" not in yml and "authMethod: http" in yml)
 shutil.rmtree(tmp, ignore_errors=True)
 mtx.audio_transcode_active = _real_audio
 

@@ -116,16 +116,18 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # Carried as  Authorization: Bearer <token>  or, where a browser cannot set a
 # header (a WebSocket, HLS segment links), as  ?access_token=<token>.
 #
-# ACCESS_TOKENS (jetson.env) is the one switch, for every action:
-#   off       the edge_id alone, as before (no token read, no check on video)
+# Live video takes a token, always, on every device (owner, 2026-12-04):
+# MediaMTX asks media_decision about every viewer, and one without a valid live
+# token never watches. Live is WebRTC (WHEP) only: MediaMTX serves no HLS — it
+# would ask about every HLS request, and a live token starts ONE stream.
+#
+# ACCESS_TOKENS (jetson.env) is the switch for every other action:
+#   off       the edge_id alone, as before (no token read)
 #   optional  a token, when sent, must be valid; a request without one is
 #             still accepted the old way — and counted (/system/health,
 #             "access"), so the switch to `required` is made on numbers
 #   required  no valid token, no action (the device's own signed-in console
 #             counts as signed in)
-# ACCESS_TOKENS_LIVE, when set, is that switch for the `live` action alone.
-# Live with a token is WebRTC (WHEP): MediaMTX asks about every HLS request,
-# so a token that starts ONE stream cannot carry an HLS play.
 # A refusal is one fixed 401 sentence; the reason is logged on the device only.
 # ---------------------------------------------------------------------------
 _MAX_LIFE_SECS = 15 * 60
@@ -140,10 +142,7 @@ class TokenError(Exception):
     """Why a token was refused — logged on the device, never told the caller."""
 
 
-def mode(action: str | None = None) -> str:
-    """ACCESS_TOKENS — or, for the `live` action, ACCESS_TOKENS_LIVE when set."""
-    if action == "live" and settings.access_tokens_live:
-        return settings.access_tokens_live
+def mode() -> str:
     return settings.access_tokens
 
 
@@ -304,7 +303,7 @@ def access_report() -> dict:
     token, session (the device's own console), edge_id (the old way),
     refused."""
     with _seen_lock:
-        return {"mode": mode(), "live_mode": mode("live"), "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
+        return {"mode": mode(), "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
 
 
 def _signed_in_here(scope: dict) -> bool:
@@ -318,8 +317,7 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
     token as ACCESS_TOKENS says. Returns how the request was let in — token,
     session or edge_id; raises HTTPException 401 when it is refused."""
     check_edge_id(req_edge_id, scope)
-    switch = mode(action)
-    if switch == "off":
+    if mode() == "off":
         return "edge_id"
     token = token_of(scope)
     if token:
@@ -333,7 +331,7 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
     if _signed_in_here(scope):
         _count(action, "session")
         return "session"
-    if switch == "required":
+    if mode() == "required":
         _refused(action, "no access token")
         raise HTTPException(401, TOKEN_REQUIRED)
     _count(action, "edge_id")
@@ -344,35 +342,28 @@ def media_decision(request: dict) -> bool:
     """MediaMTX's question about one client (authMethod http, the body it
     posts: action, protocol, path, query, …): may it? RTSP and MediaMTX's own
     API listen on 127.0.0.1 only, so they are this device's own readers (the AI,
-    the audio republisher) and are let through. Watching over WebRTC or HLS is
-    the `live` action, judged like every other; anything else from outside
-    (publishing, playback) is refused."""
+    the audio republisher) and are let through. Watching is WebRTC only and
+    always takes a live token, which starts ONE stream; anything else from
+    outside (publishing, playback) is refused."""
     action, protocol = request.get("action"), request.get("protocol")
     if action in ("api", "metrics", "pprof") or protocol == "rtsp":
         return True
-    if action != "read" or protocol not in ("webrtc", "hls"):
+    if action != "read" or protocol != "webrtc":
         return False
-    switch = mode("live")
-    if switch == "off":
-        return True
     # WHEP's "Authorization: Bearer" reaches here as jwt=… (MediaMTX v1.9);
-    # an HLS link carries ?access_token=….
+    # a WHEP link may carry ?access_token=… instead.
     query = parse_qs(str(request.get("query") or ""))
     token = (query.get("jwt") or query.get("access_token") or [""])[0]
     camera = str(request.get("path") or "").rsplit("/", 1)[-1]
     where = f"{protocol} {camera} from {request.get('ip') or '?'}"
-    if token:
-        try:
-            verify_token(token, "live", camera, once=True)     # one token, one stream start
-        except TokenError as exc:
-            _refused("live", str(exc), where)
-            return False
-        _count("live", "token")
-        return True
-    if switch == "required":
-        _refused("live", "no access token", where)
+    try:
+        if not token:
+            raise TokenError("no access token")
+        verify_token(token, "live", camera, once=True)         # one token, one stream start
+    except TokenError as exc:
+        _refused("live", str(exc), where)
         return False
-    _count("live", "edge_id")
+    _count("live", "token")
     return True
 
 

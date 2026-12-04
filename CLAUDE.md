@@ -284,14 +284,15 @@ Pages under `edge/static` need no restart at all (served from disk).
   ACCESS TOKEN: one check, `api/control_auth.authorize(scope, action, edge_id,
   camera)` — the edge_id match first, then the token. Live video: MediaMTX's
   auth hook (`authMethod: http` → `POST /api/v1/media/auth`, reachable from the
-  device itself only; RTSP and MediaMTX's API are the device's own and pass).
+  device itself only; RTSP and MediaMTX's API are the device's own and pass),
+  `control_auth.media_decision`.
 - The token: a JWT, HS256, key = HMAC-SHA256(device key, "ceravis-access-v1")
   (32 bytes) — the app server already holds every device's key, so nothing is
   fetched and nothing is called back. Claims: `aud` = deviceId, `act` = live |
   playback | ptz | control | talk | talk-setup (one or a list), `cam` optional,
   `iat`, `exp` (≤ 15 min; talk ≤ 2 min and `jti` used once), `sub`. Carried as
-  `Authorization: Bearer`, or `?access_token=` (WebSocket, HLS links; a playlist
-  passes it on to its segments). A refusal is one fixed 401 sentence.
+  `Authorization: Bearer`, or `?access_token=` (a WebSocket; a recordings
+  playlist passes it on to its segments). A refusal is one fixed 401 sentence.
 - The app server's **stream token** (owner, 2026-12-04; what it issues today)
   is accepted too: `part1.part2`, part1 = base64url(payload JSON), part2 =
   hex(HMAC-SHA256(device key as its 64-character text, part1 as sent)) — no
@@ -305,12 +306,18 @@ Pages under `edge/static` need no restart at all (served from disk).
   start and reconnect needs a fresh token, sent as `Authorization: Bearer` —
   the device's own console asks `POST /api/v1/media/token` (one minute) right
   before each start.
-- `ACCESS_TOKENS` (jetson.env): off | optional (default) | required. optional =
-  a sent token must be valid, none still works the old way; every way in is
-  counted in `/api/v1/system/health` "access". Switch to required only when
-  those numbers show every app sends tokens. The device's own signed-in console
-  counts as signed in; its live wall gets a one-minute, one-start token
-  (`POST /api/v1/media/token`). Test: `tests/test_access_tokens.py`.
+- **Live video takes a token, always, on every device** (owner, 2026-12-04):
+  no token, no live link, whatever `ACCESS_TOKENS` says. Live is WebRTC (WHEP)
+  only: MediaMTX serves no HLS (`hls: no`) — it would ask the edge about every
+  HLS request, and a live token starts ONE stream. The device's own signed-in
+  console gets a one-minute, one-start token (`POST /api/v1/media/token`); a
+  console that is not signed in asks for no live video.
+- `ACCESS_TOKENS` (jetson.env), every OTHER action (recordings and the live
+  picture, PTZ, camera control, talk-back): off | optional (default) |
+  required. optional = a sent token must be valid, none still works the old
+  way; every way in is counted in `/api/v1/system/health` "access". Switch to
+  required only when those numbers show every app sends tokens. The device's
+  own signed-in console counts as signed in. Test: `tests/test_access_tokens.py`.
 
 ## Tests
 

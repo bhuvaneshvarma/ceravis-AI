@@ -39,8 +39,7 @@
 
   WHICH EDGE ENDPOINTS IT USES (all pre-existing — nothing new was built)
     Live view  (the exact links the cloud gets):
-        WebRTC :  <scheme>://<device>:8889/<camera-path>/whep     (lowest latency)
-        HLS    :  <scheme>://<device>:8888/<camera-path>/index.m3u8 (fallback)
+        WebRTC :  <scheme>://<device>:8889/<camera-path>/whep     (with a live token)
     Recorded playback:
         GET /api/v1/recordings/{camera}/timeline        (where footage exists)
         GET /api/v1/recordings/{camera}/playback.m3u8   (seekable recording)
@@ -435,7 +434,6 @@ function toast(msg, kind = "", ms = 4200){
 const CV_PREFIX = (location.pathname.match(/^(\/[^/]+)\/ui(?:\/|$)/) || [])[1] || "";
 const FLEET     = !!CV_PREFIX;                 // reached through the cloud tunnel
 const MTX_WEBRTC_PORT = 8889;                  // MediaMTX WHEP  (LAN-direct only)
-const MTX_HLS_PORT    = 8888;                  // MediaMTX HLS   (LAN-direct only)
 
 /* This device's edge_id: it IS the tunnel prefix when we came in that way,
    otherwise the device tells us (autofillEdge). */
@@ -454,8 +452,8 @@ function liveOrigin(secure){
 
 /* A "live" token for a signed-in console (api/control_auth) — MediaMTX asks the
    device about every viewer. It starts ONE stream and lives a minute, so it is
-   asked for right before every start. null when not signed in: the stream is
-   then asked for without one. */
+   asked for right before every start. null when not signed in: live video
+   always takes a token, so no stream is asked for. */
 async function liveToken(path){
   try {
     const r = await fetch(`${CV_PREFIX}/api/v1/media/token`, { method:"POST",
@@ -486,7 +484,7 @@ async function autofillEdge(){
 let CAMERAS = [];
 let CURRENT = null;         // selected camera object
 let MODE = "live";          // "live" | "play"
-let hls = null;             // hls.js instance (playback OR hls-live fallback)
+let hls = null;             // hls.js instance (playback)
 let pc  = null;             // WebRTC peer connection (live)
 let TL  = null;             // last timeline payload {winStart,winEnd,segments}
 let pendingSeekMs = null;   // a seek-by-date requested before the playlist loaded
@@ -594,7 +592,7 @@ function teardown(){
 }
 
 /* ===================================================================== */
-/* 6. LIVE  (WebRTC "WHEP" first, then HLS-live, then the raw player)      */
+/* 6. LIVE  (WebRTC "WHEP", with a live token)                            */
 /* ===================================================================== */
 async function startLive(cam){
   const gen = GEN;                              // this attempt's ticket (see teardown)
@@ -611,14 +609,10 @@ async function startLive(cam){
       if (gen !== GEN) return;                  // camera/mode changed while connecting
       liveChip(cam); hideOverlay();
       return;                                   // success
-    } catch(e){ if (gen !== GEN) return; }      // else try the next scheme
-  }
-  // WebRTC failed. MediaMTX's HLS port is LAN-only (the tunnel publishes WebRTC
-  // and the API, nothing else), so only fall back to it on the LAN — reaching
-  // for it through the tunnel just times out.
-  if (!FLEET){
-    try { await hlsLive(path, order[0]); if (gen!==GEN) return; liveChip(cam); hideOverlay(); return; }
-    catch(e){ /* fall through to the message below */ }
+    } catch(e){
+      if (gen !== GEN) return;
+      if (e.message === "not signed in") return liveNeedsSignIn(cam);
+    }                                           // else try the next scheme
   }
   if (gen === GEN) liveFailed(cam, path, order[0]);
 }
@@ -647,8 +641,9 @@ function whep(path, secure){
       await peer.setLocalDescription(offer);
       await iceComplete(peer);                        // non-trickle: send full SDP
       const token = await liveToken(path);
+      if (!token) throw new Error("not signed in");
       const res = await fetch(url, { method:"POST", body: peer.localDescription.sdp,
-        headers:{ "Content-Type":"application/sdp", ...(token ? { Authorization:`Bearer ${token}` } : {}) } });
+        headers:{ "Content-Type":"application/sdp", Authorization:`Bearer ${token}` } });
       if (!res.ok) throw new Error("WHEP HTTP "+res.status);
       const answer = await res.text();
       await peer.setRemoteDescription({ type:"answer", sdp: answer });
@@ -665,31 +660,20 @@ function iceComplete(peer){
   });
 }
 
-/* HLS live fallback — higher latency (~3s) but very robust. LAN-DIRECT ONLY:
-   MediaMTX's HLS port is not published through the fleet tunnel. */
-function hlsLive(path, secure){
-  return new Promise((resolve,reject)=>{
-    const url = `${secure?"https":"http"}://${location.hostname}:${MTX_HLS_PORT}/${path}/index.m3u8`;
-    const v=$("video"); v.srcObject=null;
-    if (v.canPlayType("application/vnd.apple.mpegurl")){        // Safari native
-      v.src=url; v.play().then(resolve).catch(()=>resolve());
-      setTimeout(()=> (v.readyState>=2?resolve():reject(new Error("hls-native timeout"))), 6000);
-      return;
-    }
-    if (!window.Hls || !Hls.isSupported()) return reject(new Error("no HLS support"));
-    hls = new Hls({ lowLatencyMode:true, backBufferLength:30 });
-    hls.on(Hls.Events.MANIFEST_PARSED, ()=>{ v.play().catch(()=>{}); resolve(); });
-    hls.on(Hls.Events.ERROR, (_,d)=>{ if(d.fatal) reject(new Error("hls "+d.details)); });
-    hls.loadSource(url); hls.attachMedia(v);
-    setTimeout(()=>reject(new Error("hls timeout")), 8000);
-  });
-}
-
 function liveChip(cam){
   $("vpChip").className="vp-chip rec";
   $("vpChipTxt").textContent="LIVE";
   $("vpChip").classList.remove("hidden");
   $("video").muted = true;      // browsers block autoplay-with-sound; user can unmute
+}
+
+/* Live video always takes a token, and only a signed-in console gets one. */
+function liveNeedsSignIn(cam){
+  showOverlay("Sign in to watch live",
+    `Live video of <b>${pl(cam.camera_name||cam.camera_id)}</b> needs this device's console to be
+     signed in on this browser. Recorded footage works without it.`,
+    [ { label:"Try Playback instead", cls:"primary", fn:()=>setMode("play") } ]);
+  $("vpChip").classList.add("hidden");
 }
 
 function liveFailed(cam, path, secure){

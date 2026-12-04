@@ -16,7 +16,7 @@ once the backbone has answered again for _STABLE_SECS. A crash-loop therefore
 reports once instead of flooding, and the console never ends on a stale DOWN.
 
 TLS: if the installer-generated cert pair exists (data/certs/server.crt/.key),
-HLS and WebRTC are served over HTTPS — that's the link shared to the cloud.
+WebRTC is served over HTTPS — that's the link shared to the cloud.
 Without certs (dev box) they fall back to plain HTTP and everything still runs.
 
 If the binary itself is missing, `available` stays False and the rest of the
@@ -89,13 +89,9 @@ _APP_LOCAL_URL = "http://127.0.0.1:8000"
 
 
 def _auth_lines() -> list[str]:
-    """Who may watch (the `live` switch, api/control_auth.mode): MediaMTX asks
-    the app about every WebRTC / HLS client — the same rule as every other cloud
-    action — and lets its own API, metrics and pprof (loopback-only) by unasked.
-    Off: nothing here, MediaMTX's open default as before."""
-    from api.control_auth import mode
-    if mode("live") == "off":
-        return []
+    """Who may watch (api/control_auth.media_decision): MediaMTX asks the app
+    about every viewer — live video always takes a token — and lets its own
+    API, metrics and pprof (loopback-only) by unasked."""
     return ["authMethod: http",
             f"authHTTPAddress: {_APP_LOCAL_URL}/api/v1/media/auth",
             "authHTTPExclude:",
@@ -293,16 +289,16 @@ class MediaMTXSupervisor:
             # Loopback ONLY: every RTSP reader is on this device (the AI
             # readers, the AAC republisher). On all interfaces it handed every
             # camera to anyone on the home network, with no password. Browsers
-            # and the tunnel use WebRTC / HLS below, never RTSP.
+            # and the tunnel use WebRTC below, never RTSP.
             f"rtspAddress: 127.0.0.1:{settings.mediamtx_rtsp_port}",
             # MediaMTX's key for allowed RTSP transports is `protocols` — an
             # unknown key (e.g. `rtspTransports`) makes MediaMTX exit on boot
             # with "unknown field", so NOTHING binds and every live link dies.
             "protocols: [tcp]",
             "",
-            "hls: yes",
-            f"hlsAddress: :{settings.mediamtx_hls_port}",
-            f"hlsEncryption: {'yes' if tls else 'no'}",
+            # No HLS: live is WebRTC only (owner, 2026-12-04). MediaMTX would ask
+            # the app about every HLS request, and a live token starts ONE stream.
+            "hls: no",
             "",
             "webrtc: yes",
             f"webrtcAddress: :{settings.mediamtx_webrtc_port}",
@@ -341,8 +337,6 @@ class MediaMTXSupervisor:
         ]
         if tls:
             lines += [
-                f"hlsServerCert: {crt}",
-                f"hlsServerKey: {key}",
                 f"webrtcServerCert: {crt}",
                 f"webrtcServerKey: {key}",
                 "",

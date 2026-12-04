@@ -4,7 +4,7 @@ from __future__ import annotations
 Thin client for the local MediaMTX control API.
 
 MediaMTX is the media backbone: it connects to each camera once and re-serves
-the compressed stream to every consumer (AI, WebRTC/HLS live view, recorder)
+the compressed stream to every consumer (AI, WebRTC live view, recorder)
 without re-encoding. This client is how the Python side talks to it:
 
   control API (127.0.0.1:{api_port}/v3) — add/patch/remove paths, toggle
@@ -192,7 +192,7 @@ def local_rtsp_url(camera_id: str) -> str:
 
 
 def tls_enabled() -> bool:
-    """Whether MediaMTX serves HLS/WebRTC over HTTPS on this device.
+    """Whether MediaMTX serves WebRTC over HTTPS on this device.
 
     Fleet/proxy mode (DEVICE_STREAM_BASE set): the cloud Caddy terminates TLS and
     the edge is reached over a PLAIN-HTTP frp tunnel, so the edge MUST serve
