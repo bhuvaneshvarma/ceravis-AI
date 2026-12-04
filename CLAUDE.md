@@ -297,16 +297,19 @@ Pages under `edge/static` need no restart at all (served from disk).
   hex(HMAC-SHA256(device key as its 64-character text, part1 as sent)) — no
   header, no derived key. Same payload, same checks (`_stream_claims` beside
   `_jwt_claims`, then one claim check).
-- **A token works until its `exp` and never from that second on** (owner,
-  2026-12-04, 3A Phase 2): no grace after `exp` (the device's clock is the app
-  server's); only an `iat` up to 60 s ahead is forgiven. Until `exp` a live
-  token may start live again (a reconnect): not single use. A stream already
-  playing is not cut at `exp`.
+- **`exp` is the token's life, not the stream's** (owner, 2026-12-04, 3A
+  Phase 2): a token is good until its `exp` and never from that second on (no
+  grace; the device's clock is the app server's; only an `iat` up to 60 s
+  ahead is forgiven). A live token starts ONE stream (`jti` used once, checked
+  at MediaMTX's hook); the stream it started plays on past `exp`. So every
+  start and reconnect needs a fresh token, sent as `Authorization: Bearer` —
+  the device's own console asks `POST /api/v1/media/token` (one minute) right
+  before each start.
 - `ACCESS_TOKENS` (jetson.env): off | optional (default) | required. optional =
   a sent token must be valid, none still works the old way; every way in is
   counted in `/api/v1/system/health` "access". Switch to required only when
   those numbers show every app sends tokens. The device's own signed-in console
-  counts as signed in; its live wall gets a 5-minute token
+  counts as signed in; its live wall gets a one-minute, one-start token
   (`POST /api/v1/media/token`). Test: `tests/test_access_tokens.py`.
 
 ## Tests

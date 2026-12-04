@@ -29,25 +29,18 @@
     return edgePromise;
   }
 
-  // A short "live" access token for THIS console (api/control_auth): MediaMTX
-  // asks the device about every viewer, and the console's sign-in cookie never
-  // reaches it. One per camera, reused until a minute before it ends; null when
-  // the device gives none — the stream is then asked for without one.
-  var tokens = {};
+  // A "live" access token for THIS console (api/control_auth): MediaMTX asks
+  // the device about every viewer, and the console's sign-in cookie never
+  // reaches it. A token starts ONE stream and lives a minute, so a fresh one is
+  // asked for right before every start and reconnect, never kept. null when the
+  // device gives none: the stream is then asked for without one.
   function liveToken(name) {
-    var t = tokens[name];
-    if (t && t.until > Date.now()) return Promise.resolve(t.token);
     return fetch("/api/v1/media/token", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ camera: name }),
     })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (a) {
-        if (!a || !a.token) return null;
-        tokens[name] = { token: a.token,
-                         until: Date.now() + Math.max(0, (a.expiresIn || 0) - 60) * 1000 };
-        return a.token;
-      })
+      .then(function (a) { return (a && a.token) || null; })
       .catch(function () { return null; });
   }
 
@@ -206,13 +199,11 @@
           .then(function () { return iceComplete(peer); })
           .then(function () { return liveToken(pathName(cameraId)); })
           .then(function (token) {
-            // In the link, not a header: a header would need MediaMTX's CORS to
-            // allow it on the LAN (another port); the link needs nothing.
-            return fetch(token ? url + "?access_token=" + encodeURIComponent(token) : url, {
-              method: "POST",
-              headers: { "Content-Type": "application/sdp" },
-              body: peer.localDescription.sdp,
-            });
+            // As a Bearer header, the way the app sends it (MediaMTX's CORS
+            // allows Authorization, also on the LAN's other port).
+            var headers = { "Content-Type": "application/sdp" };
+            if (token) headers.Authorization = "Bearer " + token;
+            return fetch(url, { method: "POST", headers: headers, body: peer.localDescription.sdp });
           })
           .then(function (res) {
             if (!res.ok) throw new Error("WHEP HTTP " + res.status);

@@ -24,6 +24,7 @@ import hashlib
 import hmac
 import json
 import logging
+import secrets
 import threading
 import time
 from collections import Counter
@@ -104,11 +105,13 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #
 #   act   live | playback | ptz | control | talk | talk-setup  (one, or a list)
 #   cam   optional: the one camera it opens ("*" or absent = any)
-#   exp   at most 15 minutes after iat; talk: 2 minutes, and used ONCE (jti)
-#         A token works until its exp and never from that second on (owner,
-#         2026-12-04): no grace after it — the device's clock is the app
-#         server's (ceravis_api._now). Starting a stream is a use; a stream
-#         already playing is not cut at exp.
+#   exp   at most 15 minutes after iat; talk: 2 minutes
+#   jti   the token's own number: a live or talk token is used ONCE
+#
+# The token's life, not the stream's (owner, 2026-12-04): a token is good from
+# iat until its exp and never from that second on — no grace after it, the
+# device's clock is the app server's (ceravis_api._now). A live token starts ONE
+# stream (its jti, like talk-back's); a stream it started plays on past exp.
 #
 # Carried as  Authorization: Bearer <token>  or, where a browser cannot set a
 # header (a WebSocket, HLS segment links), as  ?access_token=<token>.
@@ -352,7 +355,7 @@ def media_decision(request: dict) -> bool:
     where = f"{protocol} {camera} from {request.get('ip') or '?'}"
     if token:
         try:
-            verify_token(token, "live", camera)
+            verify_token(token, "live", camera, once=True)     # one token, one stream start
         except TokenError as exc:
             _refused("live", str(exc), where)
             return False
@@ -376,23 +379,25 @@ def media_auth(body: dict = Body(default={})) -> Response:
     return Response(status_code=204 if media_decision(body) else 403)
 
 
-_CONSOLE_LIVE_SECS = 300
+_CONSOLE_LIVE_SECS = 60
 
 
 @router.post("/token")
 def console_live_token(request: Request, body: dict = Body(default={})) -> dict:
     """A `live` token for this device's OWN signed-in console (its live wall
-    plays over WebRTC, which MediaMTX checks without the console's cookie);
-    `live` only, five minutes. Not signed in: 403 — never the gate's "sign in"
-    401, which would sign a page out (the AI monitor opens without a sign-in on
-    a bench); its player then asks for the stream without a token."""
+    plays over WebRTC, which MediaMTX checks without the console's cookie):
+    `live` only, one stream start, a minute — the same rule as the app server's
+    stream token, so the player asks for a fresh one before every start. Not
+    signed in: 403 — never the gate's "sign in" 401, which would sign a page
+    out (the AI monitor opens without a sign-in on a bench); its player then
+    asks for the stream without a token."""
     from common.device_identity import identity
     from integration.ceravis_api import _now
     if not _signed_in_here(request.scope):
         raise HTTPException(403, "sign in on this device's console first")
     now = int(_now())
     claims = {"aud": identity().name, "act": "live", "iat": now,
-              "exp": now + _CONSOLE_LIVE_SECS, "sub": "console"}
+              "exp": now + _CONSOLE_LIVE_SECS, "jti": secrets.token_hex(16), "sub": "console"}
     camera = str(field(body, "camera", default="") or "").strip()
     if camera:
         claims["cam"] = canon(camera)

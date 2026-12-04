@@ -353,11 +353,13 @@ phase is listed here by its code as it lands.
   The same payload and the same checks as the JWT (device, action, camera,
   time); the JWT keeps working beside it. Checked on the bench against the
   app server's own sample token.
-- **3A Phase 2 — a token works until its `exp`, never after** (owner,
-  2026-12-04). The 60-second grace after `exp` is gone: refused from the `exp`
-  second on, for every action and both forms. Until then a live token may
-  start live again (a reconnect). A one-time talk token's number is forgotten
-  once it has expired.
+- **3A Phase 2 — a token is good until its `exp`, never after; a live token
+  starts ONE stream** (owner, 2026-12-04). The 60-second grace after `exp` is
+  gone: refused from the `exp` second on, for every action and both forms.
+  `exp` is the token's life, not the stream's: a stream plays on past it. A
+  live token is used once (its `jti`, at MediaMTX's hook), so every start and
+  reconnect takes a fresh one. The device's own screens ask for a one-minute
+  token right before each start and send it as `Authorization: Bearer`.
 - **3B — the route list is off on every device** (owner, 2026-12-04).
   `/docs` and `/openapi.json` stand outside the sign-in gate, and jetson.env
   had them on, so anyone on the home network could read the device's whole

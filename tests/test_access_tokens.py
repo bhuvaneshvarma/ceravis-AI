@@ -26,10 +26,10 @@ the edge is held to the rule the app server will implement.
      HMAC-SHA256(device key, part 1)): live video opens with it, by Bearer or
      link, its camera only; a changed payload, another key, a seal over the
      JSON instead of part 1, a short seal, another device, expired — refused;
-  8. a token works until its exp and never from that second on (no grace),
-     again and again until then (live is not single use); the same through
-     MediaMTX's hook, for both forms; a one-time talk token's jti is
-     forgotten once it has expired.
+  8. a token is good until its exp and never from that second on (no grace),
+     for both forms; a live token starts ONE stream (MediaMTX's hook refuses
+     it as used the second time); a one-time token's jti is forgotten once it
+     has expired.
 
     python tests/test_access_tokens.py
 """
@@ -41,6 +41,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import sys
 import tempfile
 import time
@@ -229,7 +230,14 @@ settings.access_tokens = "optional"
 # --------------------------------------------------------------------------
 print("\n4. live video: MediaMTX's hook")
 D = ca.media_decision
-live = token(act="live", cam="LIVING_ROOM")
+
+
+def live_token(**over) -> str:
+    """A fresh live token: a live token starts ONE stream (its own jti)."""
+    return token(act="live", cam="LIVING_ROOM", jti=secrets.token_hex(16), **over)
+
+
+live = live_token()
 check("this device's own RTSP readers and publishers pass (RTSP is loopback-only)",
       D({"action": "read", "protocol": "rtsp", "path": f"{EDGE}/LIVING_ROOM"})
       and D({"action": "publish", "protocol": "rtsp", "path": "LIVING_ROOM-aac"}))
@@ -239,11 +247,19 @@ check("its API / metrics pass; publishing or playback from outside never",
       and not D({"action": "playback", "protocol": "hls", "path": "x"}))
 check("WHEP with Authorization: Bearer (MediaMTX hands it over as jwt=) -> watches",
       D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": f"jwt={live}"}))
+check("...ONE stream start: the same token again is refused (owner, 2026-12-04)",
+      not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": f"jwt={live}"})
+      and refused(lambda: ca.verify_token(live, "live", "LIVING_ROOM", once=True)) == "already used")
 check("HLS with ?access_token= -> watches",
       D({"action": "read", "protocol": "hls", "path": f"{EDGE}/LIVING_ROOM",
-         "query": f"access_token={live}"}))
-check("a live token for one camera does not open another",
-      not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/KITCHEN", "query": f"jwt={live}"}))
+         "query": f"access_token={live_token()}"}))
+other = live_token()
+check("a live token for one camera does not open another — and that refusal does not use it up",
+      not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/KITCHEN", "query": f"jwt={other}"})
+      and D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": f"jwt={other}"}))
+check("a live token without a jti starts nothing (it could not be used only once)",
+      not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
+             "query": f"jwt={token(act='live', cam='LIVING_ROOM')}"}))
 check("a playback token does not open live video; a forged one never",
       not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
              "query": f"jwt={token()}"})
@@ -255,12 +271,19 @@ check("optional: no token -> watches the old way; required: refused",
       and not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": ""}))
 settings.access_tokens = "optional"
 own = ca.console_live_token(Request(scope(cookie=console, fleet=False)), {"camera": "LIVING_ROOM"})
-check("the console's own live token (5 minutes) opens its camera and no other",
-      own["expiresIn"] == 300
-      and D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
-             "query": f"access_token={own['token']}"})
+check("the console's own live token (a minute, as Bearer) starts its camera ONCE and no other",
+      own["expiresIn"] == 60
       and not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/KITCHEN",
-                 "query": f"access_token={own['token']}"}))
+                 "query": f"jwt={own['token']}"})
+      and D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
+             "query": f"jwt={own['token']}"})
+      and not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
+                 "query": f"jwt={own['token']}"}))
+again = ca.console_live_token(Request(scope(cookie=console, fleet=False)), {"camera": "LIVING_ROOM"})
+check("...and every ask gives a new token (its own jti), so every start has one",
+      again["token"] != own["token"]
+      and D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
+             "query": f"jwt={again['token']}"}))
 check("the hook answers 2xx = watch, 403 = not",
       ca.media_auth({"action": "read", "protocol": "rtsp"}).status_code == 204
       and ca.media_auth({"action": "publish", "protocol": "webrtc"}).status_code == 403)
@@ -410,7 +433,7 @@ def stream(claims: dict | None = None, *, key: str = DEVICE_KEY, **over) -> str:
     """A stream token as the app server makes it (owner, 2026-12-04)."""
     now = int(time.time())
     body = {"aud": ME, "act": "live", "cam": "LIVING_ROOM", "iat": now, "exp": now + 60,
-            "jti": "056cae56250a48f154b2f74b9df2f115", "sub": "u-5e4baf"}
+            "jti": secrets.token_hex(16), "sub": "u-5e4baf"}
     body.update(claims or {})
     body.update(over)
     part1 = b64(json.dumps(body, separators=(",", ":")).encode())
@@ -425,9 +448,11 @@ check("the rule's known answer (dummy key): part 2 = hex HMAC-SHA256(device key 
 good = stream()
 check("WHEP with Authorization: Bearer <stream token> (as jwt=) -> watches",
       D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": f"jwt={good}"}))
+check("...once: the same stream token again is refused",
+      not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": f"jwt={good}"}))
 check("...and with ?access_token=<stream token> on the link",
       D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
-         "query": f"access_token={good}"}))
+         "query": f"access_token={stream()}"}))
 check("...a seal in capitals is the same seal",
       ca.verify_token(good.split(".")[0] + "." + good.split(".")[1].upper(), "live", "LIVING_ROOM") is not None)
 check("...its claims come back as they were sent",
@@ -466,7 +491,8 @@ check("the three-part token still works beside it",
 
 
 # --------------------------------------------------------------------------
-print("\n8. a token works until its exp, never from that second on (owner, 2026-12-04)")
+print("\n8. a token is good until its exp, never from that second on; a live one starts ONE stream"
+      " (owner, 2026-12-04)")
 T = 1796362460                                   # 2026-12-04 11:04:20 IST: Java's sample iat
 _real_now = ceravis_api._now
 
@@ -489,14 +515,17 @@ for when, label in ((T + 60, "at exp itself"), (T + 61, "one second after exp"),
                     (T + 119, "59 s after exp (accepted before 2026-12-04)")):
     check(f"...and refused as expired {label}",
           refused(lambda: at(when, lambda: ca.verify_token(live, "live", "LIVING_ROOM"))) == "expired")
-check("until exp the same live token may start live again (a reconnect): not single use",
-      at(T + 10, lambda: ca.verify_token(live, "live", "LIVING_ROOM")) is not None
-      and at(T + 40, lambda: ca.verify_token(live, "live", "LIVING_ROOM")) is not None)
 hook = {"action": "read", "protocol": "webrtc", "path": "edge/LIVING_ROOM", "ip": "127.0.0.1",
         "query": f"jwt={live}"}
-check("through MediaMTX's hook: allowed at exp - 1 s, refused at exp",
+check("through MediaMTX's hook: starts a stream at exp - 1 s; the same token again a moment later "
+      "is refused (used), and at exp (expired)",
       at(T + 59, lambda: ca.media_decision(hook)) is True
+      and refused(lambda: at(T + 59.5, lambda: ca.verify_token(live, "live", "LIVING_ROOM", once=True)))
+      == "already used"
       and at(T + 60, lambda: ca.media_decision(hook)) is False)
+unused = stream(iat=T, exp=T + 60)
+check("a token never used still ends at its exp: at exp it starts nothing",
+      at(T + 60, lambda: ca.media_decision({**hook, "query": f"jwt={unused}"})) is False)
 check("the three-part token follows the same exp rule",
       at(T + 59, lambda: ca.verify_token(token(act="live", iat=T, exp=T + 60), "live")) is not None
       and refused(lambda: at(T + 60, lambda: ca.verify_token(token(act="live", iat=T, exp=T + 60), "live")))
