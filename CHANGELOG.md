@@ -347,6 +347,13 @@ phase is listed here by its code as it lands.
   (`POST /api/v1/media/token`, behind its sign-in); its other calls ride on its
   sign-in.
 
+- **3A — the app server's stream token is accepted** (owner, 2026-12-04: the
+  form it issues today). Two parts, no header: base64url(payload JSON) "." hex
+  HMAC-SHA256(device key, part 1 as sent), keyed with the device key itself.
+  The same payload and the same checks as the JWT (device, action, camera,
+  time); the JWT keeps working beside it. Checked on the bench against the
+  app server's own sample token.
+
 ## 1.5.1 — 2026-11-28 (`dev_ceravis1.1`)
 
 The one 1.1 branch keeps everything 1.1 had: the fleet agent's code, installer,

@@ -292,6 +292,11 @@ Pages under `edge/static` need no restart at all (served from disk).
   `iat`, `exp` (≤ 15 min; talk ≤ 2 min and `jti` used once), `sub`. Carried as
   `Authorization: Bearer`, or `?access_token=` (WebSocket, HLS links; a playlist
   passes it on to its segments). A refusal is one fixed 401 sentence.
+- The app server's **stream token** (owner, 2026-12-04; what it issues today)
+  is accepted too: `part1.part2`, part1 = base64url(payload JSON), part2 =
+  hex(HMAC-SHA256(device key as its 64-character text, part1 as sent)) — no
+  header, no derived key. Same payload, same checks (`_stream_claims` beside
+  `_jwt_claims`, then one claim check).
 - `ACCESS_TOKENS` (jetson.env): off | optional (default) | required. optional =
   a sent token must be valid, none still works the old way; every way in is
   counted in `/api/v1/system/health` "access". Switch to required only when

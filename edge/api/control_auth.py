@@ -96,6 +96,12 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # no other, and the device checks it offline: no call back, nothing to fetch.
 # A renewed device key (a new care recipient) ends every older token.
 #
+# The app server's STREAM TOKEN (owner, 2026-12-04; the form it issues today)
+# carries the same payload in two parts, no header:
+#     base64url(payload JSON) "." hex(HMAC-SHA256(device key, part 1 as sent))
+# — keyed with the device key itself (its 64 characters as text). Both forms
+# end in the same checks below; only how the seal is made differs.
+#
 #   act   live | playback | ptz | control | talk | talk-setup  (one, or a list)
 #   cam   optional: the one camera it opens ("*" or absent = any)
 #   exp   at most 15 minutes after iat; talk: 2 minutes, and used ONCE (jti)
@@ -156,18 +162,11 @@ def mint(claims: dict) -> str:
 
 _used: dict[str, float] = {}               # one-time tokens already used: jti -> exp
 _used_lock = threading.Lock()
+_NO_KEY = "this device has no key yet (no care recipient signed in)"
 
 
-def verify_token(token: str, action: str, camera: str | None = None, *,
-                 once: bool = False) -> dict:
-    """The claims of a valid token for `action` (and `camera`) on THIS device;
-    TokenError with the reason otherwise. `once`: the token opens one action,
-    never two (talk)."""
-    from common.device_identity import identity
-    from integration.ceravis_api import _now
-    parts = (token or "").split(".")
-    if len(parts) != 3 or not all(parts):
-        raise TokenError("not a token")
+def _jwt_claims(parts: list[str]) -> dict:
+    """header.payload.seal (JWT, HS256, the token key): the payload once sealed."""
     try:
         header = json.loads(_b64url(parts[0]))
         claims = json.loads(_b64url(parts[1]))
@@ -178,10 +177,47 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
         raise TokenError("not an HS256 token")             # never "none", never another algorithm
     key = access_key()
     if key is None:
-        raise TokenError("this device has no key yet (no care recipient signed in)")
+        raise TokenError(_NO_KEY)
     expected = hmac.new(key, f"{parts[0]}.{parts[1]}".encode("ascii"), hashlib.sha256).digest()
     if not hmac.compare_digest(expected, signature):
         raise TokenError("signature does not match")
+    return claims
+
+
+def _stream_claims(payload: str, seal: str) -> dict:
+    """payload.seal (the app server's stream token): part 1 is base64url(payload
+    JSON), part 2 is hex(HMAC-SHA256(device key as text, part 1 as sent))."""
+    from integration.ceravis_api import _edge_key
+    seal = seal.lower()
+    if len(seal) != 64 or seal.strip("0123456789abcdef"):
+        raise TokenError("unreadable")
+    try:
+        signed = payload.encode("ascii")
+        claims = json.loads(_b64url(payload))
+    except (ValueError, UnicodeError) as exc:
+        raise TokenError("unreadable") from exc
+    if not isinstance(claims, dict):
+        raise TokenError("unreadable")
+    key = _edge_key()
+    if not key:
+        raise TokenError(_NO_KEY)
+    expected = hmac.new(key.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, seal):
+        raise TokenError("signature does not match")
+    return claims
+
+
+def verify_token(token: str, action: str, camera: str | None = None, *,
+                 once: bool = False) -> dict:
+    """The claims of a valid token for `action` (and `camera`) on THIS device;
+    TokenError with the reason otherwise. `once`: the token opens one action,
+    never two (talk)."""
+    from common.device_identity import identity
+    from integration.ceravis_api import _now
+    parts = (token or "").split(".")
+    if len(parts) not in (2, 3) or not all(parts):
+        raise TokenError("not a token")
+    claims = _stream_claims(*parts) if len(parts) == 2 else _jwt_claims(parts)
     if claims.get("aud") != identity().name:
         raise TokenError("for another device")
     acts = claims.get("act")

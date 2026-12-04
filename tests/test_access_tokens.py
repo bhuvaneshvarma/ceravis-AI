@@ -21,7 +21,11 @@ the edge is held to the rule the app server will implement.
      itself only; mediamtx.yml asks the hook only when the switch is on;
   5. the routes: playback carries a link token onto its segments; PTZ and
      talk-back refuse a bad token with the right answer;
-  6. a refusal repeated within a minute is counted every time, logged once.
+  6. a refusal repeated within a minute is counted every time, logged once;
+  7. the app server's stream token (two parts: base64url(payload) "." hex
+     HMAC-SHA256(device key, part 1)): live video opens with it, by Bearer or
+     link, its camera only; a changed payload, another key, a seal over the
+     JSON instead of part 1, a short seal, another device, expired — refused.
 
     python tests/test_access_tokens.py
 """
@@ -392,6 +396,69 @@ check("a viewer without a token, retrying: every try counted, logged once a minu
       str(said.lines))
 check("optional (the default): live video without a token works the old way",
       D({**watch, "query": ""}))
+
+
+# --------------------------------------------------------------------------
+print("\n7. the app server's stream token (two parts)")
+
+
+def stream(claims: dict | None = None, *, key: str = DEVICE_KEY, **over) -> str:
+    """A stream token as the app server makes it (owner, 2026-12-04)."""
+    now = int(time.time())
+    body = {"aud": ME, "act": "live", "cam": "LIVING_ROOM", "iat": now, "exp": now + 60,
+            "jti": "056cae56250a48f154b2f74b9df2f115", "sub": "u-5e4baf"}
+    body.update(claims or {})
+    body.update(over)
+    part1 = b64(json.dumps(body, separators=(",", ":")).encode())
+    return part1 + "." + hmac.new(key.encode(), part1.encode(), hashlib.sha256).hexdigest()
+
+
+known = ("eyJhdWQiOiJjZXJhdmlzLWFjZzA4bWJ2MyIsImFjdCI6ImxpdmUiLCJjYW0iOiJMT1VOR0UiLCJpYXQiOjE3OTYyOTkyMDAs"
+         "ImV4cCI6MTc5NjI5OTI2MCwianRpIjoiMjA2OTJjODQ0ZjY3ZWU0YWFiNzBmMmNhNjE5ZWI1NjIiLCJzdWIiOiJ1LTVmMmM5MSJ9")
+check("the rule's known answer (dummy key): part 2 = hex HMAC-SHA256(device key as text, part 1)",
+      hmac.new(DEVICE_KEY.encode(), known.encode(), hashlib.sha256).hexdigest()
+      == "96f22d9dcff902f153441e1cb1e395390396c68810844704c45ad6362475e11f")
+good = stream()
+check("WHEP with Authorization: Bearer <stream token> (as jwt=) -> watches",
+      D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": f"jwt={good}"}))
+check("...and with ?access_token=<stream token> on the link",
+      D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
+         "query": f"access_token={good}"}))
+check("...a seal in capitals is the same seal",
+      ca.verify_token(good.split(".")[0] + "." + good.split(".")[1].upper(), "live", "LIVING_ROOM") is not None)
+check("...its claims come back as they were sent",
+      ca.verify_token(good, "live", "LIVING_ROOM")["sub"] == "u-5e4baf")
+check("a stream token for one camera does not open another",
+      not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/KITCHEN", "query": f"jwt={good}"}))
+p1, seal = good.split(".")
+json_seal = hmac.new(DEVICE_KEY.encode(), base64.urlsafe_b64decode(p1 + "=" * (-len(p1) % 4)),
+                     hashlib.sha256).hexdigest()
+stream_cases = {
+    "a changed payload, the old seal": lambda: ca.verify_token(
+        stream(cam="KITCHEN").split(".")[0] + "." + seal, "live", "KITCHEN"),
+    "sealed with another key": lambda: ca.verify_token(stream(key="0" * 64), "live", "LIVING_ROOM"),
+    "sealed with the device key hex-decoded": lambda: ca.verify_token(
+        p1 + "." + hmac.new(bytes.fromhex(DEVICE_KEY), p1.encode(), hashlib.sha256).hexdigest(),
+        "live", "LIVING_ROOM"),
+    "sealed over the decoded JSON, not part 1": lambda: ca.verify_token(p1 + "." + json_seal, "live", "LIVING_ROOM"),
+    "a seal that is not 64 hex characters": lambda: ca.verify_token(p1 + "." + seal[:-1], "live", "LIVING_ROOM"),
+    "a seal in base64url instead of hex": lambda: ca.verify_token(
+        p1 + "." + b64(bytes.fromhex(seal)), "live", "LIVING_ROOM"),
+    "for another device": lambda: ca.verify_token(stream(aud="ceravis-someone-else"), "live", "LIVING_ROOM"),
+    "for another action": lambda: ca.verify_token(stream(), "ptz", "LIVING_ROOM"),
+    "expired over a minute ago": lambda: ca.verify_token(
+        stream(iat=int(time.time()) - 300, exp=int(time.time()) - 120), "live", "LIVING_ROOM"),
+    "an empty part": lambda: ca.verify_token(p1 + ".", "live", "LIVING_ROOM"),
+}
+for label, fn in stream_cases.items():
+    why = refused(fn)
+    check(f"refused: {label}", why is not None, why or "ACCEPTED")
+KEY_FILE.unlink()
+check("a device with no key refuses a stream token too",
+      refused(lambda: ca.verify_token(good, "live", "LIVING_ROOM")) == ca._NO_KEY)
+KEY_FILE.write_text(DEVICE_KEY, encoding="utf-8")
+check("the three-part token still works beside it",
+      ca.verify_token(token(act="live", cam="LIVING_ROOM"), "live", "LIVING_ROOM") is not None)
 
 print()
 if FAILURES:
