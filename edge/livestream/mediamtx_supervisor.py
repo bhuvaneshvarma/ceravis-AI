@@ -89,11 +89,12 @@ _APP_LOCAL_URL = "http://127.0.0.1:8000"
 
 
 def _auth_lines() -> list[str]:
-    """Who may watch (ACCESS_TOKENS, api/control_auth): MediaMTX asks the app
-    about every WebRTC / HLS client — the same rule as every other cloud action
-    — and lets its own API, metrics and pprof (loopback-only) by unasked. Off:
-    nothing here, MediaMTX's open default as before."""
-    if settings.access_tokens == "off":
+    """Who may watch (the `live` switch, api/control_auth.mode): MediaMTX asks
+    the app about every WebRTC / HLS client — the same rule as every other cloud
+    action — and lets its own API, metrics and pprof (loopback-only) by unasked.
+    Off: nothing here, MediaMTX's open default as before."""
+    from api.control_auth import mode
+    if mode("live") == "off":
         return []
     return ["authMethod: http",
             f"authHTTPAddress: {_APP_LOCAL_URL}/api/v1/media/auth",

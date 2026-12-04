@@ -323,6 +323,10 @@ class Settings(BaseSettings):
     # counted: /system/health "access"); required = no token, no action (the
     # device's own signed-in console counts as signed in).
     access_tokens: Literal["off", "optional", "required"] = "optional"
+    # The same switch for the `live` action alone (live video, a live picture);
+    # empty = as ACCESS_TOKENS. Live can go token-only while the other actions
+    # still take the old way: the bench, by a drop-in (owner, 2026-12-04).
+    access_tokens_live: Literal["", "off", "optional", "required"] = ""
     # Hard ceiling on a single PTZ move (ms). The edge always auto-stops after
     # this even if no stop/duration arrives, so a lost command can never leave a
     # motor spinning — which is why the cloud PTZ call has no stop action at all.

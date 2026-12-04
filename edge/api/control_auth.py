@@ -123,6 +123,9 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #             "access"), so the switch to `required` is made on numbers
 #   required  no valid token, no action (the device's own signed-in console
 #             counts as signed in)
+# ACCESS_TOKENS_LIVE, when set, is that switch for the `live` action alone.
+# Live with a token is WebRTC (WHEP): MediaMTX asks about every HLS request,
+# so a token that starts ONE stream cannot carry an HLS play.
 # A refusal is one fixed 401 sentence; the reason is logged on the device only.
 # ---------------------------------------------------------------------------
 _MAX_LIFE_SECS = 15 * 60
@@ -137,7 +140,10 @@ class TokenError(Exception):
     """Why a token was refused — logged on the device, never told the caller."""
 
 
-def mode() -> str:
+def mode(action: str | None = None) -> str:
+    """ACCESS_TOKENS — or, for the `live` action, ACCESS_TOKENS_LIVE when set."""
+    if action == "live" and settings.access_tokens_live:
+        return settings.access_tokens_live
     return settings.access_tokens
 
 
@@ -298,7 +304,7 @@ def access_report() -> dict:
     token, session (the device's own console), edge_id (the old way),
     refused."""
     with _seen_lock:
-        return {"mode": mode(), "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
+        return {"mode": mode(), "live_mode": mode("live"), "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
 
 
 def _signed_in_here(scope: dict) -> bool:
@@ -312,7 +318,8 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
     token as ACCESS_TOKENS says. Returns how the request was let in — token,
     session or edge_id; raises HTTPException 401 when it is refused."""
     check_edge_id(req_edge_id, scope)
-    if mode() == "off":
+    switch = mode(action)
+    if switch == "off":
         return "edge_id"
     token = token_of(scope)
     if token:
@@ -326,7 +333,7 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
     if _signed_in_here(scope):
         _count(action, "session")
         return "session"
-    if mode() == "required":
+    if switch == "required":
         _refused(action, "no access token")
         raise HTTPException(401, TOKEN_REQUIRED)
     _count(action, "edge_id")
@@ -345,7 +352,8 @@ def media_decision(request: dict) -> bool:
         return True
     if action != "read" or protocol not in ("webrtc", "hls"):
         return False
-    if mode() == "off":
+    switch = mode("live")
+    if switch == "off":
         return True
     # WHEP's "Authorization: Bearer" reaches here as jwt=… (MediaMTX v1.9);
     # an HLS link carries ?access_token=….
@@ -361,7 +369,7 @@ def media_decision(request: dict) -> bool:
             return False
         _count("live", "token")
         return True
-    if mode() == "required":
+    if switch == "required":
         _refused("live", "no access token", where)
         return False
     _count("live", "edge_id")
