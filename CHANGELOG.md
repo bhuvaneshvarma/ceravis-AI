@@ -358,6 +358,10 @@ phase is listed here by its code as it lands.
   second on, for every action and both forms. Until then a live token may
   start live again (a reconnect). A one-time talk token's number is forgotten
   once it has expired.
+- **3B — the route list is off on every device** (owner, 2026-12-04).
+  `/docs` and `/openapi.json` stand outside the sign-in gate, and jetson.env
+  had them on, so anyone on the home network could read the device's whole
+  API map. `API_DOCS_ENABLED=false`; `tests/test_api_auth.py` keeps it so.
 
 ## 1.5.1 — 2026-11-28 (`dev_ceravis1.1`)
 

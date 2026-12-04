@@ -2,7 +2,8 @@
 The API sign-in gate (edge/api/auth.py) — every rule it enforces, driven with
 raw ASGI requests (no web server, no browser):
 
-  * a protected route answers 401 without a session, a public route does not
+  * a protected route answers 401 without a session, a public route does not;
+    the route list (/docs, /openapi.json), outside the gate, is off on every device
   * this device calling itself passes only with the device's local key (bare
     loopback reads the health surface, nothing else); never through the tunnel
   * the session cookie is Secure on every HTTPS page (tunnel and LAN listener)
@@ -104,6 +105,14 @@ for p, m in (("/api/v1/account/request-otp", "POST"), ("/api/v1/account/verify",
              ("/api/v1/account", "GET")):
     check(f"public: {m} {p}", call(p, m, answer={"verified": False})[0] == 200)
 check("a CORS pre-flight is never blocked", call("/api/v1/cameras", "OPTIONS")[0] == 200)
+_env = {k.strip(): v.strip().lower() for k, _, v in
+        (l.partition("=") for l in (ROOT / "edge/infra/env/jetson.env").read_text(encoding="utf-8").splitlines()
+         if "=" in l and not l.lstrip().startswith("#"))}
+check("the route list (/docs, /openapi.json) is outside the gate, so every device keeps it off "
+      "(jetson.env and the default; owner, 2026-12-04)",
+      _env.get("API_DOCS_ENABLED", "false") in ("false", "0", "no", "off")
+      and type(settings).model_fields["api_docs_enabled"].default is False,
+      _env.get("API_DOCS_ENABLED", "(not set)"))
 
 print("\n2. this device calling itself")
 KEY = [(LOCAL_KEY_HEADER.lower().encode(), local_key.ensure().encode())]
