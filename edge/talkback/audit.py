@@ -16,9 +16,10 @@ One JSON line per event in `data/talkback_log.jsonl`:
              "you are not resampling to 8 kHz" without a microphone in the room.
 
 The carer's `name` and `user_id` are what their app sent on the socket. The edge
-cannot verify them (the edge_id is the only credential it checks), so the log is
+cannot verify them (the access token it checks does not carry them), so they are
 as trustworthy as the app that connects — the same as every other field a client
-supplies. The size is capped: past _MAX_BYTES the file rotates to `.1`, so the
+supplies. The edge_id and the access token in the call are kept as their last
+six characters only. The size is capped: past _MAX_BYTES the file rotates to `.1`, so the
 last two files are always there and the disk never fills.
 
 Writing never raises: a full disk must not cost a carer their conversation.
@@ -96,9 +97,11 @@ class Session:
     def __init__(self, camera_id: str, query: dict, *, holder: str, user_agent: str,
                  name: str, user_id: str, client_id: str) -> None:
         q = dict(query)
-        for key in ("edge_id", "edgeId"):
+        # The address and the access token: readable (its tail matches a
+        # token the app server issued), never whole — a log is not a key ring.
+        for key in ("edge_id", "edgeId", "access_token"):
             if q.get(key):
-                q[key] = "…" + q[key][-6:]          # readable, and not the whole key
+                q[key] = "…" + q[key][-6:]
         self._t0 = time.monotonic()
         self.entry = {
             "event": "session", "camera_id": camera_id,

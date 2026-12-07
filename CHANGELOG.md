@@ -368,6 +368,15 @@ phase is listed here by its code as it lands.
   about every HLS request, and a live token starts ONE stream. The console's
   players ask for no stream without a token; the Video Console says "Sign in
   to watch live" and has no HLS fallback any more.
+- **3A — talk-back takes a token, always** (owner, 2026-12-07, every
+  device). Speaking into a room needs a valid talk token (two-part stream
+  token or JWT, `act` talk, at most 2 minutes, used once) or the device's own
+  signed-in console, whatever `ACCESS_TOKENS` says; the same for the talk
+  camera list and health. Without one the socket is told `code: "token"`
+  ("Talk-back needs an access token…") and closed 4401. `/system/health`
+  "access" names the actions that always take a token (`always`). The talk
+  log no longer stores the access token whole (its last 6 characters, like
+  the edge_id). Talk-back setup (`talk-setup`) keeps `ACCESS_TOKENS`.
 - **3A — a record of who watched** (owner, 2026-12-07; security review: "no
   record of who watched"). Every live viewer MediaMTX asks about is written to
   `logs/viewers.jsonl`: who (the token's `sub`; `console` for the device's

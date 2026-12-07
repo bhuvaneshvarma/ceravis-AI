@@ -121,6 +121,12 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # token never watches. Live is WebRTC (WHEP) only: MediaMTX serves no HLS — it
 # would ask about every HLS request, and a live token starts ONE stream.
 #
+# Talk-back takes a token, always, on every device too (owner, 2026-12-07):
+# speaking into a home is at least as sensitive as watching it. The `talk`
+# action (the talk socket, and the talk camera list and health) is let in by a
+# valid talk token or the device's own signed-in console — never the edge_id
+# alone, whatever ACCESS_TOKENS says (ALWAYS_TOKEN).
+#
 # ACCESS_TOKENS (jetson.env) is the switch for every other action:
 #   off       the edge_id alone, as before (no token read)
 #   optional  a token, when sent, must be valid; a request without one is
@@ -136,6 +142,9 @@ _LEEWAY_SECS = 60.0                        # for iat only: the issuer's clock a 
 _KEY_LABEL = b"ceravis-access-v1"
 TOKEN_REFUSED = "access token not valid"
 TOKEN_REQUIRED = "access token required"
+# Actions that take a token always, whatever ACCESS_TOKENS says (live is
+# MediaMTX's hook, media_decision, and has no other way in).
+ALWAYS_TOKEN = frozenset({"talk"})
 
 
 class TokenError(Exception):
@@ -308,11 +317,13 @@ def _refused(action: str, why: str, where: str = "") -> None:
 
 
 def access_report() -> dict:
-    """For /system/health: the switch, and per action how requests came in —
+    """For /system/health: the switch, the actions that take a token whatever
+    it says, and per action how requests came in —
     token, session (the device's own console), edge_id (the old way),
     refused."""
     with _seen_lock:
-        return {"mode": mode(), "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
+        return {"mode": mode(), "always": ["live", *sorted(ALWAYS_TOKEN)],
+                "since_start": {a: dict(c) for a, c in sorted(_seen.items())}}
 
 
 def _signed_in_here(scope: dict) -> bool:
@@ -323,10 +334,12 @@ def _signed_in_here(scope: dict) -> bool:
 def authorize(scope: dict, action: str, req_edge_id: str | None = None,
               camera: str | None = None, *, once: bool = False) -> str:
     """Every cloud action's one check: the address (check_edge_id), then the
-    token as ACCESS_TOKENS says. Returns how the request was let in — token,
-    session or edge_id; raises HTTPException 401 when it is refused."""
+    token — always for ALWAYS_TOKEN's actions, as ACCESS_TOKENS says for the
+    rest. Returns how the request was let in — token, session or edge_id;
+    raises HTTPException 401 when it is refused."""
     check_edge_id(req_edge_id, scope)
-    if mode() == "off":
+    always = action in ALWAYS_TOKEN
+    if mode() == "off" and not always:
         return "edge_id"
     token = token_of(scope)
     if token:
@@ -340,7 +353,7 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
     if _signed_in_here(scope):
         _count(action, "session")
         return "session"
-    if mode() == "required":
+    if always or mode() == "required":
         _refused(action, "no access token")
         raise HTTPException(401, TOKEN_REQUIRED)
     _count(action, "edge_id")

@@ -29,6 +29,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import os
 import socket
@@ -37,6 +40,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import uuid
 import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -57,7 +61,9 @@ except ImportError as exc:                           # pragma: no cover
 from api import control_auth                         # noqa: E402
 from api import talkback_routes as routes             # noqa: E402
 from config import account_config              # noqa: E402
+from common.device_identity import identity           # noqa: E402
 from config.settings import settings                  # noqa: E402
+from integration import ceravis_api                   # noqa: E402
 from talkback import audit, credentials, guard        # noqa: E402
 from talkback import lines as lines_mod               # noqa: E402
 from talkback import sessions as floor_mod            # noqa: E402
@@ -84,6 +90,28 @@ EDGE_ID = "E1"
 # The REAL edge_id check (api.control_auth) against this device's id — not a
 # stand-in, so what is proven here is what the device does.
 control_auth.effective_edge_id = account_config.effective_edge_id = lambda: EDGE_ID
+
+# Talk-back takes a token, always (owner, 2026-12-07): every carer here sends a
+# real talk token, as the app server makes it (the two-part stream token, sealed
+# with this device's key — a dummy one).
+DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"   # dummy
+ceravis_api._edge_key_path().parent.mkdir(parents=True, exist_ok=True)
+ceravis_api._edge_key_path().write_text(DEVICE_KEY, encoding="utf-8")
+
+
+def talk_token(camera=None, act="talk", life=60):
+    now = int(time.time())
+    claims = {"aud": identity().name, "act": act, "iat": now, "exp": now + life,
+              "jti": uuid.uuid4().hex, "sub": "u-test"}
+    if camera:
+        claims["cam"] = camera
+    part1 = base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":")).encode()).rstrip(b"=").decode()
+    return part1 + "." + hmac.new(DEVICE_KEY.encode(), part1.encode(), hashlib.sha256).hexdigest()
+
+
+def _with_token(path):
+    """A REST path with a talk token for the list, health and log calls."""
+    return path + ("&" if "?" in path else "?") + "access_token=" + talk_token(act=["talk", "talk-setup"])
 
 
 def _fleet_prefix_class():
@@ -209,14 +237,17 @@ for _ in range(100):
         time.sleep(0.1)
 
 
-def url(camera="LOUNGE", client="p1", name="Nurse Priya", edge=EDGE_ID, user="u-17"):
-    return (f"ws://127.0.0.1:{PORT}/api/v1/talkback/{camera}/stream"
+def url(camera="LOUNGE", client="p1", name="Nurse Priya", edge=EDGE_ID, user="u-17", token=True):
+    link = (f"ws://127.0.0.1:{PORT}/api/v1/talkback/{camera}/stream"
             f"?edge_id={edge}&client_id={client}&name={name.replace(' ', '%20')}"
             f"&user_id={user}")
+    if token is True:
+        token = talk_token(camera)
+    return link + (f"&access_token={token}" if token else "")
 
 
 def get(path):
-    with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/v1/talkback{path}") as r:
+    with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/v1/talkback{_with_token(path)}") as r:
         return json.loads(r.read())
 
 
@@ -295,6 +326,20 @@ async def main():
     t = await talk(edge="WRONG")
     check("wrong edge_id -> told why, closed 4401",
           await t.closed() == 4401 and t.got and t.got[0].get("code") == "edge_id")
+    t = await talk(token=None)
+    check("no access token -> told one is needed ('token'), closed 4401",
+          await t.closed() == 4401 and t.got and t.got[0].get("code") == "token"
+          and "needs an access token" in t.got[0].get("message", ""))
+    t = await talk(token=talk_token("BEDROOM"))
+    check("a talk token for another room -> refused 'token', closed 4401",
+          await t.closed() == 4401 and t.got and t.got[0].get("code") == "token")
+    used = talk_token("PORCH")
+    t = await talk(camera="PORCH", client="once", token=used)
+    first = await t.wait(lambda m: m.get("type") == "open") is not None
+    await t.close()
+    t = await talk(camera="PORCH", client="once", token=used)
+    check("a talk token opens ONE talk: the same token again -> refused 'token', closed 4401",
+          first and await t.closed() == 4401 and t.got and t.got[0].get("code") == "token")
 
     end = time.monotonic() + 3                     # the lines open by themselves
     while time.monotonic() < end and lines.readiness("LOUNGE")["line"] != "open":
@@ -400,28 +445,31 @@ async def main():
 
     print("\nThe fleet address")
     fleet = f"/{EDGE_ID}/api/v1/talkback"
-    code, body = status(fleet)
+    check("the talk camera list without a token -> 401, also on the fleet address",
+          status(fleet)[0] == 401 and status(f"/api/v1/talkback?edge_id={EDGE_ID}")[0] == 401)
+    fleet_t = "?access_token=" + talk_token()
+    code, body = status(fleet + fleet_t)
     check("GET /<edge_id>/api/v1/talkback — no /cameras, no edge_id parameter — "
           "answers with the cameras",
           code == 200 and body and body.get("enabled") is True
           and {c["camera_id"] for c in body.get("cameras", [])} == {"LOUNGE", "BEDROOM", "PORCH"})
-    code2, body2 = status(fleet + "/")
-    code3, body3 = status(fleet + "/cameras")
+    code2, body2 = status(fleet + "/" + fleet_t)
+    code3, body3 = status(fleet + "/cameras" + fleet_t)
     check("…the same answer with a trailing slash (no redirect) and on /cameras",
           code2 == 200 and code3 == 200
           and body2["cameras"] == body3["cameras"] == body["cameras"])
     check("an edge_id that IS sent must still be the right one (409)",
-          status(fleet + "?edge_id=SOMEONE_ELSE")[0] == 409)
+          status(fleet + fleet_t + "&edge_id=SOMEONE_ELSE")[0] == 409)
     check("health and the talk log need no parameter on the fleet address either",
-          status(fleet + "/health")[0] == 200 and status(fleet + "/log")[0] == 200)
+          status(fleet + "/health" + fleet_t)[0] == 200 and status(fleet + "/log")[0] == 200)
     check("a direct LAN call (no /<edge_id> prefix) still needs the parameter (401)",
-          status("/api/v1/talkback")[0] == 401
-          and status(f"/api/v1/talkback?edge_id={EDGE_ID}")[0] == 200)
+          status("/api/v1/talkback" + fleet_t)[0] == 401
+          and status(f"/api/v1/talkback{fleet_t}&edge_id={EDGE_ID}")[0] == 200)
     check("another device's prefix never reaches this one's API (404)",
           status("/SOMEONE_ELSE/api/v1/talkback")[0] == 404)
     t = Talk(await websockets.connect(
         f"ws://127.0.0.1:{PORT}/{EDGE_ID}/api/v1/talkback/PORCH/stream"
-        f"?client_id=fleet1&name=Nurse%20Meena"))
+        f"?client_id=fleet1&name=Nurse%20Meena&access_token={talk_token('PORCH')}"))
     check("the talk socket on the fleet address opens without an edge_id parameter",
           await t.wait(lambda m: m.get("type") == "open") is not None)
     await t.say(type="release")
@@ -460,6 +508,9 @@ async def main():
     check("the edge_id never lands in the log whole",
           all(EDGE_ID != (x["request"]["query"].get("edge_id") or "") or len(EDGE_ID) <= 6
               for x in sessions) and not any("E1E1" in json.dumps(x) for x in sessions))
+    check("nor the access token: its last 6 characters only",
+          granted and str(granted["request"]["query"].get("access_token", "")).startswith("…")
+          and all(len(str(x["request"]["query"].get("access_token", ""))) <= 7 for x in sessions))
 
     async def send_for(seconds, every, size=160, camera="PORCH", client="diag"):
         """A client sending `size`-byte frames every `every` seconds."""

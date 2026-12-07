@@ -24,13 +24,17 @@ A refusal is always an {"type":"error"} frame followed by a coded close.
 
 AUTHENTICATION is api.control_auth.authorize, exactly as every other control
 surface on this device: the edge_id (the address) and an access token —
-`talk` to speak (two minutes, used ONCE: the socket checks it at its start),
-`talk-setup` for the camera password, the checks and the log. Through the fleet
+`talk` to speak (two minutes, used ONCE: the socket checks it at its start) and
+for the camera list and health, ALWAYS, whatever ACCESS_TOKENS says (owner,
+2026-12-07: no token, no talk; the device's own signed-in console counts);
+`talk-setup` for the camera password, the checks and the log, as ACCESS_TOKENS
+says. Through the fleet
 the edge_id is already in the URL — /<edge_id>/api/v1/talkback/… reaches this
 device only because of it — so there the `edge_id` parameter is optional; one
 that IS sent must still match. A direct LAN call has no prefix and must send it.
 A WebSocket carries both in the URL (?edge_id=…&access_token=…): a browser
-cannot set headers on the handshake.
+cannot set headers on the handshake (a native app may send the token as
+Authorization: Bearer instead). The talk log never keeps a token whole.
 
 The socket is ACCEPTED before a refusal. Closing a WebSocket before accept() is,
 by the ASGI spec, an HTTP 403 on the handshake: the browser sees 1006 and an empty
@@ -60,7 +64,7 @@ logger = logging.getLogger("talkback.api")
 router = APIRouter(prefix="/api/v1/talkback", tags=["Talkback"])
 
 # Close codes. A refusal is an {"type":"error"} frame, then one of these.
-WS_UNAUTHORIZED = 4401    # edge_id missing or for another device
+WS_UNAUTHORIZED = 4401    # edge_id or access token missing / not accepted (the frame's code says which)
 WS_BUSY = 4409            # another carer has this camera's floor (or took it)
 WS_COOLDOWN = 4429        # paused after repeated refused passwords (talkback.guard)
 WS_FAILED = 4500          # anything else: the reason's `code:` prefix says what
@@ -313,11 +317,14 @@ async def _talk(websocket: WebSocket, log: audit.Session, camera_id: str,
         # A talk token opens ONE talk: the socket checks it once, at the start.
         authorize(websocket.scope, "talk", edge_id, camera_id, once=True)
     except HTTPException as exc:
-        if exc.detail in (TOKEN_REFUSED, TOKEN_REQUIRED):
+        if exc.detail == TOKEN_REQUIRED:
             return await _refuse(websocket, "token",
-                                 "This device did not accept the access token (missing, "
-                                 "expired, used already, or for another device or "
-                                 "camera).", log)
+                                 "Talk-back needs an access token: send a talk token as "
+                                 "?access_token= (or Authorization: Bearer).", log)
+        if exc.detail == TOKEN_REFUSED:
+            return await _refuse(websocket, "token",
+                                 "This device did not accept the access token (expired, "
+                                 "used already, or for another device or camera).", log)
         return await _refuse(websocket, "edge_id",
                              "This device did not accept the request (edge_id "
                              "missing or for another device).", log)

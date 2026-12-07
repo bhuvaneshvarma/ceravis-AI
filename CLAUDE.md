@@ -320,8 +320,17 @@ Pages under `edge/static` need no restart at all (served from disk).
   `livestream/mediamtx_log_plain.py` (it only reads `mediamtx.log`, which is
   rotated past 5 MB to `.1`/`.2`, never deleted). Test:
   `tests/test_live_viewers.py`.
+- **Talk-back takes a token, always, on every device** (owner, 2026-12-07):
+  the `talk` action — the talk socket, the talk camera list and health — is
+  let in by a valid talk token (≤ 2 min, `jti` used once by the socket, `cam`
+  = the room) or the device's own signed-in console, never the edge_id alone,
+  whatever `ACCESS_TOKENS` says (`control_auth.ALWAYS_TOKEN`). The socket
+  refuses with an error frame `code: "token"` and close 4401. The talk log
+  keeps the token (and the edge_id) as their last 6 characters only.
+  `talk-setup` (the camera password, checks, the talk log) stays on
+  `ACCESS_TOKENS`.
 - `ACCESS_TOKENS` (jetson.env), every OTHER action (recordings and the live
-  picture, PTZ, camera control, talk-back): off | optional (default) |
+  picture, PTZ, camera control, talk-back setup): off | optional (default) |
   required. optional = a sent token must be valid, none still works the old
   way; every way in is counted in `/api/v1/system/health` "access". Switch to
   required only when those numbers show every app sends tokens. The device's

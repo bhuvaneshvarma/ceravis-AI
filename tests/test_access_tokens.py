@@ -226,7 +226,32 @@ check("every way in is counted, per action, for /system/health",
       report["mode"] == "required"
       and {"token", "edge_id", "refused", "session"} <= set(report["since_start"]["playback"]),
       json.dumps(report))
+
+print("\n3b. talk-back: a token always, whatever the switch")
+for switch in ("off", "optional", "required"):
+    settings.access_tokens = switch
+    talk_ok = token(act="talk", cam="LIVING_ROOM", exp=int(time.time()) + 60)
+    check(f"{switch}: talk without a token -> 401 'access token required' (never the edge_id alone)",
+          allow(scope(), "talk", camera="LIVING_ROOM") == (401, ca.TOKEN_REQUIRED))
+    check(f"{switch}: talk with a bad token -> 401, one fixed sentence",
+          allow(scope(bearer=bad), "talk", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED))
+    check(f"{switch}: talk with a valid talk token -> in by token",
+          allow(scope(bearer=talk_ok), "talk", camera="LIVING_ROOM") == "token")
+    check(f"{switch}: the device's own signed-in console still talks (its session)",
+          allow(scope(cookie=console), "talk", camera="LIVING_ROOM") == "session")
+settings.access_tokens = "off"
+check("off: talk-SETUP keeps the switch (the edge_id alone), only talk is always",
+      allow(scope(), "talk-setup") == "edge_id")
 settings.access_tokens = "optional"
+check("optional: talk-setup without a token still works the old way",
+      allow(scope(), "talk-setup") == "edge_id")
+check("a playback token does not open talk-back",
+      allow(scope(bearer=token(exp=int(time.time()) + 60)), "talk") == (401, ca.TOKEN_REFUSED))
+check("a talk token for another room does not open this one",
+      allow(scope(bearer=token(act="talk", cam="LOUNGE", exp=int(time.time()) + 60)),
+            "talk", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED))
+check("/system/health names the actions that take a token always",
+      ca.access_report()["always"] == ["live", "talk"], str(ca.access_report()["always"]))
 
 
 # --------------------------------------------------------------------------
@@ -399,6 +424,24 @@ asyncio.run(talkback_routes._talk(ws, FakeLog(), "LIVING_ROOM", None, "c1", "Car
 check("talk with a bad token: refused 'token', closed 4401 (unauthorized), before any sound",
       ws.sent and ws.sent[0]["code"] == "token" and ws.closed and ws.closed[0] == talkback_routes.WS_UNAUTHORIZED,
       f"{ws.sent[:1]} {ws.closed}")
+for switch in ("off", "optional"):
+    settings.access_tokens = switch
+    ws = FakeSocket({**scope(query=f"edge_id={EDGE}"), "type": "websocket"})
+    asyncio.run(talkback_routes._talk(ws, FakeLog(), "LIVING_ROOM", None, "c1", "Carer", "u1", "h"))
+    check(f"{switch}: a talk socket with NO token is refused 'token' (told one is needed), closed 4401",
+          ws.sent and ws.sent[0]["code"] == "token" and "needs an access token" in ws.sent[0]["message"]
+          and ws.closed and ws.closed[0] == talkback_routes.WS_UNAUTHORIZED, f"{ws.sent[:1]} {ws.closed}")
+settings.access_tokens = "optional"
+
+from talkback import audit                                          # noqa: E402
+audit.PATH = _TMP / "talkback_log.jsonl"
+secret_like = token(act="talk", jti="j-log", exp=int(time.time()) + 60)
+entry = audit.Session("LIVING_ROOM", {"edge_id": EDGE, "access_token": secret_like, "client_id": "c1"},
+                      holder="h", user_agent="", name="", user_id="", client_id="c1").entry
+check("the talk log keeps the access token (and the edge_id) as its last 6 characters only",
+      entry["request"]["query"]["access_token"] == "…" + secret_like[-6:]
+      and secret_like not in json.dumps(entry) and EDGE not in json.dumps(entry),
+      json.dumps(entry["request"]["query"]))
 
 
 # --------------------------------------------------------------------------
@@ -463,6 +506,16 @@ check("...its claims come back as they were sent",
       ca.verify_token(good, "live", "LIVING_ROOM")["sub"] == "u-5e4baf")
 check("a stream token for one camera does not open another",
       not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/KITCHEN", "query": f"jwt={good}"}))
+talk_s = stream(act="talk")
+check("talk-back takes the same two-part token (act talk): in the link once, then refused as used",
+      allow(scope(query=f"access_token={talk_s}"), "talk", camera="LIVING_ROOM", once=True) == "token"
+      and allow(scope(query=f"access_token={talk_s}"), "talk", camera="LIVING_ROOM", once=True)
+      == (401, ca.TOKEN_REFUSED))
+check("...and as Authorization: Bearer (a native app's socket)",
+      allow(scope(bearer=stream(act="talk")), "talk", camera="LIVING_ROOM", once=True) == "token")
+check("...a two-part talk token over 2 minutes is refused",
+      allow(scope(bearer=stream(act="talk", exp=int(time.time()) + 180)), "talk",
+            camera="LIVING_ROOM", once=True) == (401, ca.TOKEN_REFUSED))
 p1, seal = good.split(".")
 json_seal = hmac.new(DEVICE_KEY.encode(), base64.urlsafe_b64decode(p1 + "=" * (-len(p1) % 4)),
                      hashlib.sha256).hexdigest()
