@@ -105,7 +105,7 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #
 #   act   live | playback | ptz | control | talk | talk-setup  (one, or a list)
 #   cam   optional: the one camera it opens ("*" or absent = any)
-#   exp   at most 15 minutes after iat; ptz: 5 minutes; talk: 2 minutes
+#   exp   at most 15 minutes after iat; ptz: 1 minute; talk: 2 minutes
 #   jti   the token's own number: a live or talk token is used ONCE
 #
 # The token's life, not the stream's (owner, 2026-12-04): a token is good from
@@ -129,8 +129,8 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #
 # So does PTZ (owner, 2026-12-07): turning a camera away blinds the fall
 # watch. A `ptz` token opens move AND revert of its camera, for every press
-# until its exp (at most 5 minutes) — a carer presses many times in one view,
-# so it is not used up; the device's own signed-in console needs none.
+# until its exp (at most 1 minute, owner 2026-12-07) — a carer presses many
+# times in one view, so it is not used up; the app asks a fresh one each minute; the device's own signed-in console needs none.
 #
 # ACCESS_TOKENS (jetson.env) is the switch for every other action:
 #   off       the edge_id alone, as before (no token read)
@@ -142,7 +142,7 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # A refusal is one fixed 401 sentence; the reason is logged on the device only.
 # ---------------------------------------------------------------------------
 _MAX_LIFE_SECS = 15 * 60
-_LIFE_SECS_FOR = {"talk": 2 * 60, "ptz": 5 * 60}   # the rest: _MAX_LIFE_SECS
+_LIFE_SECS_FOR = {"talk": 2 * 60, "ptz": 60}      # the rest: _MAX_LIFE_SECS
 _LEEWAY_SECS = 60.0                        # for iat only: the issuer's clock a little ahead
 _KEY_LABEL = b"ceravis-access-v1"
 TOKEN_REFUSED = "access token not valid"

@@ -290,7 +290,7 @@ Pages under `edge/static` need no restart at all (served from disk).
   (32 bytes) — the app server already holds every device's key, so nothing is
   fetched and nothing is called back. Claims: `aud` = deviceId, `act` = live |
   playback | ptz | control | talk | talk-setup (one or a list), `cam` optional,
-  `iat`, `exp` (≤ 15 min; talk ≤ 2 min and `jti` used once), `sub`. Carried as
+  `iat`, `exp` (≤ 15 min; ptz ≤ 1 min; talk ≤ 2 min and `jti` used once), `sub`. Carried as
   `Authorization: Bearer`, or `?access_token=` (a WebSocket; a recordings
   playlist passes it on to its segments). A refusal is one fixed 401 sentence.
 - The app server's **stream token** (owner, 2026-12-04; what it issues today)
@@ -324,14 +324,17 @@ Pages under `edge/static` need no restart at all (served from disk).
   the `talk` action — the talk socket, the talk camera list and health — is
   let in by a valid talk token (≤ 2 min, `jti` used once by the socket, `cam`
   = the room) or the device's own signed-in console, never the edge_id alone,
-  whatever `ACCESS_TOKENS` says (`control_auth.ALWAYS_TOKEN`). The socket
+  whatever `ACCESS_TOKENS` says (`control_auth.ALWAYS_TOKEN`). The token is
+  checked once, at the socket's start; the open socket keeps the room 5 s
+  after speech (`TALKBACK_FLOOR_HOLD_SECS`) and closes after 60 s without
+  speech (`IDLE_CLOSE_SECS`): a reconnect takes a new token. The socket
   refuses with an error frame `code: "token"` and close 4401. The talk log
   keeps the token (and the edge_id) as their last 6 characters only.
   `talk-setup` (the camera password, checks, the talk log) stays on
   `ACCESS_TOKENS`.
 - **PTZ takes a token, always, on every device** (owner, 2026-12-07):
   `POST /api/v1/cameras/ptz` (move and revert) needs a valid `ptz` token for
-  that camera (≤ 5 min, reusable until `exp` — one per view, not per press) or
+  that camera (≤ 1 min, reusable until `exp` — one a minute, not one per press) or
   the device's own signed-in console, whatever `ACCESS_TOKENS` says
   (`ALWAYS_TOKEN`). Refused: 401 `access token required` / `access token not
   valid`, logged on the PTZ log. The LAN setup pad (`/cameras/{id}/ptz`, behind

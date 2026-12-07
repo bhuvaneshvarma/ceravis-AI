@@ -23,7 +23,7 @@ the edge is held to the rule the app server will implement.
      mediamtx.yml always asks the hook;
   5. the routes: playback carries a link token onto its segments; PTZ and
      talk-back refuse a bad token with the right answer; PTZ takes a token
-     always (3c): move and revert of its camera, reusable until exp, 5 min;
+     always (3c): move and revert of its camera, reusable until exp, 1 min;
   6. a refusal repeated within a minute is counted every time, logged once;
   7. the app server's stream token (two parts: base64url(payload) "." hex
      HMAC-SHA256(device key, part 1)): live video opens with it, by Bearer or
@@ -257,7 +257,7 @@ check("/system/health names the actions that take a token always",
 print("\n3c. PTZ: a token always, whatever the switch")
 for switch in ("off", "optional", "required"):
     settings.access_tokens = switch
-    ptz_ok = token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 120)
+    ptz_ok = token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 60)
     check(f"{switch}: PTZ without a token -> 401 'access token required' (never the edge_id alone)",
           allow(scope(), "ptz", camera="LIVING_ROOM") == (401, ca.TOKEN_REQUIRED))
     check(f"{switch}: PTZ with a valid ptz token -> in by token",
@@ -265,22 +265,28 @@ for switch in ("off", "optional", "required"):
     check(f"{switch}: the device's own signed-in console still moves cameras (its session)",
           allow(scope(cookie=console), "ptz", camera="LIVING_ROOM") == "session")
 settings.access_tokens = "optional"
-press = token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 120, jti="p-1")
+press = token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 60, jti="p-1")
 check("one ptz token serves every press until its exp (not used up: move, move, revert)",
       [allow(scope(bearer=press), "ptz", camera="LIVING_ROOM") for _ in range(3)] == ["token"] * 3)
 check("a ptz token for another camera does not move this one",
-      allow(scope(bearer=token(act="ptz", cam="LOUNGE", exp=int(time.time()) + 120)),
+      allow(scope(bearer=token(act="ptz", cam="LOUNGE", exp=int(time.time()) + 60)),
             "ptz", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED))
 check("a live or playback token does not move a camera",
       allow(scope(bearer=token(act="live", cam="LIVING_ROOM", exp=int(time.time()) + 60)),
             "ptz", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED)
       and allow(scope(bearer=token(exp=int(time.time()) + 60)), "ptz", camera="LIVING_ROOM")
       == (401, ca.TOKEN_REFUSED))
-check("a ptz token over 5 minutes is refused (5 minutes exactly is fine)",
-      allow(scope(bearer=token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 301,
+check("a ptz token over 1 minute is refused (1 minute exactly is fine)",
+      allow(scope(bearer=token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 61,
                                iat=int(time.time()))), "ptz", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED)
-      and allow(scope(bearer=token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 300,
+      and allow(scope(bearer=token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 60,
                                    iat=int(time.time()))), "ptz", camera="LIVING_ROOM") == "token")
+from talkback.sessions import IDLE_CLOSE_SECS                       # noqa: E402
+check("the owner's numbers (2026-12-07): ptz token 1 min (reusable), talk token 2 min (once), "
+      "the room held 5 s after speech, an idle talk socket closed after 60 s",
+      ca._LIFE_SECS_FOR == {"talk": 120, "ptz": 60} and settings.talkback_floor_hold_secs == 5
+      and IDLE_CLOSE_SECS == 60,
+      f"{ca._LIFE_SECS_FOR} hold={settings.talkback_floor_hold_secs} idle={IDLE_CLOSE_SECS}")
 check("camera control keeps the switch (optional: the edge_id alone still works)",
       allow(scope(), "control", camera="LIVING_ROOM") == "edge_id")
 
