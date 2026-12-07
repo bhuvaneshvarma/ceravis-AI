@@ -192,13 +192,21 @@ check("routine lines are counted, not shown",
       and r["routine"].get("audio converter output and camera notes") == 2
       and r["routine"].get("settings reloaded (recording follows people)") == 1
       and r["routine"].get("the app's questions to the video server") == 1
-      and r["routine"].get("video server start-up") == 1, r["routine"])
+      and r["routine"].get("video server starting and stopping") == 1, r["routine"])
 check("the video server's start is told", text("server") == ["Video server started (MediaMTX v1.9.3)"])
-blob = json.dumps({k: v for k, v in r.items()} | {"events": [{k: v for k, v in e.items() if k != "raw"} for e in ev]})
-check("the edge_id never appears in what the plain view says (only in the raw lines kept)",
-      EDGE not in blob and "\\u0001" not in blob)
-check("each event keeps its raw lines",
-      all(e["raw"] for e in ev) and any(EDGE in line for e in ev for line in e["raw"]))
+check("the edge_id never appears in the plain answer, its raw lines included", EDGE not in json.dumps(r))
+check("what the plain view says is printable (control bytes only in the raw lines kept)",
+      "\\u0001" not in json.dumps([{k: v for k, v in e.items() if k != "raw"} for e in ev]))
+check("each event keeps its raw lines, the camera path read without the edge_id",
+      all(e["raw"] for e in ev) and any("[path LOUNGE]" in line for e in ev for line in e["raw"]))
+stop = plain.translate(LINES + [L("11:00:00", "INF", "[WebRTC] listener is closing"),
+                                L("11:00:00", "INF", "waiting for running hooks")], 100, NOTES)
+check("the video server's shutting-down lines are routine, not events",
+      stop["routine"].get("video server starting and stopping") == 3
+      and stop["kinds"].get("other") == r["kinds"].get("other"), (stop["routine"], stop["kinds"]))
+check("the raw view takes the edge_id out too",
+      plain.without_edge_id(L("10:00:00", "ERR", f"[path {EDGE}/LOUNGE] [RTSP source] EOF"))
+      == L("10:00:00", "ERR", "[path LOUNGE] [RTSP source] EOF"))
 check("the summary: lines read, the window, kinds, problems",
       r["lines"] == len(LINES) and r["from"].startswith("2026-12-07T09:00:00")
       and r["to"].startswith("2026-12-07T10:58:00") and r["problems"] >= 6 and r["kinds"]["viewer"] == 2)
@@ -240,12 +248,16 @@ def wait(cond, secs: float = 3.0) -> bool:
 
 sid = "0f1e2d3c-1111-4222-8333-944455556666"
 rev = v.revision
+SESSIONS[sid] = {"id": sid, "peerConnectionEstablished": False}     # MediaMTX lists it before it asks
+vmod.POLL_SECS = 0.5                    # the follower's first read comes well after the check below
 v.started(sid, "LOUNGE", {"sub": "u-17"}, "header")
-now = v.watching()
-check("a viewing let in is open now: who, where, how the token came",
-      len(now) == 1 and now[0]["event"] == "watching" and now[0]["viewer"] == "u-17"
-      and now[0]["camera"] == "LOUNGE" and now[0]["session"] == "0f1e2d3c" and now[0]["token_in"] == "header"
-      and v.revision > rev, now)
+vmod.POLL_SECS = 0.02
+check("a viewing let in is open, but 'watching' only once MediaMTX's list confirms it",
+      not v.watching() and len(v.watching(unconfirmed=True)) == 1 and v.revision > rev)
+check("...then: who, where, how the token came", wait(lambda: len(v.watching()) == 1)
+      and v.watching()[0]["event"] == "watching" and v.watching()[0]["viewer"] == "u-17"
+      and v.watching()[0]["camera"] == "LOUNGE" and v.watching()[0]["session"] == "0f1e2d3c"
+      and v.watching()[0]["token_in"] == "header", v.watching())
 SESSIONS[sid] = {"id": sid, "peerConnectionEstablished": True, "bytesSent": 41_200_000,
                  "remoteCandidate": "srflx/udp/49.37.1.2/6000"}
 check("while MediaMTX serves it, its figures are followed",
@@ -266,8 +278,9 @@ check("...the line: event, room, viewer, session, start, end, connected, network
 check("...and the follower stops when nobody watches", wait(lambda: v._thread is None))
 
 v.started("deadbeef-0000-4000-8000-000000000000", "LIVING_ROOM", {"sub": "console"}, "header")
-check("let in but never seen in MediaMTX's list: written as never connected",
-      wait(lambda: len(lines()) == 2) and lines()[1]["connected"] is False
+check("let in but not in MediaMTX's list (a camera not streaming ends it at once): never "
+      "'watching', written as never connected at the first list read without it",
+      not v.watching() and wait(lambda: len(lines()) == 2) and lines()[1]["connected"] is False
       and lines()[1]["viewer"] == "console" and lines()[1]["ended"] == "ended", lines()[-1:])
 vmod._SILENT_POLLS = 3
 SESSIONS = None
@@ -309,7 +322,8 @@ hook = {"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LOUNGE", "ip": 
 tok = stream_token()
 check("a valid token: let in, followed, named by its sub, sent as a header",
       ca.media_decision({**hook, "query": f"jwt={tok}"}) is True
-      and [(x["viewer"], x["camera"], x["token_in"]) for x in v.watching()] == [("u-42", "LOUNGE", "header")])
+      and wait(lambda: [(x["viewer"], x["camera"], x["token_in"]) for x in v.watching()]
+               == [("u-42", "LOUNGE", "header")]))
 check("the same token again: refused as used — and the log says whose it was",
       ca.media_decision({**hook, "id": "77aa88bc-0000-4000-8000-000000000000", "query": f"jwt={tok}"}) is False
       and lines()[-1]["reason"] == "already used" and lines()[-1]["viewer"] == "u-42"

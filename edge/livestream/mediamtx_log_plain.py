@@ -27,7 +27,7 @@ it, so nothing new is written. It turns the lines into events:
 What is routine is counted, not shown: the device's own readers coming and going,
 the audio converter's restarts and output, settings reloads, and camera notes.
 Rooms are named by their room, never by the edge_id. Each event keeps its raw
-lines, one click away.
+lines, one click away — they too without the edge_id (`without_edge_id`).
 """
 
 import ipaddress
@@ -127,9 +127,15 @@ def span(secs: float) -> str:
     return duration(secs)
 
 
+def without_edge_id(line: str) -> str:
+    """A line as the screens show it: the edge_id (an address, never shown on a
+    screen) taken out of its camera paths — '<edge_id>/LOUNGE' reads 'LOUNGE'."""
+    return _EDGE_PREFIX.sub("", line)
+
+
 def _clip(text: str, size: int = 160) -> str:
-    """Printable, without the edge_id, at most `size` characters."""
-    text = _EDGE_PREFIX.sub("", re.sub(r"[^\x20-\x7e]+", "…", text)).strip()
+    """Printable, at most `size` characters."""
+    text = re.sub(r"[^\x20-\x7e]+", "…", text).strip()
     return text if len(text) <= size else text[: size - 1] + "…"
 
 
@@ -347,8 +353,9 @@ class _Reader:
             self._new("server", when, line, level="info", text=f"Video server started ({_clip(body, 40)})")
         elif "shutting down" in body:
             self._new("server", when, line, level="info", text="Video server stopping")
-        elif "listener opened" in body or body.startswith("configuration loaded"):
-            self.routine["video server start-up"] += 1
+        elif ("listener opened" in body or "listener is closing" in body
+              or body.startswith(("configuration loaded", "waiting for running hooks"))):
+            self.routine["video server starting and stopping"] += 1
         elif body.startswith("reloading configuration"):
             self.routine["settings reloaded (recording follows people)"] += 1
         elif body.startswith("[API]"):
@@ -457,7 +464,7 @@ def translate(lines: list[str], limit: int = 120, notes: dict | None = None) -> 
     reader = _Reader(notes or {})
     for line in lines:
         if line.strip():
-            reader.feed(line.rstrip("\r\n"))
+            reader.feed(without_edge_id(line.rstrip("\r\n")))
     return reader.result(limit)
 
 

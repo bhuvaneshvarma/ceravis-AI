@@ -40,7 +40,8 @@ talk-back log). Its video server card reads `mediamtx.log` in plain words
 (`GET /api/v1/logs/mediamtx?plain=1`): one event per happening — a camera
 dropping and coming back and why, a viewing, viewers turned away, a recording —
 what is happening now on top, routine lines counted, the raw lines one click
-away; **Raw** shows the file's own lines. On the device itself:
+away; **Raw** shows the file's own lines. Both read a camera path without the
+edge_id (`LOUNGE`, not `<edge_id>/LOUNGE`). On the device itself:
 
 ```bash
 curl -s http://127.0.0.1:8000/api/v1/system/health | python3 -m json.tool | less   # every part, now

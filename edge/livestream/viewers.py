@@ -43,7 +43,10 @@ from livestream.mediamtx_log_plain import network, session_end
 
 LOG_NAME = "viewers.jsonl"
 POLL_SECS = 5.0
-_UNSEEN_SECS = 20.0         # never in MediaMTX's list this long after it was let in: it never started
+# MediaMTX lists a viewing from before it asks the edge about it until it ends,
+# so one let in this long before the list was read and not in it has already
+# ended (a camera that is not streaming ends it at once). The margin is safety.
+_UNSEEN_SECS = 2.0
 _SILENT_POLLS = 12          # MediaMTX not answering this many polls in a row (a minute): it stopped
 _END_LINES = 4000           # how far back the video server's log is searched for how a viewing ended
 
@@ -97,8 +100,9 @@ class Viewers:
         silent = 0
         while True:
             time.sleep(POLL_SECS)
+            asked = time.time()                 # a viewing let in after this is judged next time
             sessions = webrtc_sessions()
-            ended, now = [], time.time()
+            ended = []
             with self._lock:
                 if not self._open:
                     self._thread = None         # the next viewer starts a new follower
@@ -113,7 +117,7 @@ class Viewers:
                         view["sent"] = int(item.get("bytesSent") or 0)
                     elif silent >= _SILENT_POLLS:
                         ended.append((self._open.pop(sid), "the video server stopped answering"))
-                    elif sessions is not None and (view["seen"] or now - view["t0"] >= _UNSEEN_SECS):
+                    elif sessions is not None and (view["seen"] or asked - view["t0"] >= _UNSEEN_SECS):
                         ended.append((self._open.pop(sid), None))
                 self.revision += 1                  # the open viewings' figures moved on
             for view, how in ended:
@@ -145,11 +149,14 @@ class Viewers:
             self._finish(view, why)
 
     # ---- what the monitor reads -------------------------------------------------
-    def watching(self) -> list[dict]:
-        """The viewings open now, newest first, shaped like the log's lines."""
+    def watching(self, unconfirmed: bool = False) -> list[dict]:
+        """The viewings open now, newest first, shaped like the log's lines —
+        only those MediaMTX lists (one let in to a camera that is not streaming
+        never is), unless `unconfirmed`."""
         now = time.time()
         with self._lock:
-            views = sorted(self._open.values(), key=lambda v: v["t0"], reverse=True)
+            views = sorted((v for v in self._open.values() if unconfirmed or v["seen"]),
+                           key=lambda v: v["t0"], reverse=True)
             return [{**v["entry"], "event": "watching", "ts": v["entry"]["started_at"],
                      "watched_secs": round(now - v["t0"]), "connected": v["connected"],
                      "network": v["network"], "sent_mb": round(v["sent"] / 1e6, 2)} for v in views]
@@ -165,7 +172,7 @@ class Viewers:
                 continue
             if entry.get("session"):
                 out[entry["session"]] = entry
-        out.update({v["session"]: v for v in self.watching() if v.get("session")})
+        out.update({v["session"]: v for v in self.watching(unconfirmed=True) if v.get("session")})
         return out
 
 

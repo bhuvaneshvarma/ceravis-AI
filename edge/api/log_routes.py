@@ -6,7 +6,8 @@ monitor.html) — read-only, and only these files (edge/LOGS.md explains each):
 
     incoming   every request into the device
     mediamtx   the video server's own log: its text lines, or with `plain=1`
-               the same lines as plain events (livestream.mediamtx_log_plain)
+               the same lines as plain events (livestream.mediamtx_log_plain);
+               the edge_id, an address the screens never show, taken out
     viewers    who watched live video, and who was turned away — the viewings
                open now first (livestream.viewers)
 
@@ -22,7 +23,7 @@ from fastapi import APIRouter, HTTPException
 
 from common.logbook import Logbook, log_dir
 from config.settings import settings
-from livestream.mediamtx_log_plain import translate
+from livestream.mediamtx_log_plain import translate, without_edge_id
 from livestream.viewers import LOG_NAME as VIEWERS_LOG, viewers
 
 router = APIRouter(prefix="/api/v1/logs", tags=["logs"])
@@ -66,7 +67,7 @@ def read_log(name: str, limit: int = 50, since: str | None = None, plain: bool =
     rows = book.tail(limit - len(entries))
     for row in reversed(rows):                 # newest first
         if name == "mediamtx":
-            entries.append({"line": row})
+            entries.append({"line": without_edge_id(row)})
             continue
         try:
             entries.append(json.loads(row))
