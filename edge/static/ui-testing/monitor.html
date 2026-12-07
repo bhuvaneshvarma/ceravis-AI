@@ -907,8 +907,8 @@ async function pollViewers() {
   const list = r.entries || [], rows = [];
   /* An app retrying the same thing — refused for one reason, or let in to a camera that
      never sent a picture — is one row, counted (newest first, so `first` walks back). */
-  const run = x => x.event === "refused" ? `r|${x.reason}|${x.camera}|${x.viewer}|${!!x.page}`
-    : x.event === "watched" && !x.connected ? `n|${x.ended}|${x.camera}|${x.viewer}` : null;
+  const run = x => x.event === "refused" ? `r|${x.reason}|${x.camera}|${x.viewer}|${!!x.page}|${x.token_in}`
+    : x.event === "watched" && !x.connected ? `n|${x.ended}|${x.camera}|${x.viewer}|${x.token_in}` : null;
   for (const x of list) {
     const p = rows[rows.length - 1], k = run(x);
     if (k && p && run(p) === k) {
