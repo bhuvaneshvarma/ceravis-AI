@@ -227,7 +227,8 @@ def ptz_by_label(body: dict, request: Request):
                          a camera already home answers "unchanged".
 
     zoom is not accepted (client-side digital zoom). Auth = api/control_auth
-    authorize: THIS device's edge_id, and a `ptz` access token.
+    authorize: THIS device's edge_id, and a `ptz` token for this camera —
+    always, whatever ACCESS_TOKENS says (or the device's own console sign-in).
     """
     body = body or {}
     req_id = str(field(body, "edgeId", "edge_id", default="")).strip()

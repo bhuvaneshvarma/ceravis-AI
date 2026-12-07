@@ -329,8 +329,15 @@ Pages under `edge/static` need no restart at all (served from disk).
   keeps the token (and the edge_id) as their last 6 characters only.
   `talk-setup` (the camera password, checks, the talk log) stays on
   `ACCESS_TOKENS`.
+- **PTZ takes a token, always, on every device** (owner, 2026-12-07):
+  `POST /api/v1/cameras/ptz` (move and revert) needs a valid `ptz` token for
+  that camera (≤ 5 min, reusable until `exp` — one per view, not per press) or
+  the device's own signed-in console, whatever `ACCESS_TOKENS` says
+  (`ALWAYS_TOKEN`). Refused: 401 `access token required` / `access token not
+  valid`, logged on the PTZ log. The LAN setup pad (`/cameras/{id}/ptz`, behind
+  the console sign-in) is unchanged.
 - `ACCESS_TOKENS` (jetson.env), every OTHER action (recordings and the live
-  picture, PTZ, camera control, talk-back setup): off | optional (default) |
+  picture, camera control, talk-back setup): off | optional (default) |
   required. optional = a sent token must be valid, none still works the old
   way; every way in is counted in `/api/v1/system/health` "access". Switch to
   required only when those numbers show every app sends tokens. The device's

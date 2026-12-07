@@ -22,7 +22,8 @@ the edge is held to the rule the app server will implement.
      console's own live token; the hook reachable from the device itself only;
      mediamtx.yml always asks the hook;
   5. the routes: playback carries a link token onto its segments; PTZ and
-     talk-back refuse a bad token with the right answer;
+     talk-back refuse a bad token with the right answer; PTZ takes a token
+     always (3c): move and revert of its camera, reusable until exp, 5 min;
   6. a refusal repeated within a minute is counted every time, logged once;
   7. the app server's stream token (two parts: base64url(payload) "." hex
      HMAC-SHA256(device key, part 1)): live video opens with it, by Bearer or
@@ -251,7 +252,37 @@ check("a talk token for another room does not open this one",
       allow(scope(bearer=token(act="talk", cam="LOUNGE", exp=int(time.time()) + 60)),
             "talk", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED))
 check("/system/health names the actions that take a token always",
-      ca.access_report()["always"] == ["live", "talk"], str(ca.access_report()["always"]))
+      ca.access_report()["always"] == ["live", "ptz", "talk"], str(ca.access_report()["always"]))
+
+print("\n3c. PTZ: a token always, whatever the switch")
+for switch in ("off", "optional", "required"):
+    settings.access_tokens = switch
+    ptz_ok = token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 120)
+    check(f"{switch}: PTZ without a token -> 401 'access token required' (never the edge_id alone)",
+          allow(scope(), "ptz", camera="LIVING_ROOM") == (401, ca.TOKEN_REQUIRED))
+    check(f"{switch}: PTZ with a valid ptz token -> in by token",
+          allow(scope(bearer=ptz_ok), "ptz", camera="LIVING_ROOM") == "token")
+    check(f"{switch}: the device's own signed-in console still moves cameras (its session)",
+          allow(scope(cookie=console), "ptz", camera="LIVING_ROOM") == "session")
+settings.access_tokens = "optional"
+press = token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 120, jti="p-1")
+check("one ptz token serves every press until its exp (not used up: move, move, revert)",
+      [allow(scope(bearer=press), "ptz", camera="LIVING_ROOM") for _ in range(3)] == ["token"] * 3)
+check("a ptz token for another camera does not move this one",
+      allow(scope(bearer=token(act="ptz", cam="LOUNGE", exp=int(time.time()) + 120)),
+            "ptz", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED))
+check("a live or playback token does not move a camera",
+      allow(scope(bearer=token(act="live", cam="LIVING_ROOM", exp=int(time.time()) + 60)),
+            "ptz", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED)
+      and allow(scope(bearer=token(exp=int(time.time()) + 60)), "ptz", camera="LIVING_ROOM")
+      == (401, ca.TOKEN_REFUSED))
+check("a ptz token over 5 minutes is refused (5 minutes exactly is fine)",
+      allow(scope(bearer=token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 301,
+                               iat=int(time.time()))), "ptz", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED)
+      and allow(scope(bearer=token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 300,
+                                   iat=int(time.time()))), "ptz", camera="LIVING_ROOM") == "token")
+check("camera control keeps the switch (optional: the edge_id alone still works)",
+      allow(scope(), "control", camera="LIVING_ROOM") == "edge_id")
 
 
 # --------------------------------------------------------------------------
@@ -300,9 +331,8 @@ for switch in ("off", "optional", "required"):
 settings.access_tokens = "optional"
 check("no token, no live video — whatever ACCESS_TOKENS says (off, optional, required)",
       no_token == [False, False, False], str(no_token))
-check("...while a live picture, playback and PTZ follow ACCESS_TOKENS (optional: the old way)",
-      allow(scope(), "live", camera="LIVING_ROOM") == "edge_id"
-      and allow(scope()) == "edge_id" and allow(scope(), "ptz") == "edge_id")
+check("...while a live picture and playback follow ACCESS_TOKENS (optional: the old way)",
+      allow(scope(), "live", camera="LIVING_ROOM") == "edge_id" and allow(scope()) == "edge_id")
 own = ca.console_live_token(Request(scope(cookie=console, fleet=False)), {"camera": "LIVING_ROOM"})
 check("the console's own live token (a minute, as Bearer) starts its camera ONCE and no other",
       own["expiresIn"] == 60

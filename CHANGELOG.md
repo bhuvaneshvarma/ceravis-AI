@@ -368,6 +368,13 @@ phase is listed here by its code as it lands.
   about every HLS request, and a live token starts ONE stream. The console's
   players ask for no stream without a token; the Video Console says "Sign in
   to watch live" and has no HLS fallback any more.
+- **3A — PTZ takes a token, always** (owner, 2026-12-07, every device).
+  `POST /api/v1/cameras/ptz` (move and revert) needs a valid `ptz` token for
+  that camera (two-part stream token or JWT, `act` ptz, at most 5 minutes,
+  reusable until `exp`) or the device's own signed-in console, whatever
+  `ACCESS_TOKENS` says. Without one: 401 `access token required`; a bad one:
+  401 `access token not valid`; both on the PTZ log. Camera control keeps
+  `ACCESS_TOKENS`; the LAN setup pad is unchanged.
 - **3A — talk-back takes a token, always** (owner, 2026-12-07, every
   device). Speaking into a room needs a valid talk token (two-part stream
   token or JWT, `act` talk, at most 2 minutes, used once) or the device's own

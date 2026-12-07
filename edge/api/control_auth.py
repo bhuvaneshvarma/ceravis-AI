@@ -105,7 +105,7 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #
 #   act   live | playback | ptz | control | talk | talk-setup  (one, or a list)
 #   cam   optional: the one camera it opens ("*" or absent = any)
-#   exp   at most 15 minutes after iat; talk: 2 minutes
+#   exp   at most 15 minutes after iat; ptz: 5 minutes; talk: 2 minutes
 #   jti   the token's own number: a live or talk token is used ONCE
 #
 # The token's life, not the stream's (owner, 2026-12-04): a token is good from
@@ -127,6 +127,11 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # valid talk token or the device's own signed-in console — never the edge_id
 # alone, whatever ACCESS_TOKENS says (ALWAYS_TOKEN).
 #
+# So does PTZ (owner, 2026-12-07): turning a camera away blinds the fall
+# watch. A `ptz` token opens move AND revert of its camera, for every press
+# until its exp (at most 5 minutes) — a carer presses many times in one view,
+# so it is not used up; the device's own signed-in console needs none.
+#
 # ACCESS_TOKENS (jetson.env) is the switch for every other action:
 #   off       the edge_id alone, as before (no token read)
 #   optional  a token, when sent, must be valid; a request without one is
@@ -137,14 +142,14 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # A refusal is one fixed 401 sentence; the reason is logged on the device only.
 # ---------------------------------------------------------------------------
 _MAX_LIFE_SECS = 15 * 60
-_TALK_MAX_LIFE_SECS = 2 * 60
+_LIFE_SECS_FOR = {"talk": 2 * 60, "ptz": 5 * 60}   # the rest: _MAX_LIFE_SECS
 _LEEWAY_SECS = 60.0                        # for iat only: the issuer's clock a little ahead
 _KEY_LABEL = b"ceravis-access-v1"
 TOKEN_REFUSED = "access token not valid"
 TOKEN_REQUIRED = "access token required"
 # Actions that take a token always, whatever ACCESS_TOKENS says (live is
 # MediaMTX's hook, media_decision, and has no other way in).
-ALWAYS_TOKEN = frozenset({"talk"})
+ALWAYS_TOKEN = frozenset({"talk", "ptz"})
 
 
 class TokenError(Exception):
@@ -257,7 +262,7 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
         if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (iat, exp)):
             raise TokenError("iat / exp missing")
         now = _now()                                       # this device's clock, server-corrected
-        life = _TALK_MAX_LIFE_SECS if action == "talk" else _MAX_LIFE_SECS
+        life = _LIFE_SECS_FOR.get(action, _MAX_LIFE_SECS)
         if now >= exp:
             raise TokenError("expired")
         if iat > now + _LEEWAY_SECS or exp <= iat or exp - iat > life:
