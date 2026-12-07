@@ -139,7 +139,12 @@ TOKEN_REQUIRED = "access token required"
 
 
 class TokenError(Exception):
-    """Why a token was refused — logged on the device, never told the caller."""
+    """Why a token was refused — logged on the device, never told the caller.
+    `claims`: what the token says once its seal checked out (whom it names)."""
+
+    def __init__(self, why: str, claims: dict | None = None) -> None:
+        super().__init__(why)
+        self.claims = claims or {}
 
 
 def mode() -> str:
@@ -230,33 +235,37 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
     if len(parts) not in (2, 3) or not all(parts):
         raise TokenError("not a token")
     claims = _stream_claims(*parts) if len(parts) == 2 else _jwt_claims(parts)
-    if claims.get("aud") != identity().name:
-        raise TokenError("for another device")
-    acts = claims.get("act")
-    if action not in ([acts] if isinstance(acts, str) else acts if isinstance(acts, list) else []):
-        raise TokenError(f"not for {action}")
-    cam = claims.get("cam")
-    if cam not in (None, "", "*") and (not camera or canon(str(cam)) != canon(camera)):
-        raise TokenError("for another camera")
-    iat, exp = claims.get("iat"), claims.get("exp")
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (iat, exp)):
-        raise TokenError("iat / exp missing")
-    now = _now()                                           # this device's clock, server-corrected
-    life = _TALK_MAX_LIFE_SECS if action == "talk" else _MAX_LIFE_SECS
-    if now >= exp:
-        raise TokenError("expired")
-    if iat > now + _LEEWAY_SECS or exp <= iat or exp - iat > life:
-        raise TokenError("issued in the future, or lives too long")
-    if once:
-        jti = claims.get("jti")
-        if not isinstance(jti, str) or not jti:
-            raise TokenError("a one-time token without a jti")
-        with _used_lock:
-            for k in [k for k, v in _used.items() if v <= now]:   # past exp: refused as expired
-                del _used[k]
-            if jti in _used:
-                raise TokenError("already used")
-            _used[jti] = exp
+    try:
+        if claims.get("aud") != identity().name:
+            raise TokenError("for another device")
+        acts = claims.get("act")
+        if action not in ([acts] if isinstance(acts, str) else acts if isinstance(acts, list) else []):
+            raise TokenError(f"not for {action}")
+        cam = claims.get("cam")
+        if cam not in (None, "", "*") and (not camera or canon(str(cam)) != canon(camera)):
+            raise TokenError("for another camera")
+        iat, exp = claims.get("iat"), claims.get("exp")
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (iat, exp)):
+            raise TokenError("iat / exp missing")
+        now = _now()                                       # this device's clock, server-corrected
+        life = _TALK_MAX_LIFE_SECS if action == "talk" else _MAX_LIFE_SECS
+        if now >= exp:
+            raise TokenError("expired")
+        if iat > now + _LEEWAY_SECS or exp <= iat or exp - iat > life:
+            raise TokenError("issued in the future, or lives too long")
+        if once:
+            jti = claims.get("jti")
+            if not isinstance(jti, str) or not jti:
+                raise TokenError("a one-time token without a jti")
+            with _used_lock:
+                for k in [k for k, v in _used.items() if v <= now]:   # past exp: refused as expired
+                    del _used[k]
+                if jti in _used:
+                    raise TokenError("already used")
+                _used[jti] = exp
+    except TokenError as exc:
+        exc.claims = claims                                # sealed by this device's key: whom it names is true
+        raise
     return claims
 
 
@@ -340,11 +349,13 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
 
 def media_decision(request: dict) -> bool:
     """MediaMTX's question about one client (authMethod http, the body it
-    posts: action, protocol, path, query, …): may it? RTSP and MediaMTX's own
-    API listen on 127.0.0.1 only, so they are this device's own readers (the AI,
-    the audio republisher) and are let through. Watching is WebRTC only and
+    posts: action, protocol, path, query, id, …): may it? RTSP and MediaMTX's
+    own API listen on 127.0.0.1 only, so they are this device's own readers (the
+    AI, the audio republisher) and are let through. Watching is WebRTC only and
     always takes a live token, which starts ONE stream; anything else from
-    outside (publishing, playback) is refused."""
+    outside (publishing, playback) is refused. Every viewer let in or turned
+    away is written to the viewer log (livestream.viewers), named by its token."""
+    from livestream.viewers import viewers
     action, protocol = request.get("action"), request.get("protocol")
     if action in ("api", "metrics", "pprof") or protocol == "rtsp":
         return True
@@ -354,16 +365,20 @@ def media_decision(request: dict) -> bool:
     # a WHEP link may carry ?access_token=… instead.
     query = parse_qs(str(request.get("query") or ""))
     token = (query.get("jwt") or query.get("access_token") or [""])[0]
+    token_in = "header" if query.get("jwt") else "link" if token else None
     camera = str(request.get("path") or "").rsplit("/", 1)[-1]
+    session = str(request.get("id") or "")         # MediaMTX's number for the viewing; none for its page
     where = f"{protocol} {camera} from {request.get('ip') or '?'}"
     try:
         if not token:
             raise TokenError("no access token")
-        verify_token(token, "live", camera, once=True)         # one token, one stream start
+        claims = verify_token(token, "live", camera, once=True)    # one token, one stream start
     except TokenError as exc:
         _refused("live", str(exc), where)
+        viewers.refused(session, camera, str(exc), exc.claims, token_in)
         return False
     _count("live", "token")
+    viewers.started(session, camera, claims, token_in)
     return True
 
 

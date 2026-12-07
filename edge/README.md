@@ -25,6 +25,8 @@ edge/
 │                 and the recorder writes — so the segment frp routes on and the
 │                 segment MediaMTX serves are identical, and the camera is dialled
 │                 exactly ONCE. This process never serves video itself.
+│                 viewers.py: who watched live (logs/viewers.jsonl);
+│                 mediamtx_log_plain.py: the video server's log in plain words.
 │                 (the cloud tunnel + TLS live in ../cloud/ — see cloud/README.md)
 │
 ├─ RECORDING  — the person-triggered playback archive

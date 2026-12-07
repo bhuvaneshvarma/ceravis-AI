@@ -64,6 +64,8 @@ def put(rel: str, data: bytes = b"x" * 10) -> Path:
 print("\nevery place is its owner's own")
 from integration import call_log, ceravis_api                     # noqa: E402
 from talkback import audit                                        # noqa: E402
+from common.logbook import log_dir                                # noqa: E402
+from livestream.viewers import LOG_NAME as VIEWERS_LOG            # noqa: E402
 from common.event_snapshots import events_root                    # noqa: E402
 from recording.index import record_root                           # noqa: E402
 from recording.proof import _proof_root                           # noqa: E402
@@ -73,6 +75,7 @@ put(f"{ceravis_api._WIRE_FILE}")
 put("cloud_calls.jsonl")
 put("talkback_log.jsonl")
 put("talkback_log.jsonl.1")
+put(f"logs/{VIEWERS_LOG}")
 places = {p for part in rr.parts() for p in part.paths} | set(rr.log_files())
 owners = {
     "enrollment": Path(settings.data_dir) / "recipients",   # a 1.1 device's leftovers
@@ -85,6 +88,7 @@ owners = {
     "wire log": D / ceravis_api._WIRE_FILE,
     "talk-back log": audit.PATH,
     "talk-back log (rotated)": audit.PATH.with_suffix(".jsonl.1"),
+    "live viewer log": log_dir(D) / VIEWERS_LOG,
 }
 missing = [k for k, p in owners.items() if p.resolve() not in {x.resolve() for x in places}]
 check("each owner's place is erased", not missing, str(missing))
@@ -116,7 +120,7 @@ put("recordings_proof/p.jpg", b"p" * 200)
 sizes = {part.key: part.size() for part in rr.parts()}
 check("each part knows what it holds; the logs are not among the parts erased",
       sizes["enrollment"] == (2, 3000) and sizes["recordings"][0] == 2
-      and sizes["events"][0] >= 4 and "logs" not in sizes and len(rr.log_files()) == 4,
+      and sizes["events"][0] >= 4 and "logs" not in sizes and len(rr.log_files()) == 5,
       str(sizes))
 check("asking erases nothing", (D / "recipients/5012/photos/1.jpg").exists())
 check("nothing pending at first; a start with nothing pending does nothing",
@@ -164,7 +168,7 @@ check("every part erased", done is not None and not left, f"{done} left={left}")
 check("the logs are set apart under the earlier recipient, whose they were noted",
       sorted(f.name for f in folder.iterdir()) == sorted(
           ["recipient.json", "cloud_calls.jsonl", ceravis_api._WIRE_FILE,
-           "talkback_log.jsonl", "talkback_log.jsonl.1"])
+           "talkback_log.jsonl", "talkback_log.jsonl.1", VIEWERS_LOG])
       and "ceravisUserId" not in json.loads((folder / "recipient.json").read_text())
       and json.loads((folder / "recipient.json").read_text())["email"] == "old@example.com",
       str(sorted(f.name for f in folder.iterdir())) if folder.exists() else "no folder")

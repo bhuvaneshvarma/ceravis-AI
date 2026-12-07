@@ -5,7 +5,10 @@ The device's own logs, newest first, for the monitor console (ui-testing/
 monitor.html) — read-only, and only these files (edge/LOGS.md explains each):
 
     incoming   every request into the device
-    mediamtx   the video server's own log (text lines)
+    mediamtx   the video server's own log: its text lines, or with `plain=1`
+               the same lines as plain events (livestream.mediamtx_log_plain)
+    viewers    who watched live video, and who was turned away — the viewings
+               open now first (livestream.viewers)
 
 Cheap to poll: a log is read from its END only, and `since` (the `version` a
 previous answer gave) answers `unchanged` without reading the file at all.
@@ -19,14 +22,18 @@ from fastapi import APIRouter, HTTPException
 
 from common.logbook import Logbook, log_dir
 from config.settings import settings
+from livestream.mediamtx_log_plain import translate
+from livestream.viewers import LOG_NAME as VIEWERS_LOG, viewers
 
 router = APIRouter(prefix="/api/v1/logs", tags=["logs"])
 
 MAX_LINES = 300
+PLAIN_LINES = 6000                # the video server's lines read for its plain events
 # name -> (where it is, inside the data folder; rotated copies kept)
 _FILES = {
     "incoming": ("logs/incoming.jsonl", 5),
-    "mediamtx": ("mediamtx.log", 0),
+    "mediamtx": ("mediamtx.log", 2),
+    "viewers": (f"logs/{VIEWERS_LOG}", 3),
 }
 NAMES = "|".join(_FILES)          # api/auth opens exactly these on a bench
 
@@ -39,17 +46,24 @@ def _book(name: str) -> Logbook:
 
 
 @router.get("/{name}")
-def read_log(name: str, limit: int = 50, since: str | None = None):
+def read_log(name: str, limit: int = 50, since: str | None = None, plain: bool = False):
     if name not in _FILES:
         raise HTTPException(404, f"no log named {name!r}; one of: {', '.join(_FILES)}")
     book = _book(name)
     version = book.version()
+    now = viewers.watching() if name == "viewers" else []
+    if name == "viewers" and (version or now):         # the viewings open now change it too
+        version = f"{version or 0}+{viewers.revision}"
     if version is None:
         return {"name": name, "version": None, "entries": []}
     if since and since == version:
         return {"name": name, "version": version, "unchanged": True}
-    rows = book.tail(max(1, min(int(limit), MAX_LINES)))
-    entries = []
+    limit = max(1, min(int(limit), MAX_LINES))
+    if name == "mediamtx" and plain:
+        return {"name": name, "version": version, "plain": True,
+                **translate(book.tail(PLAIN_LINES), limit, viewers.by_session())}
+    entries = now[:limit]
+    rows = book.tail(limit - len(entries))
     for row in reversed(rows):                 # newest first
         if name == "mediamtx":
             entries.append({"line": row})

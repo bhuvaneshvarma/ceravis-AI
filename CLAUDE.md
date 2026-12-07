@@ -312,6 +312,14 @@ Pages under `edge/static` need no restart at all (served from disk).
   HLS request, and a live token starts ONE stream. The device's own signed-in
   console gets a one-minute, one-start token (`POST /api/v1/media/token`); a
   console that is not signed in asks for no live video.
+- **Who watched** (owner, 2026-12-07): every viewer MediaMTX asks about is
+  written to `<data>/logs/viewers.jsonl` (`livestream/viewers.py`): the
+  token's `sub`, the room, start and end, network, how it ended; every
+  refusal with its reason. Personal data: on the device only, set apart on a
+  care recipient's removal. The video server's log in plain words is
+  `livestream/mediamtx_log_plain.py` (it only reads `mediamtx.log`, which is
+  rotated past 5 MB to `.1`/`.2`, never deleted). Test:
+  `tests/test_live_viewers.py`.
 - `ACCESS_TOKENS` (jetson.env), every OTHER action (recordings and the live
   picture, PTZ, camera control, talk-back): off | optional (default) |
   required. optional = a sent token must be valid, none still works the old

@@ -110,7 +110,7 @@ _TESTING = [("GET", r"/api/v1/cameras(/status)?"),
             ("GET", r"/api/v1/(ai|recordings)/state"),
             ("GET", r"/api/v1/ai/switch"),
             ("GET", r"/api/v1/cloud/activity"),
-            ("GET", r"/api/v1/logs/(incoming|mediamtx)")]
+            ("GET", r"/api/v1/logs/(incoming|mediamtx|viewers)")]
 _PUBLIC_RE = [(m, re.compile(p + r"/?")) for m, p in _PUBLIC]
 _TESTING_RE = [(m, re.compile(p + r"/?")) for m, p in _TESTING]
 _LOCAL_READ_RE = [(m, re.compile(p + r"/?")) for m, p in _LOCAL_READ]

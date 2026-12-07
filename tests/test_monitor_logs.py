@@ -3,12 +3,13 @@ The monitor's logs: GET /api/v1/logs/{name} and the reader behind it.
 
 1. Logbook.tail reads a log from its END: the right lines, oldest first, across
    rotated files, across 64 KB block edges, never a half line
-2. the endpoint: newest first; only the five allowed logs; `since` answers
+2. the endpoint: newest first; only the allowed logs; `since` answers
    "unchanged" without reading; a line cut mid-write is skipped; limit capped;
-   the video server's log comes as text lines
+   the video server's log comes as text lines (or, asked, as plain events)
 3. who may read it: the bench consoles (UI_TESTING_OPEN) open exactly these
-   five names — nothing else
-4. the page: a card for every category, each fed by its endpoint
+   names — nothing else
+4. the page: a card for every category, each fed by its endpoint; the video
+   server's card reads plain or raw, filters by kind, searches
 
     python tests/test_monitor_logs.py
 """
@@ -118,13 +119,20 @@ check("...and never without UI_TESTING_OPEN: not public, not a cloud route",
 
 print("\n4. the monitor page")
 page = (ROOT / "edge/static/ui-testing/monitor.html").read_text(encoding="utf-8")
-cats = ["out", "in", "incoming", "talk", "video"]
+cats = ["out", "in", "incoming", "talk", "viewers", "video"]
 check("a card, a dot, counters and a list for every category",
       all(f'data-cat="{c}"' in page and f'id="{c}-dot"' in page and f'id="{c}-stats"' in page
           and f'id="{c}-log"' in page for c in cats))
 check("each fed by its source",
-      all(s in page for s in ('deviceLog("incoming"', 'deviceLog("mediamtx"', "/api/v1/cloud/activity",
-                              "/api/v1/talkback/log")))
+      all(s in page for s in ('deviceLog("incoming"', 'deviceLog("mediamtx"', 'deviceLog("viewers"',
+                              "/api/v1/cloud/activity", "/api/v1/talkback/log")))
+check("the video server's card: plain events by default, its own lines one switch away, "
+      "filtered by kind and by words",
+      '"&plain=1"' in page and 'id="video-mode"' in page and 'id="video-kinds"' in page
+      and 'id="video-find"' in page and "renderVideo()" in page
+      and 'localStorage.getItem("mon.video") === "raw" ? "raw" : "plain"' in page)
+check("a refusal says what the viewer's app must change; one row per run of the same refusal",
+      '"no access token": "No token was sent.' in page and "p.n += 1" in page)
 check("every request and response opens from its entry", page.count("ioPanel(e.req, e.res") == 1)
 check("no card for the removed fleet agent's logs",
       not any(f'data-cat="{c}"' in page for c in ("health", "fleet", "events")))

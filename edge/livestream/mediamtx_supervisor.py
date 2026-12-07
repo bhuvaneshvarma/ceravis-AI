@@ -26,6 +26,7 @@ shared live links are disabled with one clear log line.
 
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import threading
@@ -52,10 +53,38 @@ _STABLE_SECS = 30.0
 
 _abs = resolve_path
 
+# MediaMTX's log is KEPT, not deleted: past 5 MB it becomes mediamtx.log.1 (and
+# .1 becomes .2, the oldest dropped) — about a week at the bench's rate, read
+# back by api/log_routes and the plain view (livestream.mediamtx_log_plain).
+_LOG_MAX_BYTES = 5 * 1024 * 1024
+_LOG_KEPT = 2
+_LOG_CHECK_SECS = 60.0
+
 
 def log_path() -> Path:
     """Where MediaMTX's own output lands — the ONE place its death is explained."""
     return _abs(settings.data_path) / "mediamtx.log"
+
+
+def rotate_log(path: Path | None = None) -> bool:
+    """Past 5 MB: copy the log to .1 (after moving .1 to .2) and empty it.
+    Safe while MediaMTX runs: its output was opened for APPEND, so it writes on
+    at the new end (logrotate's copytruncate). True when it rotated."""
+    path = path or log_path()
+    try:
+        if not path.exists() or path.stat().st_size < _LOG_MAX_BYTES:
+            return False
+        for n in range(_LOG_KEPT, 1, -1):
+            older = path.with_name(f"{path.name}.{n - 1}")
+            if older.exists():
+                os.replace(older, path.with_name(f"{path.name}.{n}"))
+        shutil.copyfile(path, path.with_name(f"{path.name}.1"))
+        with open(path, "r+b") as fh:
+            fh.truncate(0)
+        return True
+    except OSError as exc:
+        logger.warning("MediaMTX log not rotated: %s", exc)
+        return False
 
 
 def recent_log(lines: int = 12) -> list[str]:
@@ -196,10 +225,13 @@ class MediaMTXSupervisor:
                 _shutdown(proc)
                 return
             backoff = 1.0
-            started_at = time.monotonic()
+            started_at = checked = time.monotonic()
             self._started_at = started_at
             while self._running and proc.poll() is None:
                 time.sleep(1.0)
+                if time.monotonic() - checked >= _LOG_CHECK_SECS:
+                    checked = time.monotonic()
+                    rotate_log(self._log_file)
                 if (self._down_since is not None
                         and time.monotonic() - started_at >= _STABLE_SECS
                         and is_up()):
@@ -218,11 +250,10 @@ class MediaMTXSupervisor:
         self._write_config()
         # MediaMTX's own output goes to data/mediamtx.log — when it dies on boot
         # (bad config, port in use) the reason must be readable, not swallowed
-        # by DEVNULL. Bounded: fresh past 5 MB.
+        # by DEVNULL. Bounded: rotated past 5 MB (rotate_log), checked here and
+        # once a minute while it runs. Opened for APPEND: rotation relies on it.
         self._log_file.parent.mkdir(parents=True, exist_ok=True)
-        if (self._log_file.exists()
-                and self._log_file.stat().st_size > 5 * 1024 * 1024):
-            self._log_file.unlink()
+        rotate_log(self._log_file)
         with open(self._log_file, "ab") as log:
             self._proc = subprocess.Popen(
                 [settings.mediamtx_binary, str(self._config_file)],

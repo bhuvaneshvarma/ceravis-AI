@@ -172,6 +172,8 @@ async def lifespan(app: FastAPI):
         await lines.stop()
     except Exception:
         logger.warning("talk-back did not stop cleanly", exc_info=True)
+    from livestream.viewers import viewers
+    viewers.stop()                    # the viewings open now end with the video server
     pipeline.stop()
     request_log.flush(force=True)
     reboot.mark_clean_stop()          # an orderly stop: the next boot is not a power cut

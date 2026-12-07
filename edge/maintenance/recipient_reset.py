@@ -108,9 +108,10 @@ def parts() -> list[Part]:
 
 def log_files() -> list[Path]:
     """The recipient's logs — set apart, not erased: the app-server call and
-    wire logs and the talk-back log, rotated copies included."""
+    wire logs, the talk-back log and the live viewer log, rotated copies included."""
     return [f for pattern in ("cloud_calls.jsonl*", "ceravis_api_wire.jsonl*",
-                              "talkback_log.jsonl*") for f in sorted(_data().glob(pattern))]
+                              "talkback_log.jsonl*", "logs/viewers.jsonl*")
+            for f in sorted(_data().glob(pattern))]
 
 
 def earlier_root() -> Path:

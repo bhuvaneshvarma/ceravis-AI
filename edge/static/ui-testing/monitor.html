@@ -185,6 +185,24 @@
   .lg-line.err { color: #fca5a5; background: rgba(248,113,113,.07); }
   .lg-line.wrn { color: #fcd34d; background: rgba(251,191,36,.06); }
   .cs-log.mono { gap: 3px; }
+  /* the video server card: plain or raw, what to show, a search */
+  .vs-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .vs-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+  .vs-seg button { border: 0; background: transparent; color: var(--muted); font-size: 11px;
+                   font-weight: 650; padding: 4px 12px; cursor: pointer; }
+  .vs-seg button.on { background: var(--teal); color: #03110f; }
+  .vs-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .vs-chips[hidden] { display: none; }
+  .vs-chip { border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+             border-radius: 999px; font-size: 10.5px; padding: 2px 9px; cursor: pointer; }
+  .vs-chip:hover { color: var(--text); border-color: var(--muted); }
+  .vs-chip.on { color: var(--text); border-color: var(--teal); background: rgba(45,212,191,.12); }
+  .vs-chip .n { margin-left: 5px; opacity: .75; font-variant-numeric: tabular-nums; }
+  .vs-chip.bad .n { color: #f87171; opacity: 1; font-weight: 700; }
+  .vs-find { margin-left: auto; flex: 0 1 230px; min-width: 150px; font-size: 11.5px;
+             padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);
+             background: var(--panel); color: var(--text); }
+  .vs-foot { margin-top: 8px; font-size: 10.5px; line-height: 1.5; }
 </style>
 </head>
 <body>
@@ -275,12 +293,28 @@ moment you clicked.">📸 Snapshot</button>
           edge said <b>open</b> or refused and why, how it closed, and what audio arrived.</div>
         <div class="cs-log" id="talk-log"></div>
       </div>
+      <div class="card" data-cat="viewers">
+        <h2 class="cs-head"><span id="viewers-dot" class="cs-dot"></span> Live viewers
+          <span class="faint" id="viewers-stats"></span></h2>
+        <div class="hint">Who watched which room live, when, for how long and over which
+          network, and every viewer turned away with the reason and what their app must
+          change. The name is the token's <b>sub</b>; <b>console</b> is this device's own console.</div>
+        <div class="cs-log" id="viewers-log"></div>
+      </div>
       <div class="card" data-cat="video">
         <h2 class="cs-head"><span id="video-dot" class="cs-dot"></span> Video server (MediaMTX)
           <span class="faint" id="video-stats"></span></h2>
-        <div class="hint">The video server's own log, newest first: camera connections,
-          viewers, recording, errors.</div>
-        <div class="cs-log mono" id="video-log"></div>
+        <div class="hint">What the video server did, in plain words: cameras dropping and
+          coming back and why, who watched which room, viewers turned away, recordings.
+          What is happening now is on top; routine lines are counted, not shown.
+          <b>Raw</b> shows its own lines.</div>
+        <div class="vs-bar">
+          <div class="vs-seg" id="video-mode"><button data-m="plain">Plain</button><button data-m="raw">Raw</button></div>
+          <div class="vs-chips" id="video-kinds"></div>
+          <input class="vs-find" id="video-find" type="search" placeholder="Filter: room, viewer, words…">
+        </div>
+        <div class="cs-log" id="video-log"></div>
+        <div class="vs-foot faint" id="video-foot"></div>
       </div>
     </div>
   </section>
@@ -590,13 +624,14 @@ function row(e) {
 
 const CATS = {
   out: "App server · sent", in: "App server · received",
-  incoming: "Into the device", talk: "Talk-back", video: "Video server",
+  incoming: "Into the device", talk: "Talk-back", viewers: "Live viewers", video: "Video server",
 };
 const EMPTY = {
   out: "Nothing yet — trigger a test (fall, room change, stillness) and the detection plus each cloud call lands here.",
   in: "No calls received yet.", incoming: "No requests recorded yet.",
   talk: "No talk-back connections yet.",
-  video: "The video server has not written its log yet.",
+  viewers: "Nobody has watched live, or been turned away, yet.",
+  video: "Nothing here yet — the video server has not written its log, or nothing matches.",
 };
 const SEEN = {}, TAB = {};
 let VIEW = "all";
@@ -666,14 +701,16 @@ function every(ms, fn, pausable = true) {
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) renderTabs(); });
 
-/* The device's own logs (api/log_routes): `since` = nothing changed, nothing read. */
+/* The device's own logs (api/log_routes): `since` = nothing changed, nothing read.
+   `query` picks a view of one log (the video server's plain events). */
 const VER = {};
-async function deviceLog(name, limit) {
-  const r = await api(`/api/v1/logs/${name}?limit=${limit}`
-                      + (VER[name] ? `&since=${encodeURIComponent(VER[name])}` : ""));
+async function deviceLog(name, limit, query = "") {
+  const key = name + query;
+  const r = await api(`/api/v1/logs/${name}?limit=${limit}${query}`
+                      + (VER[key] ? `&since=${encodeURIComponent(VER[key])}` : ""));
   if (r.unchanged) return null;
-  VER[name] = r.version;
-  return r.entries || [];
+  VER[key] = r.version;
+  return r;
 }
 
 /* ---- app server: sent and received (the call log, two directions) ---- */
@@ -740,8 +777,9 @@ async function pollIn() {
 
 /* ---- every request into the device (logs/incoming.jsonl) ---- */
 async function pollIncoming() {
-  const list = await deviceLog("incoming", 80);
-  if (!list) return;
+  const r = await deviceLog("incoming", 80);
+  if (!r) return;
+  const list = r.entries || [];
   const failed = x => x.kind === "request" && x.status >= 400;
   const bad = list.filter(failed).length;
   paint("incoming", list, x => `${x.ts}|${x.kind}|${x.path || ""}`, (x, fresh) => {
@@ -804,17 +842,178 @@ async function pollTalk() {
      list.length && refused(list[0]));
 }
 
-/* ---- the video server's own log (mediamtx.log) ---- */
-async function pollVideo() {
-  const list = await deviceLog("mediamtx", 120);
-  if (!list) return;
-  const lvl = l => /\bERR\b|error|failed/i.test(l) ? "err" : /\bWAR\b|warn/i.test(l) ? "wrn" : "";
-  const bad = list.filter(x => lvl(x.line) === "err").length;
-  paint("video", list, x => x.line, x =>
-    `<div class="lg-line ${lvl(x.line)}">${csEsc(x.line)}</div>`,
-    list.length ? `${list.length} lines` + (bad ? ` · ${bad} errors` : "") : "",
-    list.length && lvl(list[0].line) === "err");
+/* ---- live viewers (logs/viewers.jsonl): who watched, who was turned away ---- */
+/* A refusal, and what the viewer's app must change (api/control_auth's reasons). */
+const WHY = {
+  "no access token": "No token was sent. The app must send Authorization: Bearer <streamToken> on its WHEP POST.",
+  "already used": "This token already started a stream. Every start, and every reconnect, needs a fresh token.",
+  "expired": "The token was past its exp. Ask the app server for one right before starting.",
+  "for another camera": "The token names a different camera (cam).",
+  "for another device": "The token is for a different device (aud).",
+  "signature does not match": "The seal does not match this device's key (was the key renewed since?).",
+  "not for live": "The token is not for live video (act).",
+  "issued in the future, or lives too long": "iat is in the future, or exp − iat is over 15 minutes.",
+};
+const WHERE = { internet: "over the internet", "internet (relayed)": "over the internet (relayed)",
+  hotspot: "on the device's hotspot", "home network": "on the home network",
+  "local network": "on a local network" };
+const spanTxt = s => s == null ? "" : s < 60 ? `${Math.round(s)} s`
+  : s < 3600 ? `${Math.floor(s / 60)} min${Math.round(s % 60) ? ` ${Math.round(s % 60)} s` : ""}`
+  : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+const viewerName = v => !v ? "unknown viewer (no readable token)" : v === "console" ? "this device's console" : v;
+
+function viewerRow(x, fresh) {
+  const room = [prettyValue(x.camera) || "?", "cam"];
+  const entry = { ...x, n: undefined, first: undefined };
+  const link = x.token_in === "link" ? `<div class="cs-warn">⚠ The token came in the link
+    (?access_token=). Send it as Authorization: Bearer instead.</div>` : "";
+  if (x.event === "refused") {
+    const why = WHY[x.reason];
+    return row({
+      fresh, ts: x.ts, tone: "err", tags: [room, x.page && ["PLAYER PAGE", "evt"]],
+      status: [`✗ REFUSED${x.n > 1 ? ` ×${x.n}` : ""}`, "cs-bad"], label: x.reason,
+      facts: [fact(csEsc(viewerName(x.viewer))), fact(x.n > 1 && `${hhmmss(x.first)} → ${hhmmss(x.ts)}`),
+              fact(x.n === 1 && x.session && `session ${csEsc(x.session)}`)],
+      extra: (why ? `<div class="cs-warn">${csEsc(why)}</div>` : "")
+        + (x.page ? `<div class="cs-warn">The video server's own player page was opened in a browser —
+            it then asks for a user name and password. Apps never use that page: WHEP with a token only.</div>` : "")
+        + link,
+      res: entry, io: ["", "LOG ENTRY"],
+    });
+  }
+  const now = x.event === "watching";
+  return row({
+    fresh, ts: x.started_at || x.ts, tone: now || x.connected ? "" : "queued",
+    tags: [room, now && ["LIVE NOW", "alert"]],
+    status: now ? ["● WATCHING", "cs-ok"] : x.connected ? ["✓ WATCHED", "cs-ok"]
+      : [`⚠ NO PICTURE${x.n > 1 ? ` ×${x.n}` : ""}`, "cs-wait"],
+    label: viewerName(x.viewer),
+    facts: [fact(x.n > 1 ? `${x.n} tries` : `${spanTxt(x.watched_secs)}${now ? " so far" : ""}`),
+            fact(!now && x.ended_at && `${hhmmss(x.n > 1 ? x.first : x.started_at)} → ${hhmmss(x.ended_at)}`),
+            fact(WHERE[x.network]),
+            fact(x.connected && `${x.sent_mb} MB sent`),
+            now && !x.connected ? `<span class="cs-wait">connecting…</span>` : "",
+            fact(!now && x.ended && `ended: ${csEsc(x.ended)}`),
+            fact(x.n === 1 && x.session && `session ${csEsc(x.session)}`)],
+    extra: (!now && !x.connected
+      ? `<div class="cs-warn">Let in, but the picture never started (${csEsc(x.ended || "ended")}).</div>` : "") + link,
+    res: entry, io: ["", "LOG ENTRY"],
+  });
 }
+
+async function pollViewers() {
+  const r = await deviceLog("viewers", 150);
+  if (!r) return;
+  const list = r.entries || [], rows = [];
+  /* An app retrying the same thing — refused for one reason, or let in to a camera that
+     never sent a picture — is one row, counted (newest first, so `first` walks back). */
+  const run = x => x.event === "refused" ? `r|${x.reason}|${x.camera}|${x.viewer}|${!!x.page}`
+    : x.event === "watched" && !x.connected ? `n|${x.ended}|${x.camera}|${x.viewer}` : null;
+  for (const x of list) {
+    const p = rows[rows.length - 1], k = run(x);
+    if (k && p && run(p) === k) {
+      p.n += 1; p.first = x.started_at || x.ts; continue;
+    }
+    rows.push({ ...x, n: 1, first: x.started_at || x.ts });
+  }
+  const count = (e, pic) => list.filter(x => x.event === e && (pic == null || !!x.connected === pic)).length;
+  const now = count("watching"), blank = count("watched", false);
+  paint("viewers", rows, x => `${x.event}|${x.session || ""}|${run(x) ? x.ts + "|" + x.n : ""}`,
+        viewerRow,
+        list.length ? `${now ? `${now} watching now · ` : ""}${count("watched", true)} watched · ${blank ? `${blank} without a picture · ` : ""}${count("refused")} refused` : "",
+        rows.length && rows[0].event === "refused");
+}
+
+/* ---- the video server (mediamtx.log): in plain words, or its own lines ---- */
+/* Plain: one event per happening (livestream/mediamtx_log_plain) — a camera
+   dropping and why, a viewing, viewers refused, a recording — what is happening
+   now on top, the routine lines counted underneath. Raw: its own lines. */
+const VS = { mode: "plain", kind: "all", find: "", data: null };
+try { VS.mode = localStorage.getItem("mon.video") === "raw" ? "raw" : "plain"; } catch (_) {}
+const VS_KINDS = [["all", "All"], ["problems", "Needs attention"], ["camera", "Cameras"],
+  ["viewer", "Viewers"], ["refused", "Refused"], ["recording", "Recordings"]];
+const VS_TAG = { camera: ["CAMERA", "cam"], viewer: ["VIEWER", "talk"], refused: ["REFUSED", "alert"],
+  offline: ["NO STREAM", "evt"], slow: ["SLOW", "evt"], recording: ["RECORDING", "snap"],
+  server: ["SERVER", "test"], other: ["LOG LINE", ""] };
+const VS_LEVEL = { ok: ["✓ OK", "cs-ok", ""], info: ["● INFO", "cs-info", "info"],
+  warn: ["⚠ ATTENTION", "cs-wait", "queued"], error: ["✗ PROBLEM", "cs-bad", "err"] };
+const vsProblem = e => e.level === "warn" || e.level === "error";
+const vsIs = (e, id) => id === "all" || (id === "problems" ? vsProblem(e)
+  : id === "refused" ? e.kind === "refused" || e.kind === "offline" : e.kind === id);
+const vsFound = text => !VS.find || String(text).toLowerCase().includes(VS.find);
+const vsLine = l => /\bERR\b|error|failed/i.test(l) ? "err" : /\bWAR\b|warn/i.test(l) ? "wrn" : "";
+const vsRow = (e, fresh) => {
+  const [txt, cls, tone] = VS_LEVEL[e.level] || VS_LEVEL.info;
+  return row({
+    fresh, ts: e.ts, tone,
+    tags: [VS_TAG[e.kind] || [String(e.kind).toUpperCase(), ""], e.room && [prettyValue(e.room), "cam"],
+           e.now && ["NOW", "alert"]],
+    status: [txt, cls], label: e.text,
+    facts: [fact(e.until && `${hhmmss(e.ts)} → ${hhmmss(e.until)}`),
+            fact(e.viewer && `viewer ${csEsc(e.viewer)}`),
+            fact(e.session && `session ${csEsc(e.session)}`)],
+    res: (e.raw || []).join("\n") + (e.more_lines ? `\n… and ${e.more_lines} more lines like these` : ""),
+    io: ["", "RAW LINES"],
+  });
+};
+
+function renderVideo() {
+  const r = VS.data;
+  if (!r) return;
+  const raw = VS.mode === "raw";
+  $("video-log").classList.toggle("mono", raw);
+  $("video-kinds").hidden = raw;
+  if (raw) {
+    const list = (r.entries || []).filter(x => vsFound(x.line));
+    const bad = list.filter(x => vsLine(x.line) === "err").length;
+    $("video-foot").textContent = "";
+    paint("video", list, x => x.line, x => `<div class="lg-line ${vsLine(x.line)}">${csEsc(x.line)}</div>`,
+          list.length ? `${list.length} lines` + (bad ? ` · ${bad} errors` : "") : "",
+          list.length && vsLine(list[0].line) === "err");
+    return;
+  }
+  const all = r.events || [];
+  $("video-kinds").innerHTML = VS_KINDS.map(([id, label]) => {
+    const n = all.filter(e => vsIs(e, id)).length;
+    return `<button class="vs-chip${VS.kind === id ? " on" : ""}${id === "problems" && n ? " bad" : ""}"
+      data-k="${id}">${label}<span class="n">${n}</span></button>`;
+  }).join("");
+  const routine = Object.entries(r.routine || {});
+  $("video-foot").textContent = r.lines ? `Read the last ${r.lines.toLocaleString()} lines (${hhmmss(r.from)} → `
+    + `${hhmmss(r.to)}).` + (routine.length ? ` Routine, not shown: ${routine.map(([w, n]) =>
+      `${n.toLocaleString()} × ${w}`).join(" · ")}. Raw shows every line.` : "") : "";
+  const list = all.filter(e => vsIs(e, VS.kind) && vsFound([e.text, e.room, e.viewer, e.session].join(" ")));
+  paint("video", list, e => `${e.kind}|${e.ts}|${e.room || ""}|${e.session || ""}|${e.text}`, vsRow,
+        all.length ? `${all.length} events · ${all.filter(vsProblem).length} need attention` : "",
+        all.some(e => e.now && e.level === "error"));
+}
+
+async function pollVideo() {
+  const plain = VS.mode === "plain";
+  const r = await deviceLog("mediamtx", plain ? 150 : 200, plain ? "&plain=1" : "");
+  if (!r) return;
+  VS.data = r;
+  renderVideo();
+}
+const markMode = () => [...$("video-mode").children]
+  .forEach(b => b.classList.toggle("on", b.dataset.m === VS.mode));
+markMode();
+$("video-mode").onclick = ev => {
+  const b = ev.target.closest("button");
+  if (!b || b.dataset.m === VS.mode) return;
+  VS.mode = b.dataset.m;
+  VS.data = null;
+  try { localStorage.setItem("mon.video", VS.mode); } catch (_) {}
+  markMode();
+  delete VER.mediamtx;                 // the other view's last answer is not this one's
+  delete VER["mediamtx&plain=1"];
+  pollVideo().catch(() => {});
+};
+$("video-kinds").onclick = ev => {
+  const b = ev.target.closest(".vs-chip");
+  if (b) { VS.kind = b.dataset.k; renderVideo(); }
+};
+$("video-find").oninput = ev => { VS.find = ev.target.value.trim().toLowerCase(); renderVideo(); };
 /* ---- recording on/off (disk saver) --------------------------------- */
 async function refreshRec() {
   let s;
@@ -895,6 +1094,7 @@ every(2000, pollOut);
 every(3000, pollIn);
 every(3000, pollIncoming);
 every(3000, pollTalk);
+every(3000, pollViewers);
 every(5000, pollVideo);
 </script>
 </body>

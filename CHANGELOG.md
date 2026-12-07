@@ -368,6 +368,26 @@ phase is listed here by its code as it lands.
   about every HLS request, and a live token starts ONE stream. The console's
   players ask for no stream without a token; the Video Console says "Sign in
   to watch live" and has no HLS fallback any more.
+- **3A — a record of who watched** (owner, 2026-12-07; security review: "no
+  record of who watched"). Every live viewer MediaMTX asks about is written to
+  `logs/viewers.jsonl`: who (the token's `sub`; `console` for the device's
+  own), which room, from when to when, over which network (never an
+  address), whether the picture started, how much was sent, how it ended —
+  and every viewer turned away, with the reason, also naming whose token it
+  was once its seal checked out. The end of a viewing is read from MediaMTX's
+  session list (only while anyone watches) and its log. Personal data: on the
+  device only, set apart with the care recipient's other logs on removal.
+  `GET /api/v1/logs/viewers`; a "Live viewers" card on the ui-testing monitor.
+- **3A — the video server's log in plain words, and kept a week** (owner,
+  2026-12-07). The monitor's video server card shows one event per happening
+  (`GET /api/v1/logs/mediamtx?plain=1`): a camera dropping and coming back
+  and why (scrambled data, unreachable, silent, password), quick drops
+  merged, a viewing with its viewer and network, refused viewers and
+  attempts on a camera that was not streaming grouped, recordings, a reader
+  falling behind; what is happening now on top, routine lines counted, the
+  raw lines one click away; filters, a search, and a Raw switch.
+  `mediamtx.log` is rotated past 5 MB to `.1` and `.2` (about a week), checked
+  once a minute, instead of being deleted at the next start.
 - **3B — the route list is off on every device** (owner, 2026-12-04).
   `/docs` and `/openapi.json` stand outside the sign-in gate, and jetson.env
   had them on, so anyone on the home network could read the device's whole

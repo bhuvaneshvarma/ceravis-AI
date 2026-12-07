@@ -407,6 +407,18 @@ def path_info(camera_id: str) -> dict | None:
     return _get_path(stream_path(camera_id))
 
 
+def webrtc_sessions() -> dict[str, dict] | None:
+    """Every live viewer MediaMTX serves now, by its session id: whether the
+    connection came up, the two ends' candidates, bytes sent. None = MediaMTX
+    did not answer (livestream.viewers follows each viewing with this)."""
+    try:
+        r = requests.get(_api("/webrtcsessions/list?itemsPerPage=1000"), timeout=_TIMEOUT)
+        items = r.json().get("items") if r.ok else None
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    return None if items is None else {str(i.get("id")): i for i in items if isinstance(i, dict)}
+
+
 def source_state(name: str) -> tuple[bool, str | None]:
     """(ready, video codec) of the path a reader is about to open.
 
