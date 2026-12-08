@@ -381,6 +381,15 @@ phase is listed here by its code as it lands.
   never the console's. The timeline's and camera control's answers are not
   signed. A browser may read the header (CORS). PTZ is unchanged (one token,
   every press, 1 minute).
+- **2C — a snapshot of a past instant finds its picture** (2026-12-08, the
+  app server's report). The index times a 5 s file by the clock, and the video
+  inside can stop short of that, jump while a camera drops, or still be being
+  written (bench: 11 of 30 LIVING ROOM, 8 of 30 LOUNGE files). An instant in
+  such a hole came back 404 "no footage" carrying ffmpeg's warnings. Now the
+  nearest real frame, at most 2 s away, with its own `timestamp` and
+  `deltaMs`; nothing near: 404 "no picture recorded at that instant"; nothing
+  recorded: "no footage recorded at that instant" as before. ffmpeg's words
+  go to the device log only.
 - **3A — PTZ takes a token, always** (owner, 2026-12-07, every device).
   `POST /api/v1/cameras/ptz` (move and revert) needs a valid `ptz` token for
   that camera (two-part stream token or JWT, `act` ptz, at most 1 minute,

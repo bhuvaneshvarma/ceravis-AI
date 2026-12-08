@@ -320,8 +320,12 @@ def recording_snapshot_endpoint(camera: str, request: Request,
     No `ts` (or a `ts` at ~now): the freshest LIVE frame — buffered when fresh
     (instant), else a one-shot grab off the backbone. A past `ts`: a frame-
     accurate still decoded from the recorded segment covering it — the returned
-    `timestamp` IS the requested one (exact match within the retention window;
-    404 where no footage exists).
+    `timestamp` IS the requested one (exact match within the retention window);
+    where the file's video stops short of that instant, the nearest real frame
+    (at most 2 s away) with its own `timestamp` and `deltaMs`. 404 "no footage
+    recorded at that instant" where nothing was recorded, "no picture recorded
+    at that instant" where no frame lies near it — fixed sentences, never
+    ffmpeg's.
 
     `format` (default "base64") -> a JSON body with the image inline as a
     data-URI (what the mobile app consumes); `format=jpeg` -> the raw JPEG bytes
@@ -383,7 +387,8 @@ def recording_snapshot_endpoint(camera: str, request: Request,
 
     # Default: JSON with the image as a base64 data-URI. `timestamp` is the
     # instant the frame represents; for a past `ts` it equals `requestedTimestamp`
-    # exactly (deltaMs 0) — the snapshot and the request line up.
+    # (deltaMs 0), or — in a hole in the file's video — the nearest frame's
+    # instant, deltaMs saying how far.
     b64 = base64.b64encode(snap.jpeg).decode("ascii")
     return JSONResponse({
         "cameraId": cam.camera_id,
