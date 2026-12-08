@@ -375,10 +375,12 @@ phase is listed here by its code as it lands.
   need a token of at most 1 minute, used once (its `jti`), or the device's
   own signed-in console, whatever `ACCESS_TOKENS` says. The snapshot's
   answer carries `X-Ceravis-Signature` = Base64(HMAC-SHA256(device key,
-  Base64(body + the token's `iat`))) — every answer after the token was
-  accepted, "no footage" too; never a refusal, never the console's. The
-  timeline's and camera control's answers are not signed. A browser may read
-  the header (CORS). PTZ is unchanged (one token, every press, 1 minute).
+  Base64(body + the token's `iat`))) — the `iat` inside the request's token
+  only, never a request header (`X-Ceravis-Timestamp` is not read) — every
+  answer after the token was accepted, "no footage" too; never a refusal,
+  never the console's. The timeline's and camera control's answers are not
+  signed. A browser may read the header (CORS). PTZ is unchanged (one token,
+  every press, 1 minute).
 - **3A — PTZ takes a token, always** (owner, 2026-12-07, every device).
   `POST /api/v1/cameras/ptz` (move and revert) needs a valid `ptz` token for
   that camera (two-part stream token or JWT, `act` ptz, at most 1 minute,

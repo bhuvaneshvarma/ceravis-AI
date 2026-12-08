@@ -148,9 +148,12 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #     X-Ceravis-Signature: Base64( HMAC-SHA256( device key as its text,
 #                                  Base64( reply body + the token's iat ) ) )
 # — the body byte for byte as sent (one line of compact JSON, or the JPEG),
-# the iat in decimal digits. Every answer after the token was accepted is
-# signed, "no footage" (404) and "no live frame" (503) too; a refusal of the
-# token is not, nor an answer to the device's own console (no token, no iat).
+# the iat in decimal digits: the iat INSIDE the request's token, and nothing
+# else — no header of the request (an X-Ceravis-Timestamp is not read), never
+# the device's clock (owner, 2026-12-08). Every answer after the token was
+# accepted is signed, "no footage" (404) and "no live frame" (503) too; a
+# refusal of the token is not, nor an answer to the device's own console (no
+# token, no iat).
 #
 # ACCESS_TOKENS (jetson.env) is the switch for every other action:
 #   off       the edge_id alone, as before (no token read)
@@ -464,9 +467,10 @@ ACCESS_NOTE = "ceravis.access"             # on the scope: how authorize decided
 def reply_signature(body: bytes, iat: int | float) -> str | None:
     """Base64( HMAC-SHA256( device key as its text, Base64( body + iat ) ) ):
     the seal on an answer, keyed like every edge <-> app server call
-    (integration.ceravis_api). `body` byte for byte as sent; `iat` the accepted
-    token's, in decimal digits (whole seconds). None while the device has no
-    key — then no token was accepted either."""
+    (integration.ceravis_api). `body` byte for byte as sent; `iat` the one
+    inside the accepted token, in decimal digits (whole seconds) — never a
+    request header or the clock. None while the device has no key — then no
+    token was accepted either."""
     from integration.ceravis_api import _edge_key
     key = _edge_key()
     if not key:

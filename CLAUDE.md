@@ -354,7 +354,9 @@ Pages under `edge/static` need no restart at all (served from disk).
   signed** (`control_auth.signed_reply`; not the timeline's, not camera
   control's — an action, answered at once; owner 2026-12-07/08):
   `X-Ceravis-Signature` = Base64(HMAC-SHA256(device key as its text,
-  Base64(the body byte for byte + the token's `iat` in decimal digits))) — on
+  Base64(the body byte for byte + the token's `iat` in decimal digits))) — the
+  `iat` inside the request's token only, never a request header
+  (`X-Ceravis-Timestamp` is not read) nor the clock (owner, 2026-12-08) — on
   every answer after the token was accepted (the 200, and a 400 / 404 / 503
   from the work), never on a refusal, never to the console (no token). The
   ui-testing consoles need the console sign-in for them, as for live video.

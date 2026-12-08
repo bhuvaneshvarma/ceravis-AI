@@ -40,6 +40,9 @@ the edge is held to the rule the app server will implement.
      through FastAPI itself: every answer after the token was accepted (a 404
      too), never a refusal, never the console's; the timeline's and camera
      control's never (owner, 2026-12-07/08), their tokens still used once.
+     The iat is the one INSIDE the request's token: an X-Ceravis-Timestamp
+     header (another second, or with milliseconds) changes nothing, and the
+     worked example given to the app server is pinned (owner, 2026-12-08).
 
     python tests/test_access_tokens.py
 """
@@ -861,12 +864,14 @@ app.include_router(camera_routes.router)
 
 
 def call(method: str, path: str, *, bearer: str | None = None, cookie: str | None = None,
-         query: str = "", body: dict | None = None) -> dict:
+         query: str = "", body: dict | None = None, headers: dict | None = None) -> dict:
     """One request through FastAPI itself (routing, parameters, its exception
     handling): status, headers, body bytes."""
     raw = json.dumps(body).encode() if body is not None else b""
-    s = scope(bearer=bearer, cookie=cookie, query=query,
-              headers=[(b"content-type", b"application/json")] if body is not None else [])
+    sent = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
+    if body is not None:
+        sent.append((b"content-type", b"application/json"))
+    s = scope(bearer=bearer, cookie=cookie, query=query, headers=sent)
     s.update({"method": method, "path": path, "raw_path": path.encode(), "root_path": "",
               "scheme": "http", "server": ("edge", 80), "asgi": {"version": "3.0"}, "http_version": "1.1"})
     out = {"body": b"", "headers": {}}
@@ -942,6 +947,36 @@ check("snapshot of an instant with no footage: 404, signed",
 r = call("GET", "/api/v1/recordings/LOUNGE/snapshot", bearer=one("snapshot", "LIVING_ROOM"))
 check("a snapshot token for another camera: 401, unsigned",
       r["status"] == 401 and SIG not in r["headers"])
+
+# The app server's question (2026-12-08): which "ts" is appended? The iat INSIDE
+# the request's token, nothing else (owner). An app server's token is often made
+# a few seconds before the call; an X-Ceravis-Timestamp it sends (the call's own
+# second, or with milliseconds) is not read.
+PAST = "ts=2026-01-01T00:00:00%2B05:30"
+NO_FOOTAGE = b'{"detail":"no footage recorded at that instant"}'
+for query in ("", PAST):
+    for stamp in (None, "{now:.0f}", "{now:.3f}"):
+        made = int(time.time()) - 7
+        tok = token(act="snapshot", cam="LOUNGE", iat=made, exp=made + 60, jti=secrets.token_hex(16))
+        sent = {"X-Ceravis-Timestamp": stamp.format(now=time.time())} if stamp else {}
+        r = call("GET", "/api/v1/recordings/LOUNGE/snapshot", bearer=tok, query=query, headers=sent)
+        check(f"{'a past instant (404)' if query else 'now (200)'}, X-Ceravis-Timestamp "
+              f"{sent.get('X-Ceravis-Timestamp', 'absent')}: signed over the TOKEN's iat only",
+              r["status"] == (404 if query else 200) and signed_by_rule(r, tok)
+              and all(r["headers"][SIG] != rule(r["body"], v) for v in sent.values()))
+
+# The worked example for the app server (docs, 6.2): the DUMMY key, a snapshot
+# token made at 1796641200, an instant with no footage — every value fixed.
+ex = stream(act="snapshot", cam="LOUNGE", iat=IAT, exp=IAT + 60, jti="0f1e2d3c4b5a69788796a5b4c3d2e1f0")
+r = at(IAT + 1, lambda: call("GET", "/api/v1/recordings/LOUNGE/snapshot", bearer=ex, query=PAST,
+                             headers={"X-Ceravis-Timestamp": f"{IAT + 1}.250"}))
+check("the worked example (dummy key, iat 1796641200, the 48-byte 'no footage' body): "
+      "message eyJkZXRh…MTc5NjY0MTIwMA==, signature 7DLFIbIr…Q+j6tM=",
+      r["status"] == 404 and r["body"] == NO_FOOTAGE
+      and base64.b64encode(NO_FOOTAGE + b"1796641200").decode()
+      == "eyJkZXRhaWwiOiJubyBmb290YWdlIHJlY29yZGVkIGF0IHRoYXQgaW5zdGFudCJ9MTc5NjY0MTIwMA=="
+      and r["headers"].get(SIG) == "7DLFIbIrU+VEt/KOhZjdiylLZfHMfwBW3SAuOQ+j6tM=" == rule(NO_FOOTAGE, IAT),
+      f"{r['status']} {r['headers'].get(SIG)}")
 
 ctl = one("control", "LOUNGE")
 r = call("POST", "/api/v1/cameras/control", bearer=ctl, body={"cameraLabel": "LOUNGE", "action": "restart"})
