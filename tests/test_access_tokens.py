@@ -24,6 +24,8 @@ the edge is held to the rule the app server will implement.
   5. the routes: playback carries a link token onto its segments; PTZ and
      talk-back refuse a bad token with the right answer; PTZ takes a token
      always (3c): move and revert of its camera, reusable until exp, 1 min;
+     the timeline, the snapshot and camera control take one always (3d): ONE
+     call per token, 1 min;
   6. a refusal repeated within a minute is counted every time, logged once;
   7. the app server's stream token (two parts: base64url(payload) "." hex
      HMAC-SHA256(device key, part 1)): live video opens with it, by Bearer or
@@ -32,7 +34,12 @@ the edge is held to the rule the app server will implement.
   8. a token is good until its exp and never from that second on (no grace),
      for both forms; a live token starts ONE stream (MediaMTX's hook refuses
      it as used the second time); a one-time token's jti is forgotten once it
-     has expired.
+     has expired;
+  9. the snapshot's answer is signed — Base64(HMAC-SHA256(device key,
+     Base64(body + the token's iat))), checked by this test's own code —
+     through FastAPI itself: every answer after the token was accepted (a 404
+     too), never a refusal, never the console's; the timeline's and camera
+     control's never (owner, 2026-12-07/08), their tokens still used once.
 
     python tests/test_access_tokens.py
 """
@@ -42,6 +49,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import inspect
 import json
 import os
 import secrets
@@ -252,7 +260,8 @@ check("a talk token for another room does not open this one",
       allow(scope(bearer=token(act="talk", cam="LOUNGE", exp=int(time.time()) + 60)),
             "talk", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED))
 check("/system/health names the actions that take a token always",
-      ca.access_report()["always"] == ["live", "ptz", "talk"], str(ca.access_report()["always"]))
+      ca.access_report()["always"] == ["live", "control", "ptz", "snapshot", "talk", "timeline"],
+      str(ca.access_report()["always"]))
 
 print("\n3c. PTZ: a token always, whatever the switch")
 for switch in ("off", "optional", "required"):
@@ -282,13 +291,51 @@ check("a ptz token over 1 minute is refused (1 minute exactly is fine)",
       and allow(scope(bearer=token(act="ptz", cam="LIVING_ROOM", exp=int(time.time()) + 60,
                                    iat=int(time.time()))), "ptz", camera="LIVING_ROOM") == "token")
 from talkback.sessions import IDLE_CLOSE_SECS                       # noqa: E402
-check("the owner's numbers (2026-12-07): ptz token 1 min (reusable), talk token 2 min (once), "
-      "the room held 5 s after speech, an idle talk socket closed after 60 s",
-      ca._LIFE_SECS_FOR == {"talk": 120, "ptz": 60} and settings.talkback_floor_hold_secs == 5
-      and IDLE_CLOSE_SECS == 60,
+check("the owner's numbers (2026-12-07): ptz token 1 min (reusable), timeline / snapshot / control "
+      "1 min (once), talk token 2 min (once), the room held 5 s after speech, an idle talk socket "
+      "closed after 60 s",
+      ca._LIFE_SECS_FOR == {"talk": 120, "ptz": 60, "timeline": 60, "snapshot": 60, "control": 60}
+      and settings.talkback_floor_hold_secs == 5 and IDLE_CLOSE_SECS == 60,
       f"{ca._LIFE_SECS_FOR} hold={settings.talkback_floor_hold_secs} idle={IDLE_CLOSE_SECS}")
-check("camera control keeps the switch (optional: the edge_id alone still works)",
-      allow(scope(), "control", camera="LIVING_ROOM") == "edge_id")
+
+print("\n3d. timeline, snapshot, camera control: a token always, ONE call per token, 1 minute")
+
+
+def one(action, cam=None, life=60, **over):
+    """A fresh one-call token for `action` (its own jti)."""
+    now = int(time.time())
+    return token(act=action, cam=cam, iat=now, exp=now + life, jti=secrets.token_hex(16), **over)
+
+
+for action, cam in (("timeline", None), ("snapshot", "LIVING_ROOM"), ("control", "LIVING_ROOM")):
+    for switch in ("off", "optional", "required"):
+        settings.access_tokens = switch
+        check(f"{switch}: {action} without a token -> 401 'access token required' (never the edge_id alone)",
+              allow(scope(), action, camera=cam, once=True) == (401, ca.TOKEN_REQUIRED))
+        check(f"{switch}: the device's own signed-in console still gets the {action} (its session)",
+              allow(scope(cookie=console), action, camera=cam, once=True) == "session")
+    settings.access_tokens = "optional"
+    used = one(action, cam)
+    check(f"{action}: a token opens ONE call; the same token again -> 401",
+          allow(scope(bearer=used), action, camera=cam, once=True) == "token"
+          and allow(scope(bearer=used), action, camera=cam, once=True) == (401, ca.TOKEN_REFUSED))
+    check(f"{action}: a token over 1 minute is refused (1 minute exactly is fine)",
+          allow(scope(bearer=one(action, cam, life=61)), action, camera=cam, once=True) == (401, ca.TOKEN_REFUSED)
+          and allow(scope(bearer=one(action, cam)), action, camera=cam, once=True) == "token")
+    check(f"{action}: a token without a jti is refused (it could not be used only once)",
+          allow(scope(bearer=token(act=action, cam=cam, exp=int(time.time()) + 60)), action,
+                camera=cam, once=True) == (401, ca.TOKEN_REFUSED))
+check("a playback token opens no timeline, a live token no snapshot, a ptz token no camera control",
+      allow(scope(bearer=one("playback")), "timeline", once=True) == (401, ca.TOKEN_REFUSED)
+      and allow(scope(bearer=one("live", "LIVING_ROOM")), "snapshot", camera="LIVING_ROOM", once=True)
+      == (401, ca.TOKEN_REFUSED)
+      and allow(scope(bearer=one("ptz", "LIVING_ROOM")), "control", camera="LIVING_ROOM", once=True)
+      == (401, ca.TOKEN_REFUSED))
+check("a snapshot or control token for another camera does not open this one",
+      allow(scope(bearer=one("snapshot", "LOUNGE")), "snapshot", camera="LIVING_ROOM", once=True)
+      == (401, ca.TOKEN_REFUSED)
+      and allow(scope(bearer=one("control", "LOUNGE")), "control", camera="LIVING_ROOM", once=True)
+      == (401, ca.TOKEN_REFUSED))
 
 
 # --------------------------------------------------------------------------
@@ -549,6 +596,12 @@ check("talk-back takes the same two-part token (act talk): in the link once, the
       == (401, ca.TOKEN_REFUSED))
 check("...and as Authorization: Bearer (a native app's socket)",
       allow(scope(bearer=stream(act="talk")), "talk", camera="LIVING_ROOM", once=True) == "token")
+bare = b64(json.dumps({"aud": ME, "act": "ptz", "cam": "LIVING_ROOM", "iat": int(time.time()),
+                       "exp": int(time.time()) + 60}, separators=(",", ":")).encode())
+bare += "." + hmac.new(DEVICE_KEY.encode(), bare.encode(), hashlib.sha256).hexdigest()
+check("PTZ takes the two-part token with only aud, act, cam, iat, exp (no jti, no sub): every press "
+      "for its minute",
+      [allow(scope(bearer=bare), "ptz", camera="LIVING_ROOM") for _ in range(3)] == ["token"] * 3)
 check("...a two-part talk token over 2 minutes is refused",
       allow(scope(bearer=stream(act="talk", exp=int(time.time()) + 180)), "talk",
             camera="LIVING_ROOM", once=True) == (401, ca.TOKEN_REFUSED))
@@ -635,6 +688,172 @@ check("a one-time talk token: once before exp; at exp refused as expired, and it
       and at(T + 90, lambda: ca.verify_token(token(act="talk", jti="j-next", iat=T + 80, exp=T + 150),
                                             "talk", once=True)) is not None
       and "j-exp" not in ca._used)
+
+
+# --------------------------------------------------------------------------
+print("\n9. the signed answer: the snapshot — not the timeline, not camera control (owner, 2026-12-07/08)")
+import types                                                         # noqa: E402
+from datetime import timedelta                                       # noqa: E402
+
+from fastapi import FastAPI                                          # noqa: E402
+
+from common import clock                                              # noqa: E402
+from recording.snapshot import SnapshotError                         # noqa: E402
+
+
+def rule(body: bytes, iat: int, key: str = DEVICE_KEY) -> str:
+    """The written rule, by this test's own code: Base64( HMAC-SHA256( device
+    key as its text, Base64( body + iat ) ) )."""
+    message = base64.b64encode(body + str(iat).encode("ascii"))
+    return base64.b64encode(hmac.new(key.encode(), message, hashlib.sha256).digest()).decode()
+
+
+IAT = 1796641200                                  # 2026-12-07 16:30:00 IST: the doc's samples
+CONTROL_BODY = b'{"status":"restarted","action":"restart","camera_id":"LOUNGE","cameraLabel":"LOUNGE"}'
+SNAPSHOT_BODY = (b'{"cameraId":"LOUNGE","label":"LOUNGE","source":"recording","timestamp":"2026-12-07T08:28:00+05:30",'
+                 b'"requestedTimestamp":"2026-12-07T08:28:00+05:30","deltaMs":0,"format":"jpeg","width":2560,'
+                 b'"height":1440,"bytes":187752,"image":"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ"}')
+check("the rule's known answer (dummy key, iat 1796641200) — the edge signs the same",
+      rule(SNAPSHOT_BODY, IAT) == "HP3J7LokkY4WGhqkEXfJzugRDUqtOUxhZmDH4qvLCf4="
+      and ca.reply_signature(SNAPSHOT_BODY, IAT) == rule(SNAPSHOT_BODY, IAT))
+
+# The routes' own surroundings, stood in for: one camera (LOUNGE) with one
+# stretch of footage, a live frame, a camera that restarts.
+LOUNGE = types.SimpleNamespace(camera_id="LOUNGE", camera_name="LOUNGE")
+
+
+def resolve(camera):
+    if ca.canon(camera) != "LOUNGE":
+        raise HTTPException(404, f"no camera for '{camera}'")
+    return LOUNGE
+
+
+recording_routes._resolve_camera = resolve
+recording_routes.CameraConfig = lambda: types.SimpleNamespace(get_all=lambda: [LOUNGE])
+_end = clock.now() - timedelta(minutes=5)
+recording_routes.recording_index.ranges = lambda path: [(_end - timedelta(seconds=53.8), _end)]
+FRAME = b"\xff\xd8 a jpeg \xff\xd9"
+recording_routes.recording_snapshot.live_snapshot = lambda *a, **k: types.SimpleNamespace(
+    time=clock.now(), source="buffer", jpeg=FRAME, width=2, height=2)
+
+
+def no_footage(*a, **k):
+    raise SnapshotError("no footage recorded at that instant")
+
+
+recording_routes.recording_snapshot.archive_snapshot = no_footage
+camera_routes._camera_by_label = lambda label: LOUNGE if ca.canon(label) == "LOUNGE" else None
+camera_routes._apply_camera_action = lambda request, cam, action: action != "stop"
+
+app = FastAPI()
+app.include_router(recording_routes.router)
+app.include_router(camera_routes.router)
+
+
+def call(method: str, path: str, *, bearer: str | None = None, cookie: str | None = None,
+         query: str = "", body: dict | None = None) -> dict:
+    """One request through FastAPI itself (routing, parameters, its exception
+    handling): status, headers, body bytes."""
+    raw = json.dumps(body).encode() if body is not None else b""
+    s = scope(bearer=bearer, cookie=cookie, query=query,
+              headers=[(b"content-type", b"application/json")] if body is not None else [])
+    s.update({"method": method, "path": path, "raw_path": path.encode(), "root_path": "",
+              "scheme": "http", "server": ("edge", 80), "asgi": {"version": "3.0"}, "http_version": "1.1"})
+    out = {"body": b"", "headers": {}}
+    given = []
+
+    async def receive():
+        if given:
+            return {"type": "http.disconnect"}
+        given.append(1)
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    async def send(m):
+        if m["type"] == "http.response.start":
+            out["status"] = m["status"]
+            out["headers"] = {k.decode().lower(): v.decode() for k, v in m["headers"]}
+        elif m["type"] == "http.response.body":
+            out["body"] += m.get("body", b"")
+
+    asyncio.run(app(s, receive, send))
+    return out
+
+
+def iat_of(tok: str) -> int:
+    payload = tok.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["iat"]
+
+
+def signed_by_rule(r: dict, tok: str) -> bool:
+    return r["headers"].get("x-ceravis-signature") == rule(r["body"], iat_of(tok))
+
+
+SIG = "x-ceravis-signature"
+settings.access_tokens = "optional"
+tl = one("timeline")
+r = call("GET", "/api/v1/recordings/timeline", bearer=tl)
+check("timeline with a token: 200, the answer as before, NOT signed (owner, 2026-12-07)",
+      r["status"] == 200 and json.loads(r["body"])["camera_count"] == 1 and SIG not in r["headers"],
+      f"{r['status']} {r['headers'].get(SIG)}")
+r2 = call("GET", "/api/v1/recordings/timeline", bearer=tl)
+check("...the same token again: 401 'access token not valid', unsigned",
+      r2["status"] == 401 and json.loads(r2["body"]) == {"detail": ca.TOKEN_REFUSED} and SIG not in r2["headers"])
+r = call("GET", "/api/v1/recordings/timeline")
+check("...no token: 401 'access token required', unsigned (whatever ACCESS_TOKENS says)",
+      r["status"] == 401 and json.loads(r["body"]) == {"detail": ca.TOKEN_REQUIRED} and SIG not in r["headers"])
+r = call("GET", "/api/v1/recordings/timeline", cookie=console)
+check("...the device's own signed-in console: 200, the same answer",
+      r["status"] == 200 and json.loads(r["body"])["camera_count"] == 1 and SIG not in r["headers"])
+one_cam = one("timeline", "LOUNGE")
+r = call("GET", "/api/v1/recordings/LOUNGE/timeline", bearer=one_cam)
+check("one camera's timeline: 200, not signed; its token opens ONE call",
+      r["status"] == 200 and json.loads(r["body"])["camera_id"] == "LOUNGE" and SIG not in r["headers"]
+      and call("GET", "/api/v1/recordings/LOUNGE/timeline", bearer=one_cam)["status"] == 401)
+r = call("GET", "/api/v1/recordings/KITCHEN/timeline", bearer=one("timeline", "KITCHEN"))
+check("...an unknown camera: 404, as before, not signed",
+      r["status"] == 404 and json.loads(r["body"]) == {"detail": "no camera for 'KITCHEN'"}
+      and SIG not in r["headers"])
+
+snap = one("snapshot", "LOUNGE")
+r = call("GET", "/api/v1/recordings/LOUNGE/snapshot", bearer=snap, query="quality=50")
+check("snapshot now, JSON: 200, the picture inline, signed by the rule",
+      r["status"] == 200 and json.loads(r["body"])["image"].startswith("data:image/jpeg;base64,")
+      and r["headers"].get("cache-control") == "no-store" and signed_by_rule(r, snap))
+snap = one("snapshot", "LOUNGE")
+r = call("GET", "/api/v1/recordings/LOUNGE/snapshot", bearer=snap, query="format=jpeg")
+check("snapshot now, format=jpeg: the JPEG bytes as sent, signed by the rule (its X-Snapshot-* kept)",
+      r["status"] == 200 and r["body"] == FRAME and r["headers"].get("x-snapshot-source") == "buffer"
+      and signed_by_rule(r, snap))
+snap = one("snapshot", "LOUNGE")
+r = call("GET", "/api/v1/recordings/LOUNGE/snapshot", bearer=snap, query="ts=2026-01-01T00:00:00%2B05:30")
+check("snapshot of an instant with no footage: 404, signed",
+      r["status"] == 404 and json.loads(r["body"]) == {"detail": "no footage recorded at that instant"}
+      and signed_by_rule(r, snap))
+r = call("GET", "/api/v1/recordings/LOUNGE/snapshot", bearer=one("snapshot", "LIVING_ROOM"))
+check("a snapshot token for another camera: 401, unsigned",
+      r["status"] == 401 and SIG not in r["headers"])
+
+ctl = one("control", "LOUNGE")
+r = call("POST", "/api/v1/cameras/control", bearer=ctl, body={"cameraLabel": "LOUNGE", "action": "restart"})
+check("camera control: 200, the answer as before, NOT signed (owner, 2026-12-08)",
+      r["status"] == 200 and r["body"] == CONTROL_BODY and SIG not in r["headers"], r["body"][:90].decode())
+r = call("POST", "/api/v1/cameras/control", bearer=ctl, body={"cameraLabel": "LOUNGE", "action": "restart"})
+check("...the same token again: 401, nothing restarted",
+      r["status"] == 401 and json.loads(r["body"]) == {"detail": ca.TOKEN_REFUSED})
+r = call("POST", "/api/v1/cameras/control", bearer=one("control", "LOUNGE"),
+         body={"cameraLabel": "LOUNGE", "action": "stop"})
+check("...a stop that failed: 409, as before, not signed",
+      r["status"] == 409 and json.loads(r["body"]) == {"detail": "camera stop failed for LOUNGE"}
+      and SIG not in r["headers"])
+r = call("POST", "/api/v1/cameras/control", cookie=console, body={"cameraLabel": "LOUNGE", "action": "restart"})
+check("...the device's own console: 200, no token needed",
+      r["status"] == 200 and r["body"] == CONTROL_BODY and SIG not in r["headers"])
+
+check("a signature belongs to its token's iat: the same body under another iat does not check",
+      rule(SNAPSHOT_BODY, IAT) != rule(SNAPSHOT_BODY, IAT + 1))
+params = inspect.signature(recording_routes.recording_snapshot_endpoint).parameters
+check("FastAPI reads the signed route's own parameters, types resolved (an older FastAPI too)",
+      params["quality"].annotation is int and params["request"].annotation is Request)
 
 print()
 if FAILURES:

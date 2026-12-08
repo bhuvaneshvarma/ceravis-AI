@@ -30,8 +30,10 @@ recording on/off switch:
     GET  /api/v1/recordings/state
     POST /api/v1/recordings/toggle
 
-Each request carries this device's edgeId, verified against the provisioned one
-(api/control_auth) — like PTZ, and with NO token. The {camera} slot accepts
+Each request carries this device's edgeId, verified against the provisioned one,
+and an access token (api/control_auth.authorize) — like PTZ. The timeline and
+the snapshot take theirs always and use it once; the snapshot's answer is
+signed (control_auth.signed_reply). The {camera} slot accepts
 EITHER the camera_id OR the same CameraName label PTZ takes (KITCHEN, LIVING_ROOM,
 …) — one addressing rule everywhere. A timestamp is read exactly as sent; a naive
 value is edge-local time (common.clock).
@@ -45,7 +47,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from api.control_auth import authorize
+from api.control_auth import authorize, signed_reply
 from common import clock
 from config.settings import settings
 from config.camera_config import CameraConfig
@@ -166,7 +168,7 @@ def recording_timeline_all(request: Request, edge_id: str | None = None):
 
     `label` on each entry is what you pass back as `cameraLabel` / `{camera}` to
     playback, snapshot and PTZ — one addressing rule everywhere."""
-    authorize(request.scope, "playback", edge_id)
+    authorize(request.scope, "timeline", edge_id, once=True)
     now, window_start = _window()
     cameras = [_camera_timeline(cam, window_start)
                for cam in sorted(CameraConfig().get_all(),
@@ -191,7 +193,7 @@ def recording_timeline(camera: str, request: Request, edge_id: str | None = None
     the rolling window (oldest aged out, newest added).
 
     Drop the `{camera}` segment to get every camera in one response instead."""
-    authorize(request.scope, "playback", edge_id, camera)
+    authorize(request.scope, "timeline", edge_id, camera, once=True)
     cam = _resolve_camera(camera)
     now, window_start = _window()
     return {
@@ -304,6 +306,7 @@ def _parse_ts(ts: str) -> datetime:
 
 
 @router.get("/{camera}/snapshot")
+@signed_reply
 def recording_snapshot_endpoint(camera: str, request: Request,
                                 edge_id: str | None = None,
                                 ts: str | None = None, quality: int = 80,
@@ -326,11 +329,11 @@ def recording_snapshot_endpoint(camera: str, request: Request,
     Either way the instant the frame represents is on the SAME device clock the
     camera OSD is disciplined to, so the reported time matches the pixels.
 
-    Addressing (camera_id OR the PTZ-style label) and auth (the edgeId match and
-    an access token: `live` for now, `playback` for an earlier instant) are
-    identical to playback and PTZ — one rule everywhere."""
-    # Now = a live still; an earlier instant = playback.
-    authorize(request.scope, "live" if ts is None else "playback", edge_id, camera)
+    Addressing (camera_id OR the PTZ-style label) is identical to playback and
+    PTZ. Auth: the edgeId match and a `snapshot` token for this camera — now or
+    an earlier instant — always, used once; the answer is signed
+    (control_auth.signed_reply)."""
+    authorize(request.scope, "snapshot", edge_id, camera, once=True)
     cam = _resolve_camera(camera)
     quality = max(1, min(100, int(quality)))
 

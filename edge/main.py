@@ -209,10 +209,10 @@ app.add_middleware(
     CORSMiddleware, allow_origins=_cors_origins(), allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
     # Custom response headers a browser/webview caller must be able to READ
-    # cross-origin — the snapshot's real instant + source (native apps ignore
-    # CORS, but a JS/webview client can't see these without this).
+    # cross-origin — the snapshot's real instant, source and signature (native
+    # apps ignore CORS, but a JS/webview client can't see these without this).
     expose_headers=["X-Snapshot-Time", "X-Snapshot-Source",
-                    "X-Requested-Time", "X-Snapshot-Delta-Ms"],
+                    "X-Requested-Time", "X-Snapshot-Delta-Ms", "X-Ceravis-Signature"],
 )
 
 

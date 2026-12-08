@@ -20,8 +20,10 @@ minutes. One place, so every control endpoint authenticates identically — see
 """
 
 import base64
+import functools
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import secrets
@@ -31,6 +33,7 @@ from collections import Counter
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Body, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 from config.account_config import effective_edge_id
 from config.settings import settings
@@ -103,10 +106,13 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # — keyed with the device key itself (its 64 characters as text). Both forms
 # end in the same checks below; only how the seal is made differs.
 #
-#   act   live | playback | ptz | control | talk | talk-setup  (one, or a list)
+#   act   live | playback | timeline | snapshot | ptz | control | talk |
+#         talk-setup  (one, or a list)
 #   cam   optional: the one camera it opens ("*" or absent = any)
-#   exp   at most 15 minutes after iat; ptz: 1 minute; talk: 2 minutes
-#   jti   the token's own number: a live or talk token is used ONCE
+#   exp   at most 15 minutes after iat; timeline, snapshot, control, ptz:
+#         1 minute; talk: 2 minutes
+#   jti   the token's own number: a live, talk, timeline, snapshot or control
+#         token is used ONCE
 #
 # The token's life, not the stream's (owner, 2026-12-04): a token is good from
 # iat until its exp and never from that second on — no grace after it, the
@@ -129,8 +135,22 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #
 # So does PTZ (owner, 2026-12-07): turning a camera away blinds the fall
 # watch. A `ptz` token opens move AND revert of its camera, for every press
-# until its exp (at most 1 minute, owner 2026-12-07) — a carer presses many
-# times in one view, so it is not used up; the app asks a fresh one each minute; the device's own signed-in console needs none.
+# until its exp (at most 1 minute) — a carer presses many times in one view,
+# so it is not used up; the app asks a fresh one each minute. The device's own
+# signed-in console needs none.
+#
+# So do the timeline, the snapshot and camera control (owner, 2026-12-07).
+# Each is ONE request, so its token — `timeline`, `snapshot` (a live or a past
+# still), `control` — opens one call: used ONCE (its jti), at most 1 minute.
+# Only the snapshot's answer is SIGNED for the app server (owner: not the
+# timeline's; not camera control's — an action, answered at once), keyed with
+# the device key the way every edge <-> app server call is (`signed_reply`):
+#     X-Ceravis-Signature: Base64( HMAC-SHA256( device key as its text,
+#                                  Base64( reply body + the token's iat ) ) )
+# — the body byte for byte as sent (one line of compact JSON, or the JPEG),
+# the iat in decimal digits. Every answer after the token was accepted is
+# signed, "no footage" (404) and "no live frame" (503) too; a refusal of the
+# token is not, nor an answer to the device's own console (no token, no iat).
 #
 # ACCESS_TOKENS (jetson.env) is the switch for every other action:
 #   off       the edge_id alone, as before (no token read)
@@ -142,14 +162,15 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # A refusal is one fixed 401 sentence; the reason is logged on the device only.
 # ---------------------------------------------------------------------------
 _MAX_LIFE_SECS = 15 * 60
-_LIFE_SECS_FOR = {"talk": 2 * 60, "ptz": 60}      # the rest: _MAX_LIFE_SECS
+_LIFE_SECS_FOR = {"talk": 2 * 60, "ptz": 60,      # the rest: _MAX_LIFE_SECS
+                  "timeline": 60, "snapshot": 60, "control": 60}
 _LEEWAY_SECS = 60.0                        # for iat only: the issuer's clock a little ahead
 _KEY_LABEL = b"ceravis-access-v1"
 TOKEN_REFUSED = "access token not valid"
 TOKEN_REQUIRED = "access token required"
 # Actions that take a token always, whatever ACCESS_TOKENS says (live is
 # MediaMTX's hook, media_decision, and has no other way in).
-ALWAYS_TOKEN = frozenset({"talk", "ptz"})
+ALWAYS_TOKEN = frozenset({"talk", "ptz", "timeline", "snapshot", "control"})
 
 
 class TokenError(Exception):
@@ -349,10 +370,11 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
     token = token_of(scope)
     if token:
         try:
-            verify_token(token, action, camera, once=once)
+            claims = verify_token(token, action, camera, once=once)
         except TokenError as exc:
             _refused(action, str(exc))
             raise HTTPException(401, TOKEN_REFUSED) from None
+        scope[_ACCEPTED] = claims                  # signed_reply signs with its iat
         _count(action, "token")
         return "token"
     if _signed_in_here(scope):
@@ -363,6 +385,59 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
         raise HTTPException(401, TOKEN_REQUIRED)
     _count(action, "edge_id")
     return "edge_id"
+
+
+# ---- the signed answer: the snapshot (owner, 2026-12-07/08) -----------------
+SIGNATURE_HEADER = "X-Ceravis-Signature"
+_ACCEPTED = "ceravis.access_claims"        # on the scope: the token authorize let in
+
+
+def reply_signature(body: bytes, iat: int | float) -> str | None:
+    """Base64( HMAC-SHA256( device key as its text, Base64( body + iat ) ) ):
+    the seal on an answer, keyed like every edge <-> app server call
+    (integration.ceravis_api). `body` byte for byte as sent; `iat` the accepted
+    token's, in decimal digits (whole seconds). None while the device has no
+    key — then no token was accepted either."""
+    from integration.ceravis_api import _edge_key
+    key = _edge_key()
+    if not key:
+        return None
+    message = base64.b64encode(body + str(int(iat)).encode("ascii"))
+    return base64.b64encode(hmac.new(key.encode("utf-8"), message, hashlib.sha256).digest()).decode("ascii")
+
+
+def signed_reply(route):
+    """A route whose answer is signed when a token let it in (the snapshot).
+    Its result — or an HTTPException raised AFTER the token was accepted —
+    goes out as the JSON FastAPI would send anyway, with
+    X-Ceravis-Signature. A refusal of the token itself (raised by authorize,
+    before acceptance) goes out unsigned, and so does an answer to the device's
+    own console (let in by its session: no token, no iat). The route takes
+    `request: Request`."""
+    @functools.wraps(route)
+    def wrapper(*args, **kwargs):
+        scope = kwargs["request"].scope
+        try:
+            result = route(*args, **kwargs)
+        except HTTPException as exc:
+            if _ACCEPTED not in scope:
+                raise
+            result = JSONResponse({"detail": exc.detail}, status_code=exc.status_code,
+                                  headers=exc.headers)
+        claims = scope.get(_ACCEPTED)
+        if claims is None:
+            return result
+        if not isinstance(result, Response):
+            result = JSONResponse(result)
+        signature = reply_signature(result.body, claims["iat"])
+        if signature:
+            result.headers[SIGNATURE_HEADER] = signature
+        return result
+
+    # FastAPI reads the route's own parameters off this, types resolved where the
+    # route was written (its module may use `from __future__ import annotations`).
+    wrapper.__signature__ = inspect.signature(route, eval_str=True)
+    return wrapper
 
 
 def media_decision(request: dict) -> bool:

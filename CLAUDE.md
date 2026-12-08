@@ -289,8 +289,10 @@ Pages under `edge/static` need no restart at all (served from disk).
 - The token: a JWT, HS256, key = HMAC-SHA256(device key, "ceravis-access-v1")
   (32 bytes) — the app server already holds every device's key, so nothing is
   fetched and nothing is called back. Claims: `aud` = deviceId, `act` = live |
-  playback | ptz | control | talk | talk-setup (one or a list), `cam` optional,
-  `iat`, `exp` (≤ 15 min; ptz ≤ 1 min; talk ≤ 2 min and `jti` used once), `sub`. Carried as
+  playback | timeline | snapshot | ptz | control | talk | talk-setup (one or a
+  list), `cam` optional, `iat`, `exp` (≤ 15 min; timeline, snapshot, control,
+  ptz ≤ 1 min; talk ≤ 2 min), `jti` (used once by live, talk, timeline,
+  snapshot and control), `sub`. Carried as
   `Authorization: Bearer`, or `?access_token=` (a WebSocket; a recordings
   playlist passes it on to its segments). A refusal is one fixed 401 sentence.
 - The app server's **stream token** (owner, 2026-12-04; what it issues today)
@@ -339,8 +341,21 @@ Pages under `edge/static` need no restart at all (served from disk).
   (`ALWAYS_TOKEN`). Refused: 401 `access token required` / `access token not
   valid`, logged on the PTZ log. The LAN setup pad (`/cameras/{id}/ptz`, behind
   the console sign-in) is unchanged.
-- `ACCESS_TOKENS` (jetson.env), every OTHER action (recordings and the live
-  picture, camera control, talk-back setup): off | optional (default) |
+- **The timeline, the snapshot and camera control take a token, always, ONE
+  call per token** (owner, 2026-12-07): `GET /recordings/timeline` and
+  `/recordings/{cam}/timeline` (`act` timeline), `GET /recordings/{cam}/snapshot`
+  now or at `ts` (`act` snapshot), `POST /cameras/control` (`act` control):
+  ≤ 1 min, `jti` used once, or the device's own signed-in console, whatever
+  `ACCESS_TOKENS` says (`ALWAYS_TOKEN`). **Only the snapshot's answer is
+  signed** (`control_auth.signed_reply`; not the timeline's, not camera
+  control's — an action, answered at once; owner 2026-12-07/08):
+  `X-Ceravis-Signature` = Base64(HMAC-SHA256(device key as its text,
+  Base64(the body byte for byte + the token's `iat` in decimal digits))) — on
+  every answer after the token was accepted (the 200, and a 400 / 404 / 503
+  from the work), never on a refusal, never to the console (no token). The
+  ui-testing consoles need the console sign-in for them, as for live video.
+- `ACCESS_TOKENS` (jetson.env), every OTHER action (playback and its segments,
+  recording status, talk-back setup): off | optional (default) |
   required. optional = a sent token must be valid, none still works the old
   way; every way in is counted in `/api/v1/system/health` "access". Switch to
   required only when those numbers show every app sends tokens. The device's

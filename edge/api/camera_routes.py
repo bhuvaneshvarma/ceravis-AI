@@ -401,8 +401,9 @@ def camera_control(body: dict, request: Request):
     endpoints folded into one). Body (camelCase or snake_case):
         { "edgeId": "<edge_id>", "cameraLabel": "KITCHEN", "action": "restart" }
     action ∈ start | stop | restart. Auth = api/control_auth authorize: THIS
-    device's edge_id and a `control` access token — the SAME one rule PTZ and
-    playback use. Every hit (and rejection) lands on the sync console.
+    device's edge_id and a `control` token for this camera — always, used once
+    (or the device's own console sign-in). Every hit (and rejection) lands on
+    the sync console.
     """
     body = body or {}
     req_id = str(field(body, "edgeId", "edge_id", default="")).strip()
@@ -410,7 +411,7 @@ def camera_control(body: dict, request: Request):
     label = str(field(body, "cameraLabel", "camera_label", "cameraNumber",
                       default=""))
     try:
-        authorize(request.scope, "control", req_id, label)
+        authorize(request.scope, "control", req_id, label, once=True)
     except HTTPException as exc:
         call_log.record("camera-control", False, direction="in", status=exc.status_code,
                         label=f"{canon(label)} {action or '?'} rejected: {exc.detail}")
