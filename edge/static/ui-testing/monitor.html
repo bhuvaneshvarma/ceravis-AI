@@ -812,15 +812,15 @@ async function pollIncoming() {
 const TALK_WHY = {
   "no access token": "No token was sent. The app must send a talk token on the socket (?access_token= or Authorization: Bearer).",
   "not for talk": "The token is not a talk token: its act must be \"talk\".",
-  "already used": "This talk token already opened a socket. Every connect, and every reconnect, needs a fresh token.",
-  "expired": "The token was past its exp. Ask the app server for one right before connecting.",
+  "repeat refused (this token was used already)": "This talk token already opened a socket. Every connect, and every reconnect, needs a fresh token.",
+  "expired (past its exp)": "The token was past its exp. Ask the app server for one right before connecting.",
   "for another camera": "The token's cam names a different camera from the one in the socket's address.",
   "for another device": "The token's aud is another device's id.",
   "signature does not match": "The seal does not match this device's key (was the key renewed since?).",
   "issued in the future, or lives too long": "iat is in the future, or exp − iat is over 2 minutes.",
   "a one-time token without a jti": "A talk token needs a jti (a unique id): it opens one socket.",
 };
-/* What the token check decided, and what the token said (its payload, never the token). */
+/* What the token check decided, and what the token asked for: act, cam, sub (never the token). */
 function talkToken(ac) {
   if (!ac) return "";
   const tk = ac.token, bad = ac.how === "refused";
@@ -828,8 +828,7 @@ function talkToken(ac) {
   if (!tk) return `<span class="cs-bad">no token sent</span>`;
   if (tk.readable === false) return `<span class="cs-bad">token cannot be read (${csEsc(ac.in || "?")})</span>`;
   return `<span class="${bad ? "cs-bad" : "cs-ok"}">token: act ${csEsc(JSON.stringify(tk.act))}
-    · cam ${csEsc(tk.cam || "any")} · lives ${tk.life_secs ?? "?"} s · ${tk.left_secs ?? "?"} s left
-    · in the ${csEsc(ac.in || "?")}</span>`;
+    · cam ${csEsc(tk.cam || "any")} · sub ${csEsc(tk.sub ?? "?")} · in the ${csEsc(ac.in || "?")}</span>`;
 }
 async function pollTalk() {
   const edge = typeof cvEdgeId === "function" ? await cvEdgeId() : "";
@@ -872,8 +871,8 @@ async function pollTalk() {
 /* A refusal, and what the viewer's app must change (api/control_auth's reasons). */
 const WHY = {
   "no access token": "No token was sent. The app must send Authorization: Bearer <streamToken> on its WHEP POST.",
-  "already used": "This token already started a stream. Every start, and every reconnect, needs a fresh token.",
-  "expired": "The token was past its exp. Ask the app server for one right before starting.",
+  "repeat refused (this token was used already)": "This token already started a stream. Every start, and every reconnect, needs a fresh token.",
+  "expired (past its exp)": "The token was past its exp. Ask the app server for one right before starting.",
   "for another camera": "The token names a different camera (cam).",
   "for another device": "The token is for a different device (aud).",
   "signature does not match": "The seal does not match this device's key (was the key renewed since?).",

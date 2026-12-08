@@ -516,9 +516,9 @@ async def main():
     check("a refused token's session names why and what it said (a BEDROOM token on the LOUNGE socket)",
           other_room is not None and other_room["access"]["token"]["cam"] == "BEDROOM"
           and other_room["access"]["how"] == "refused")
-    check("nor the access token: its last 6 characters only",
-          granted and str(granted["request"]["query"].get("access_token", "")).startswith("…")
-          and all(len(str(x["request"]["query"].get("access_token", ""))) <= 7 for x in sessions))
+    check("nor the access token, not at all (access says what it asked for: act, cam, sub)",
+          granted and not any("access_token" in x["request"]["query"] for x in sessions)
+          and set(granted["access"]["token"]) == {"act", "cam", "sub"})
 
     async def send_for(seconds, every, size=160, camera="PORCH", client="diag"):
         """A client sending `size`-byte frames every `every` seconds."""

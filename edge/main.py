@@ -6,6 +6,7 @@ cap_math_threads()      # before anything imports numpy (common/process_env)
 
 import os               # noqa: E402
 import logging
+import re
 import signal
 import time
 from contextlib import asynccontextmanager
@@ -64,6 +65,27 @@ class _QuietPolling(logging.Filter):
 
 
 logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
+
+_TOKEN_IN_LINK = re.compile(r"(access_token=)[^&\s\"']+")
+
+
+class _HideTokens(logging.Filter):
+    """A call's link may carry its access token (?access_token=…: a talk
+    socket, a playlist), and uvicorn writes links whole — the access line and
+    a socket's line. The token is never written, only that one came (owner,
+    2026-12-08)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(_TOKEN_IN_LINK.sub(r"\1(hidden)", a) if isinstance(a, str) else a
+                                for a in record.args)
+        if isinstance(record.msg, str) and "access_token=" in record.msg:
+            record.msg = _TOKEN_IN_LINK.sub(r"\1(hidden)", record.msg)
+        return True
+
+
+for _name in ("uvicorn.access", "uvicorn.error"):        # HTTP lines; a socket's lines
+    logging.getLogger(_name).addFilter(_HideTokens())
 
 
 def _apply_edge_id_on_boot() -> None:
@@ -322,8 +344,10 @@ async def _log_inbound_calls(request, call_next):
         try:
             from integration import call_log
             # Request RECEIVED: method + path + query (these endpoints are GETs, no
-            # body). Shorten edge_id so the console line stays readable.
+            # body). Shorten edge_id so the console line stays readable; an access
+            # token in the link is never kept (owner, 2026-12-08).
             q = dict(request.query_params)
+            q.pop("access_token", None)
             if q.get("edge_id"):
                 q["edge_id"] = "…" + q["edge_id"][-6:]
             req = {"method": request.method, "path": request.url.path, "query": q}

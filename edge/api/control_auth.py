@@ -168,6 +168,10 @@ _LEEWAY_SECS = 60.0                        # for iat only: the issuer's clock a 
 _KEY_LABEL = b"ceravis-access-v1"
 TOKEN_REFUSED = "access token not valid"
 TOKEN_REQUIRED = "access token required"
+# Two refusals by their plain names (owner, 2026-12-08), in every log that
+# gives a refusal's reason.
+EXPIRED = "expired (past its exp)"
+REPEATED = "repeat refused (this token was used already)"
 # Actions that take a token always, whatever ACCESS_TOKENS says (live is
 # MediaMTX's hook, media_decision, and has no other way in).
 ALWAYS_TOKEN = frozenset({"talk", "ptz", "timeline", "snapshot", "control"})
@@ -285,7 +289,7 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
         now = _now()                                       # this device's clock, server-corrected
         life = _LIFE_SECS_FOR.get(action, _MAX_LIFE_SECS)
         if now >= exp:
-            raise TokenError("expired")
+            raise TokenError(EXPIRED)
         if iat > now + _LEEWAY_SECS or exp <= iat or exp - iat > life:
             raise TokenError("issued in the future, or lives too long")
         if once:
@@ -296,7 +300,7 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
                 for k in [k for k, v in _used.items() if v <= now]:   # past exp: refused as expired
                     del _used[k]
                 if jti in _used:
-                    raise TokenError("already used")
+                    raise TokenError(REPEATED)
                 _used[jti] = exp
     except TokenError as exc:
         exc.claims = claims                                # sealed by this device's key: whom it names is true
@@ -332,31 +336,21 @@ def _plain(value, limit: int = 80):
 
 
 def token_facts(token: str | None) -> dict | None:
-    """What a token SAYS — its payload read WITHOUT trusting it, for this
-    device's own logs: which action and camera, for which device, how long it
-    lives and had left. Whether to believe it is verify_token's job (the reason
-    logged beside it says). Never the token or its seal: its last 6 characters
-    only, to match it with the app's own record."""
+    """What a token asks for, for this device's own logs: its action (act),
+    camera (cam) and carer (sub) — read from its payload WITHOUT trusting it
+    (whether to believe it is verify_token's job; the reason logged beside it
+    says). Nothing else of the token, and never the token itself (owner,
+    2026-12-08)."""
     if not token:
         return None
-    from integration.ceravis_api import _now
     parts = token.split(".")
-    facts: dict = {"form": {2: "two-part", 3: "jwt"}.get(len(parts), "unreadable"),
-                   "tail": "…" + token[-6:]}
     try:                                   # the payload: part 1 of two, part 2 of three
         claims = json.loads(_b64url(parts[-2])) if len(parts) in (2, 3) else None
     except (ValueError, RecursionError):
         claims = None
     if not isinstance(claims, dict):
-        return {**facts, "readable": False}
-    iat, exp, jti = claims.get("iat"), claims.get("exp"), claims.get("jti")
-    timed = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (iat, exp))
-    return {**facts, "act": _plain(claims.get("act")), "cam": _plain(claims.get("cam")),
-            "aud": _plain(claims.get("aud")), "sub": _plain(claims.get("sub")),
-            "iat": _plain(iat), "exp": _plain(exp),
-            "life_secs": round(exp - iat, 3) if timed else None,
-            "left_secs": round(exp - _now(), 1) if timed else None,
-            "jti": "…" + _plain(jti)[-6:] if isinstance(jti, str) and jti else None}
+        return {"readable": False}
+    return {key: _plain(claims.get(key)) for key in ("act", "cam", "sub")}
 
 
 def _says(facts: dict | None, way: str | None) -> str:
@@ -366,8 +360,7 @@ def _says(facts: dict | None, way: str | None) -> str:
     if facts.get("readable") is False:
         return f" — the token ({way}) cannot be read"
     cam = facts["cam"] if facts["cam"] not in (None, "", "*") else "any"
-    return (f" — the token ({way}) says act={facts['act']} cam={cam} aud={facts['aud']}"
-            f" life={facts['life_secs']}s left={facts['left_secs']}s")
+    return f" — the token ({way}) says act={facts['act']} cam={cam} sub={facts['sub']}"
 
 
 def _request_line(scope: dict) -> str:

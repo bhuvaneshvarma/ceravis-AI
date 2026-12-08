@@ -151,7 +151,7 @@ check("a camera token opens its camera (any spelling: 'living room' = LIVING_ROO
 talk = token(act="talk", jti="j-1", exp=int(time.time()) + 90)
 check("a talk token opens ONE talk; the same token again is refused",
       ca.verify_token(talk, "talk", once=True) is not None
-      and refused(lambda: ca.verify_token(talk, "talk", once=True)) == "already used")
+      and refused(lambda: ca.verify_token(talk, "talk", once=True)) == ca.REPEATED)
 check("...and a one-time token must carry a jti",
       refused(lambda: ca.verify_token(token(act="talk", exp=int(time.time()) + 90), "talk", once=True))
       is not None)
@@ -360,7 +360,7 @@ check("WHEP with Authorization: Bearer (MediaMTX hands it over as jwt=) -> watch
       D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": f"jwt={live}"}))
 check("...ONE stream start: the same token again is refused (owner, 2026-12-04)",
       not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM", "query": f"jwt={live}"})
-      and refused(lambda: ca.verify_token(live, "live", "LIVING_ROOM", once=True)) == "already used")
+      and refused(lambda: ca.verify_token(live, "live", "LIVING_ROOM", once=True)) == ca.REPEATED)
 check("HLS never, not even with a fresh live token: live is WebRTC only (MediaMTX would ask about "
       "every HLS request, and a live token starts ONE stream)",
       not D({"action": "read", "protocol": "hls", "path": f"{EDGE}/LIVING_ROOM",
@@ -527,9 +527,10 @@ audit.PATH = _TMP / "talkback_log.jsonl"
 secret_like = token(act="talk", jti="j-log", exp=int(time.time()) + 60)
 entry = audit.Session("LIVING_ROOM", {"edge_id": EDGE, "access_token": secret_like, "client_id": "c1"},
                       holder="h", user_agent="", name="", user_id="", client_id="c1").entry
-check("the talk log keeps the access token (and the edge_id) as its last 6 characters only",
-      entry["request"]["query"]["access_token"] == "…" + secret_like[-6:]
-      and secret_like not in json.dumps(entry) and EDGE not in json.dumps(entry),
+check("the talk log never keeps the access token, not even a part of it; the edge_id as its last 6 only",
+      "access_token" not in entry["request"]["query"]
+      and not any(part[-6:] in json.dumps(entry) for part in secret_like.split("."))
+      and EDGE not in json.dumps(entry) and entry["request"]["query"]["edge_id"] == "…" + EDGE[-6:],
       json.dumps(entry["request"]["query"]))
 
 
@@ -646,16 +647,15 @@ check("the three-part token still works beside it",
 print("\n7b. what a refused token said: the device's log and the talk log (owner, 2026-12-08)")
 live_for_talk = stream(cam="LOUNGE")                      # the app's case: a LIVE token on the talk socket
 facts = ca.token_facts(live_for_talk)
-check("token_facts reads the payload: form, act, cam, aud, life, the jti's and the token's tails",
-      facts["form"] == "two-part" and facts["act"] == "live" and facts["cam"] == "LOUNGE"
-      and facts["aud"] == ME and facts["life_secs"] == 60 and 0 < facts["left_secs"] <= 60
-      and facts["tail"] == "…" + live_for_talk[-6:] and facts["jti"].startswith("…")
-      and facts["sub"] == "u-5e4baf", json.dumps(facts))
-check("...and never holds the token, its payload part or its seal",
-      not any(part in json.dumps(facts) for part in live_for_talk.split(".")), json.dumps(facts))
+check("token_facts: what the token asks for — act, cam, sub — and nothing else (owner, 2026-12-08)",
+      facts == {"act": "live", "cam": "LOUNGE", "sub": "u-5e4baf"}, json.dumps(facts))
+check("...never any part of the token (no tail, no seal, no jti, no aud, no times)",
+      not any(part[-6:] in json.dumps(facts) for part in live_for_talk.split("."))
+      and not {"tail", "jti", "aud", "iat", "exp", "life_secs", "left_secs", "form"} & set(facts),
+      json.dumps(facts))
 check("...a JWT too; garbage is 'cannot be read'; no token, no facts",
-      ca.token_facts(token(act="talk"))["act"] == "talk" and ca.token_facts(token(act="talk"))["form"] == "jwt"
-      and ca.token_facts("not-a-token")["readable"] is False and ca.token_facts("x.y")["readable"] is False
+      ca.token_facts(token(act="talk")) == {"act": "talk", "cam": None, "sub": "carer-7"}
+      and ca.token_facts("not-a-token") == {"readable": False} and ca.token_facts("x.y") == {"readable": False}
       and ca.token_facts(None) is None)
 said = Lines()
 ca.logger.addHandler(said)
@@ -670,9 +670,9 @@ check("a live token on the talk socket: refused 'token', 4401, and the device's 
       "the token said (act=live cam=LOUNGE), the call (WS path) and the caller's origin",
       ws.sent and ws.sent[0]["code"] == "token" and ws.closed[0] == 4401
       and "talk refused (WS /api/v1/talkback/LOUNGE/stream, origin https://app.example): not for talk" in line
-      and "act=live" in line and "cam=LOUNGE" in line and "(link)" in line, line)
-check("...the line never carries the token or the edge_id",
-      not any(part in line for part in live_for_talk.split(".")) and EDGE not in line, line)
+      and line.endswith("— the token (link) says act=live cam=LOUNGE sub=u-5e4baf"), line)
+check("...the line never carries the token (no part of it) or the edge_id",
+      not any(part[-6:] in line for part in live_for_talk.split(".")) and EDGE not in line, line)
 n = note_log.note or {}
 check("...and the talk log gets it too (access): refused, why, in the link, the token's act and cam",
       n.get("how") == "refused" and n.get("why") == "not for talk" and n.get("in") == "link"
@@ -693,6 +693,57 @@ entry = audit.Session("LOUNGE", {}, holder="h", user_agent="", name="", user_id=
                       origin="https://app.example\x00\n").entry
 check("the talk log keeps the caller's web origin (printable, bounded)",
       entry["request"]["origin"] == "https://app.example", entry["request"]["origin"])
+
+# The two refusals by their plain names (owner, 2026-12-08), in the device's log and the talk log.
+said = Lines()
+ca.logger.addHandler(said)
+ca._last_logged.clear()
+once_t = stream(act="talk", cam="LOUNGE")
+for _ in range(2):
+    ws, again_log = FakeSocket({**scope(bearer=once_t), "type": "websocket",
+                                "path": "/api/v1/talkback/LOUNGE/stream"}), FakeLog()
+    asyncio.run(talkback_routes._talk(ws, again_log, "LOUNGE", None, "c1", "Carer", "u1", "h"))
+T0 = int(time.time())
+old_t = stream(act="talk", cam="LOUNGE", iat=T0 - 120, exp=T0 - 60)
+ws, old_log = FakeSocket({**scope(bearer=old_t), "type": "websocket",
+                          "path": "/api/v1/talkback/LOUNGE/stream"}), FakeLog()
+asyncio.run(talkback_routes._talk(ws, old_log, "LOUNGE", None, "c1", "Carer", "u1", "h"))
+ca.logger.removeHandler(said)
+check("the same token again: 'repeat refused (this token was used already)' — the talk log and the log line",
+      again_log.note["why"] == ca.REPEATED == "repeat refused (this token was used already)"
+      and any(ca.REPEATED in x and "act=talk cam=LOUNGE sub=u-5e4baf" in x for x in said.lines),
+      f"{again_log.note} {said.lines}")
+check("a token past its exp: 'expired (past its exp)' — the talk log and the log line",
+      old_log.note["why"] == ca.EXPIRED == "expired (past its exp)"
+      and any(ca.EXPIRED in x for x in said.lines), f"{old_log.note} {said.lines}")
+
+# uvicorn writes a call's link whole (its access line; a socket's accept line): the
+# token is hidden there too. The filter is taken from main.py's own source (importing
+# main would pull the whole AI stack in).
+import ast                                                          # noqa: E402
+import logging as _logging                                          # noqa: E402
+import re                                                           # noqa: E402
+_src = (ROOT / "edge" / "main.py").read_text(encoding="utf-8")
+_nodes = [n for n in ast.parse(_src).body
+          if (isinstance(n, ast.ClassDef) and n.name == "_HideTokens")
+          or (isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "_TOKEN_IN_LINK" for t in n.targets))]
+_ns = {"re": re, "logging": _logging}
+exec(compile(ast.Module(body=_nodes, type_ignores=[]), "main.py", "exec"), _ns)
+hide = _ns["_HideTokens"]()
+sock_rec = _logging.LogRecord("uvicorn.error", 20, "", 0, '%s - "WebSocket %s" [accepted]',
+                              ("103.211.39.51:0", f"/{EDGE}/api/v1/talkback/LOUNGE/stream?access_token="
+                                                  f"{once_t}&client_id=app-1&name=Caregiver"), None)
+http_rec = _logging.LogRecord("uvicorn.access", 20, "", 0, '%s - "%s %s HTTP/%s" %d',
+                              ("1.2.3.4:0", "GET", f"/api/v1/talkback?access_token={once_t}", "1.1", 401), None)
+hide.filter(sock_rec)
+hide.filter(http_rec)
+check("uvicorn's socket line and access line: the token is '(hidden)', the rest of the line as it was",
+      "access_token=(hidden)&client_id=app-1&name=Caregiver\" [accepted]" in sock_rec.getMessage()
+      and http_rec.getMessage() == '1.2.3.4:0 - "GET /api/v1/talkback?access_token=(hidden) HTTP/1.1" 401'
+      and not any(part[-6:] in sock_rec.getMessage() + http_rec.getMessage() for part in once_t.split(".")),
+      sock_rec.getMessage()[-90:] + " | " + http_rec.getMessage())
+check("...and the polling filter still reads its arguments (method, status) after it",
+      http_rec.args[1] == "GET" and http_rec.args[4] == 401)
 
 
 # --------------------------------------------------------------------------
@@ -719,14 +770,14 @@ for when, label in ((T, "at iat"), (T + 59.999, "a millisecond before exp")):
 for when, label in ((T + 60, "at exp itself"), (T + 61, "one second after exp"),
                     (T + 119, "59 s after exp (accepted before 2026-12-04)")):
     check(f"...and refused as expired {label}",
-          refused(lambda: at(when, lambda: ca.verify_token(live, "live", "LIVING_ROOM"))) == "expired")
+          refused(lambda: at(when, lambda: ca.verify_token(live, "live", "LIVING_ROOM"))) == ca.EXPIRED)
 hook = {"action": "read", "protocol": "webrtc", "path": "edge/LIVING_ROOM", "ip": "127.0.0.1",
         "query": f"jwt={live}"}
 check("through MediaMTX's hook: starts a stream at exp - 1 s; the same token again a moment later "
       "is refused (used), and at exp (expired)",
       at(T + 59, lambda: ca.media_decision(hook)) is True
       and refused(lambda: at(T + 59.5, lambda: ca.verify_token(live, "live", "LIVING_ROOM", once=True)))
-      == "already used"
+      == ca.REPEATED
       and at(T + 60, lambda: ca.media_decision(hook)) is False)
 unused = stream(iat=T, exp=T + 60)
 check("a token never used still ends at its exp: at exp it starts nothing",
@@ -734,7 +785,7 @@ check("a token never used still ends at its exp: at exp it starts nothing",
 check("the three-part token follows the same exp rule",
       at(T + 59, lambda: ca.verify_token(token(act="live", iat=T, exp=T + 60), "live")) is not None
       and refused(lambda: at(T + 60, lambda: ca.verify_token(token(act="live", iat=T, exp=T + 60), "live")))
-      == "expired")
+      == ca.EXPIRED)
 check("a token issued up to a minute ahead of this clock is still taken (the issuer's clock ahead)",
       at(T, lambda: ca.verify_token(stream(iat=T + 30, exp=T + 90), "live", "LIVING_ROOM")) is not None
       and refused(lambda: at(T, lambda: ca.verify_token(stream(iat=T + 61, exp=T + 120), "live",
@@ -742,8 +793,8 @@ check("a token issued up to a minute ahead of this clock is still taken (the iss
 talk_t = token(act="talk", jti="j-exp", iat=T, exp=T + 90)
 check("a one-time talk token: once before exp; at exp refused as expired, and its jti forgotten",
       at(T + 1, lambda: ca.verify_token(talk_t, "talk", once=True)) is not None
-      and refused(lambda: at(T + 2, lambda: ca.verify_token(talk_t, "talk", once=True))) == "already used"
-      and refused(lambda: at(T + 90, lambda: ca.verify_token(talk_t, "talk", once=True))) == "expired"
+      and refused(lambda: at(T + 2, lambda: ca.verify_token(talk_t, "talk", once=True))) == ca.REPEATED
+      and refused(lambda: at(T + 90, lambda: ca.verify_token(talk_t, "talk", once=True))) == ca.EXPIRED
       and at(T + 90, lambda: ca.verify_token(token(act="talk", jti="j-next", iat=T + 80, exp=T + 150),
                                             "talk", once=True)) is not None
       and "j-exp" not in ca._used)

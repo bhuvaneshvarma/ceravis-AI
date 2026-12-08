@@ -331,9 +331,11 @@ Pages under `edge/static` need no restart at all (served from disk).
   after speech (`TALKBACK_FLOOR_HOLD_SECS`) and closes after 60 s without
   speech (`IDLE_CLOSE_SECS`): a reconnect takes a new token. The socket
   refuses with an error frame `code: "token"` and close 4401; the reason
-  and what the token said (act, cam, aud, life) are on the device only: the
-  log line and the talk log's `access` (2026-12-08). The talk log
-  keeps the token (and the edge_id) as their last 6 characters only.
+  and what the token asked for (act, cam, sub — nothing else) are on the
+  device only: the log line and the talk log's `access` (2026-12-08). The
+  token itself is in no log (uvicorn's lines: `access_token=(hidden)`); the
+  talk log keeps the edge_id as its last 6 characters. Reasons by name:
+  `repeat refused (this token was used already)`, `expired (past its exp)`.
   `talk-setup` (the camera password, checks, the talk log) stays on
   `ACCESS_TOKENS`.
 - **PTZ takes a token, always, on every device** (owner, 2026-12-07):

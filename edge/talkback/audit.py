@@ -18,9 +18,9 @@ One JSON line per event in `data/talkback_log.jsonl`:
 The carer's `name` and `user_id` are what their app sent on the socket. The edge
 cannot verify them (the access token it checks does not carry them), so they are
 as trustworthy as the app that connects — the same as every other field a client
-supplies. The edge_id and the access token in the call are kept as their last
-six characters only; `access` says how the token check decided and what the
-token said (its act, cam, aud, life — read from its payload). The size is capped: past _MAX_BYTES the file rotates to `.1`, so the
+supplies. The edge_id in the call is kept as its last six characters, the
+access token not at all; `access` says how the token check decided and what the
+token asked for (its act, cam and sub — read from its payload). The size is capped: past _MAX_BYTES the file rotates to `.1`, so the
 last two files are always there and the disk never fills.
 
 Writing never raises: a full disk must not cost a carer their conversation.
@@ -98,9 +98,10 @@ class Session:
     def __init__(self, camera_id: str, query: dict, *, holder: str, user_agent: str,
                  name: str, user_id: str, client_id: str, origin: str = "") -> None:
         q = dict(query)
-        # The address and the access token: readable (its tail matches a
-        # token the app server issued), never whole — a log is not a key ring.
-        for key in ("edge_id", "edgeId", "access_token"):
+        # The address readable, never whole; the access token never at all —
+        # `access` says what it asked for (act, cam, sub). A log is not a key ring.
+        q.pop("access_token", None)
+        for key in ("edge_id", "edgeId"):
             if q.get(key):
                 q[key] = "…" + q[key][-6:]
         self._t0 = time.monotonic()

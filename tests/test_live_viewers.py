@@ -293,16 +293,16 @@ v.started("beef0000-0000-4000-8000-000000000000", "LOUNGE", {"sub": "u-3"}, "hea
 v.stop()
 check("the app stopping writes every viewing open", lines()[-1]["ended"] == "the CERAVIS app stopped"
       and lines()[-1]["viewer"] == "u-3" and not v.watching())
-v.refused("1234abcd-0000-4000-8000-000000000000", "LOUNGE", "already used", {"sub": "u-9"}, "header")
+v.refused("1234abcd-0000-4000-8000-000000000000", "LOUNGE", ca.REPEATED, {"sub": "u-9"}, "header")
 v.refused(None, "LIVING_ROOM", "no access token", {}, None)
 check("a refusal is written at once: who when the token said, why; the player page marked",
       lines()[-2] == {**lines()[-2], "event": "refused", "camera": "LOUNGE", "viewer": "u-9",
-                      "reason": "already used", "session": "1234abcd"} and "page" not in lines()[-2]
+                      "reason": ca.REPEATED, "session": "1234abcd"} and "page" not in lines()[-2]
       and lines()[-1]["page"] is True and lines()[-1]["viewer"] is None and lines()[-1]["session"] is None)
 v.started(None, "LOUNGE", {"sub": "u-1"}, "header")
 check("MediaMTX's question about its own page (no session) opens no viewing", not v.watching())
 check("by session: the log's lines and the open viewings, for the plain view",
-      v.by_session()["1234abcd"]["reason"] == "already used" and v.by_session()["0f1e2d3c"]["viewer"] == "u-17")
+      v.by_session()["1234abcd"]["reason"] == ca.REPEATED and v.by_session()["0f1e2d3c"]["viewer"] == "u-17")
 
 print("\n3. MediaMTX's question writes every answer")
 vmod.viewers = lr.viewers = v          # the one instance, for media_decision and the endpoint
@@ -324,9 +324,9 @@ check("a valid token: let in, followed, named by its sub, sent as a header",
       ca.media_decision({**hook, "query": f"jwt={tok}"}) is True
       and wait(lambda: [(x["viewer"], x["camera"], x["token_in"]) for x in v.watching()]
                == [("u-42", "LOUNGE", "header")]))
-check("the same token again: refused as used — and the log says whose it was",
+check("the same token again: 'repeat refused (this token was used already)' — and the log says whose it was",
       ca.media_decision({**hook, "id": "77aa88bc-0000-4000-8000-000000000000", "query": f"jwt={tok}"}) is False
-      and lines()[-1]["reason"] == "already used" and lines()[-1]["viewer"] == "u-42"
+      and lines()[-1]["reason"] == ca.REPEATED and lines()[-1]["viewer"] == "u-42"
       and lines()[-1]["session"] == "77aa88bc")
 check("a token for another camera: refused, its viewer named",
       ca.media_decision({**hook, "query": f"access_token={stream_token(cam='KITCHEN')}"}) is False

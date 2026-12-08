@@ -389,8 +389,12 @@ phase is listed here by its code as it lands.
 - **3A — what a refused token said, in the logs** (owner, 2026-12-08: the
   app's talk tokens were refused "not for talk" and nothing showed what they
   carried). A refusal's log line names the call, the caller's web origin and
-  what the token SAID — `act`, `cam`, `aud`, its life and the seconds it had
-  left (its payload, read without trusting it; never the token). Each talk
+  what the token asked for — `act`, `cam`, `sub` and nothing else (its payload,
+  read without trusting it). The token itself is in no log: the talk log and
+  the inbound call console drop it, the web server's lines show
+  `access_token=(hidden)`. A token used
+  again reads `repeat refused (this token was used already)`; one past its
+  `exp`, `expired (past its exp)`. Each talk
   socket's entry in the talk log holds the same (`access`) for every socket,
   let in or refused, and the caller's origin; the ui-testing monitor's talk
   card shows it, with what the app must change.
@@ -401,8 +405,7 @@ phase is listed here by its code as it lands.
   camera list and health. Without one the socket is told `code: "token"`
   ("Talk-back needs an access token…") and closed 4401. `/system/health`
   "access" names the actions that always take a token (`always`). The talk
-  log no longer stores the access token whole (its last 6 characters, like
-  the edge_id). Talk-back setup (`talk-setup`) keeps `ACCESS_TOKENS`.
+  log never stores the access token (the edge_id as its last 6 characters). Talk-back setup (`talk-setup`) keeps `ACCESS_TOKENS`.
 - **3A — a record of who watched** (owner, 2026-12-07; security review: "no
   record of who watched"). Every live viewer MediaMTX asks about is written to
   `logs/viewers.jsonl`: who (the token's `sub`; `console` for the device's

@@ -18,7 +18,7 @@ The data folder is `/var/lib/ceravis` on an installed device, or
 | `incoming.jsonl` | `logs/` | edge app | every request **into** the device: writes and failures one line each, routine reads counted per minute | 10 MB × 6 files |
 | `cloud_calls.jsonl` | data folder | edge app | every call **to** the CERAVIS app server (one line each) and every detection | the newest 300, past 1 MB |
 | `ceravis_api_wire.jsonl` | data folder | edge app | the exact request and response of every app-server call (personal data: read on the device only); never the sign-in code, a key or sendOtp's `randomId` | the newest 1,500 calls, past 16 MB |
-| `talkback_log.jsonl` | data folder | edge app | every talk-back session: who, which room, how long, audio quality; `access`: how the token check decided (`token`, `session`, `refused` with `why`), how the token came (`in`: `link` / `header`) and what it SAID, read from its payload (`token`: `act`, `cam`, `aud`, `sub`, `iat`, `exp`, `life_secs`, `left_secs`, the jti's and the token's last 6 characters); `request.origin` = the caller's web origin; the call's edge_id and access token kept as their last 6 characters only (personal data: on the device only) | 5 MB + 1 older file |
+| `talkback_log.jsonl` | data folder | edge app | every talk-back session: who, which room, how long, audio quality; `access`: how the token check decided (`token`, `session`, `refused` with `why`), how the token came (`in`: `link` / `header`) and what it asked for, read from its payload (`token`: `act`, `cam`, `sub` — nothing else); `request.origin` = the caller's web origin; the call's edge_id kept as its last 6 characters, the access token never (personal data: on the device only) | 5 MB + 1 older file |
 | `viewers.jsonl` | `logs/` | edge app | every live viewer: who (the token's `sub`), which room, from when to when, over which network, and every viewer turned away and why (personal data: on the device only) | 2 MB × 4 files |
 | `mediamtx.log` | data folder | video server | the video server's own log; the monitor also shows it in plain words | 5 MB × 3 files (`.1`, `.2`): about a week |
 | `boot_state.json` | data folder | edge app | this boot's id, why the device started, whether the app stopped cleanly | — |
@@ -61,15 +61,19 @@ journalctl -k -n 100 --no-pager                         # the kernel (disk, memo
 
 A refused access token is one line of the application log — the action, the
 call (its path never holds the edge_id) and the caller's web origin, the reason,
-and what the token said (never the token):
+and what the token asked for: `act`, `cam`, `sub` (never the token, nothing else
+of it). A token used a second time reads `repeat refused (this token was used
+already)`; one past its `exp`, `expired (past its exp)`:
 
 ```
-talk refused (WS /api/v1/talkback/LOUNGE/stream, origin https://app.example): not for talk — the token (link) says act=live cam=LOUNGE aud=ceravis-… life=60s left=58.2s
+talk refused (WS /api/v1/talkback/LOUNGE/stream, origin https://app.example): not for talk — the token (link) says act=live cam=LOUNGE sub=u-5e4baf
+talk refused (WS /api/v1/talkback/LOUNGE/stream, origin https://app.example): repeat refused (this token was used already) — the token (header) says act=talk cam=LOUNGE sub=u-5e4baf
 ```
 
 The same refusal is written at most once a minute; every one is counted in
 `/api/v1/system/health` "access". Each talk socket's own entry (`access`) holds
-it every time.
+it every time. The web server's own lines (a call's link, a socket's accept
+line) show `access_token=(hidden)`: the token itself is in no log.
 
 How hard the device worked, minute by minute (the application writes both):
 
@@ -136,7 +140,7 @@ number for the viewing, the one `mediamtx.log` prints as `[session …]`.
 | `event` | Fields |
 |---|---|
 | `watched` | `camera`, `viewer` (the token's `sub`; `console` = this device's own console), `session`, `started_at`, `ended_at`, `watched_secs`, `connected` (the picture started), `network` (`hotspot`, `home network`, `internet`, `internet (relayed)` — never an address), `sent_mb`, `ended` (how: `closed by the viewer's app`, `the viewer left, or their connection dropped`, `the camera was not streaming`, `the CERAVIS app stopped` …), `token_in` (`header` = Authorization: Bearer, `link` = ?access_token=) |
-| `refused` | `camera`, `reason` (`no access token`, `already used`, `expired`, `for another camera`, `signature does not match` …), `viewer` (when the token was sealed by this device's key), `session`, `token_in`, `page` (the video server's own player page was opened, not a stream) |
+| `refused` | `camera`, `reason` (`no access token`, `repeat refused (this token was used already)`, `expired (past its exp)`, `for another camera`, `signature does not match` …), `viewer` (when the token was sealed by this device's key), `session`, `token_in`, `page` (the video server's own player page was opened, not a stream) |
 
 ## Why the device last started (`last_boot`)
 
