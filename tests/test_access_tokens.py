@@ -494,6 +494,12 @@ class FakeSocket:
 
 
 class FakeLog:
+    def __init__(self):
+        self.note = None
+
+    def access(self, note):
+        self.note = note
+
     def answered(self, m):
         pass
 
@@ -634,6 +640,59 @@ check("a device with no key refuses a stream token too",
 KEY_FILE.write_text(DEVICE_KEY, encoding="utf-8")
 check("the three-part token still works beside it",
       ca.verify_token(token(act="live", cam="LIVING_ROOM"), "live", "LIVING_ROOM") is not None)
+
+
+# --------------------------------------------------------------------------
+print("\n7b. what a refused token said: the device's log and the talk log (owner, 2026-12-08)")
+live_for_talk = stream(cam="LOUNGE")                      # the app's case: a LIVE token on the talk socket
+facts = ca.token_facts(live_for_talk)
+check("token_facts reads the payload: form, act, cam, aud, life, the jti's and the token's tails",
+      facts["form"] == "two-part" and facts["act"] == "live" and facts["cam"] == "LOUNGE"
+      and facts["aud"] == ME and facts["life_secs"] == 60 and 0 < facts["left_secs"] <= 60
+      and facts["tail"] == "…" + live_for_talk[-6:] and facts["jti"].startswith("…")
+      and facts["sub"] == "u-5e4baf", json.dumps(facts))
+check("...and never holds the token, its payload part or its seal",
+      not any(part in json.dumps(facts) for part in live_for_talk.split(".")), json.dumps(facts))
+check("...a JWT too; garbage is 'cannot be read'; no token, no facts",
+      ca.token_facts(token(act="talk"))["act"] == "talk" and ca.token_facts(token(act="talk"))["form"] == "jwt"
+      and ca.token_facts("not-a-token")["readable"] is False and ca.token_facts("x.y")["readable"] is False
+      and ca.token_facts(None) is None)
+said = Lines()
+ca.logger.addHandler(said)
+ca._last_logged.clear()
+ws_scope = {**scope(query=f"access_token={live_for_talk}", headers=[(b"origin", b"https://app.example")]),
+            "type": "websocket", "path": "/api/v1/talkback/LOUNGE/stream"}
+ws, note_log = FakeSocket(ws_scope), FakeLog()
+asyncio.run(talkback_routes._talk(ws, note_log, "LOUNGE", None, "c1", "Carer", "u1", "h"))
+ca.logger.removeHandler(said)
+line = said.lines[-1] if said.lines else ""
+check("a live token on the talk socket: refused 'token', 4401, and the device's log line says why AND what "
+      "the token said (act=live cam=LOUNGE), the call (WS path) and the caller's origin",
+      ws.sent and ws.sent[0]["code"] == "token" and ws.closed[0] == 4401
+      and "talk refused (WS /api/v1/talkback/LOUNGE/stream, origin https://app.example): not for talk" in line
+      and "act=live" in line and "cam=LOUNGE" in line and "(link)" in line, line)
+check("...the line never carries the token or the edge_id",
+      not any(part in line for part in live_for_talk.split(".")) and EDGE not in line, line)
+n = note_log.note or {}
+check("...and the talk log gets it too (access): refused, why, in the link, the token's act and cam",
+      n.get("how") == "refused" and n.get("why") == "not for talk" and n.get("in") == "link"
+      and n["token"]["act"] == "live" and n["token"]["cam"] == "LOUNGE" and n.get("action") == "talk",
+      json.dumps(n))
+ok_talk, granted_log = stream(act="talk", cam="LOUNGE"), FakeLog()
+ws = FakeSocket({**scope(bearer=ok_talk), "type": "websocket", "path": "/api/v1/talkback/LOUNGE/stream"})
+asyncio.run(talkback_routes._talk(ws, granted_log, "LOUNGE", None, "c1", "Carer", "u1", "h"))
+g = granted_log.note or {}
+check("a talk token that is let in is written the same way (how token, in the header, act talk)",
+      g.get("how") == "token" and g.get("in") == "header" and g["token"]["act"] == "talk", json.dumps(g))
+ws, none_log = FakeSocket({**scope(), "type": "websocket"}), FakeLog()
+asyncio.run(talkback_routes._talk(ws, none_log, "LOUNGE", None, "c1", "Carer", "u1", "h"))
+check("no token: the talk log says so (refused, no access token, token none)",
+      (none_log.note or {}).get("why") == "no access token" and none_log.note["token"] is None,
+      json.dumps(none_log.note))
+entry = audit.Session("LOUNGE", {}, holder="h", user_agent="", name="", user_id="", client_id="c1",
+                      origin="https://app.example\x00\n").entry
+check("the talk log keeps the caller's web origin (printable, bounded)",
+      entry["request"]["origin"] == "https://app.example", entry["request"]["origin"])
 
 
 # --------------------------------------------------------------------------

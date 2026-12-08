@@ -508,6 +508,14 @@ async def main():
     check("the edge_id never lands in the log whole",
           all(EDGE_ID != (x["request"]["query"].get("edge_id") or "") or len(EDGE_ID) <= 6
               for x in sessions) and not any("E1E1" in json.dumps(x) for x in sessions))
+    check("each session says how the token check decided and what the token said (act talk, its room)",
+          granted and (granted.get("access") or {}).get("how") == "token"
+          and granted["access"]["token"]["act"] == "talk" and granted["access"]["token"]["cam"] == "LOUNGE"
+          and granted["access"]["in"] == "link")
+    other_room = next((x for x in sessions if (x.get("access") or {}).get("why") == "for another camera"), None)
+    check("a refused token's session names why and what it said (a BEDROOM token on the LOUNGE socket)",
+          other_room is not None and other_room["access"]["token"]["cam"] == "BEDROOM"
+          and other_room["access"]["how"] == "refused")
     check("nor the access token: its last 6 characters only",
           granted and str(granted["request"]["query"].get("access_token", "")).startswith("…")
           and all(len(str(x["request"]["query"].get("access_token", ""))) <= 7 for x in sessions))

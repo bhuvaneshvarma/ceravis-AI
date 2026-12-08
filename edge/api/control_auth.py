@@ -304,15 +304,80 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
     return claims
 
 
-def token_of(scope: dict) -> str | None:
-    """The token a request carries: Authorization: Bearer, else ?access_token=."""
+def _carried(scope: dict) -> tuple[str | None, str | None]:
+    """The token a request carries and how: Authorization: Bearer ("header"),
+    else ?access_token= ("link")."""
     for name, value in scope.get("headers") or []:
         if name == b"authorization":
             text = value.decode("latin-1").strip()
-            if text[:7].lower() == "bearer ":
-                return text[7:].strip() or None
+            if text[:7].lower() == "bearer " and text[7:].strip():
+                return text[7:].strip(), "header"
     query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
-    return (query.get("access_token") or [""])[0] or None
+    token = (query.get("access_token") or [""])[0]
+    return (token, "link") if token else (None, None)
+
+
+def token_of(scope: dict) -> str | None:
+    """The token a request carries: Authorization: Bearer, else ?access_token=."""
+    return _carried(scope)[0]
+
+
+def _plain(value, limit: int = 80):
+    """A claim as a log shows it: numbers as they are, text printable and bounded."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, list):
+        return [_plain(v, 40) for v in value[:6]]
+    return "".join(ch for ch in str(value) if ch.isprintable())[:limit]
+
+
+def token_facts(token: str | None) -> dict | None:
+    """What a token SAYS — its payload read WITHOUT trusting it, for this
+    device's own logs: which action and camera, for which device, how long it
+    lives and had left. Whether to believe it is verify_token's job (the reason
+    logged beside it says). Never the token or its seal: its last 6 characters
+    only, to match it with the app's own record."""
+    if not token:
+        return None
+    from integration.ceravis_api import _now
+    parts = token.split(".")
+    facts: dict = {"form": {2: "two-part", 3: "jwt"}.get(len(parts), "unreadable"),
+                   "tail": "…" + token[-6:]}
+    try:                                   # the payload: part 1 of two, part 2 of three
+        claims = json.loads(_b64url(parts[-2])) if len(parts) in (2, 3) else None
+    except (ValueError, RecursionError):
+        claims = None
+    if not isinstance(claims, dict):
+        return {**facts, "readable": False}
+    iat, exp, jti = claims.get("iat"), claims.get("exp"), claims.get("jti")
+    timed = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (iat, exp))
+    return {**facts, "act": _plain(claims.get("act")), "cam": _plain(claims.get("cam")),
+            "aud": _plain(claims.get("aud")), "sub": _plain(claims.get("sub")),
+            "iat": _plain(iat), "exp": _plain(exp),
+            "life_secs": round(exp - iat, 3) if timed else None,
+            "left_secs": round(exp - _now(), 1) if timed else None,
+            "jti": "…" + _plain(jti)[-6:] if isinstance(jti, str) and jti else None}
+
+
+def _says(facts: dict | None, way: str | None) -> str:
+    """The refusal line's account of the token: what it says, and how it came."""
+    if not facts:
+        return ""
+    if facts.get("readable") is False:
+        return f" — the token ({way}) cannot be read"
+    cam = facts["cam"] if facts["cam"] not in (None, "", "*") else "any"
+    return (f" — the token ({way}) says act={facts['act']} cam={cam} aud={facts['aud']}"
+            f" life={facts['life_secs']}s left={facts['left_secs']}s")
+
+
+def _request_line(scope: dict) -> str:
+    """The call a refusal answered: method (WS for a socket), path — already
+    without the fleet's /<edge_id> — and the caller's web origin, if any."""
+    from api.auth import _header
+    origin = "".join(ch for ch in (_header(scope, b"origin") or b"").decode("latin-1")
+                     if ch.isprintable())[:100]
+    method = "WS" if scope.get("type") == "websocket" else scope.get("method") or "?"
+    return f"{method} {scope.get('path') or '?'}" + (f", origin {origin}" if origin else "")
 
 
 # How each action was let in (or not) since the service started.
@@ -329,17 +394,17 @@ _LOG_EVERY_SECS = 60.0
 _last_logged: dict[tuple[str, str], float] = {}
 
 
-def _refused(action: str, why: str, where: str = "") -> None:
-    """Count a refusal and log why, on the device only. The same refusal is
-    logged at most once a minute: a viewer retrying every second fills the
-    counter, not the log."""
+def _refused(action: str, why: str, where: str = "", says: str = "") -> None:
+    """Count a refusal and log why — the call, and what its token said — on the
+    device only. The same refusal is logged at most once a minute: a viewer
+    retrying every second fills the counter, not the log."""
     _count(action, "refused")
     now = time.monotonic()
     with _seen_lock:
         if now - _last_logged.get((action, why), -_LOG_EVERY_SECS) < _LOG_EVERY_SECS:
             return
         _last_logged[(action, why)] = now
-    logger.warning("%s refused%s: %s", action, f" ({where})" if where else "", why)
+    logger.warning("%s refused%s: %s%s", action, f" ({where})" if where else "", why, says)
 
 
 def access_report() -> dict:
@@ -362,27 +427,37 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
     """Every cloud action's one check: the address (check_edge_id), then the
     token — always for ALWAYS_TOKEN's actions, as ACCESS_TOKENS says for the
     rest. Returns how the request was let in — token, session or edge_id;
-    raises HTTPException 401 when it is refused."""
+    raises HTTPException 401 when it is refused. Either way the decision is
+    left on the scope (ACCESS_NOTE) for the action's own log: how, why, how the
+    token came and what it says (token_facts)."""
     check_edge_id(req_edge_id, scope)
     always = action in ALWAYS_TOKEN
+    token, way = _carried(scope)
+    note = scope[ACCESS_NOTE] = {"action": action, "how": "edge_id", "in": way,
+                                 "token": token_facts(token)}
+
+    def refuse(why: str, answer: str) -> HTTPException:
+        note.update(how="refused", why=why)
+        _refused(action, why, _request_line(scope), _says(note["token"], way))
+        return HTTPException(401, answer)
+
     if mode() == "off" and not always:
         return "edge_id"
-    token = token_of(scope)
     if token:
         try:
             claims = verify_token(token, action, camera, once=once)
         except TokenError as exc:
-            _refused(action, str(exc))
-            raise HTTPException(401, TOKEN_REFUSED) from None
+            raise refuse(str(exc), TOKEN_REFUSED) from None
         scope[_ACCEPTED] = claims                  # signed_reply signs with its iat
+        note["how"] = "token"
         _count(action, "token")
         return "token"
     if _signed_in_here(scope):
+        note["how"] = "session"
         _count(action, "session")
         return "session"
     if always or mode() == "required":
-        _refused(action, "no access token")
-        raise HTTPException(401, TOKEN_REQUIRED)
+        raise refuse("no access token", TOKEN_REQUIRED)
     _count(action, "edge_id")
     return "edge_id"
 
@@ -390,6 +465,7 @@ def authorize(scope: dict, action: str, req_edge_id: str | None = None,
 # ---- the signed answer: the snapshot (owner, 2026-12-07/08) -----------------
 SIGNATURE_HEADER = "X-Ceravis-Signature"
 _ACCEPTED = "ceravis.access_claims"        # on the scope: the token authorize let in
+ACCESS_NOTE = "ceravis.access"             # on the scope: how authorize decided, and why
 
 
 def reply_signature(body: bytes, iat: int | float) -> str | None:
@@ -467,7 +543,7 @@ def media_decision(request: dict) -> bool:
             raise TokenError("no access token")
         claims = verify_token(token, "live", camera, once=True)    # one token, one stream start
     except TokenError as exc:
-        _refused("live", str(exc), where)
+        _refused("live", str(exc), where, _says(token_facts(token), token_in))
         viewers.refused(session, camera, str(exc), exc.claims, token_in)
         return False
     _count("live", "token")

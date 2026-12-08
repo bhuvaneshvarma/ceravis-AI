@@ -808,6 +808,29 @@ async function pollIncoming() {
 }
 
 /* ---- talk-back: each socket as a call and its answer ---- */
+/* A refused talk token, and what the app must change (api/control_auth's reasons). */
+const TALK_WHY = {
+  "no access token": "No token was sent. The app must send a talk token on the socket (?access_token= or Authorization: Bearer).",
+  "not for talk": "The token is not a talk token: its act must be \"talk\".",
+  "already used": "This talk token already opened a socket. Every connect, and every reconnect, needs a fresh token.",
+  "expired": "The token was past its exp. Ask the app server for one right before connecting.",
+  "for another camera": "The token's cam names a different camera from the one in the socket's address.",
+  "for another device": "The token's aud is another device's id.",
+  "signature does not match": "The seal does not match this device's key (was the key renewed since?).",
+  "issued in the future, or lives too long": "iat is in the future, or exp − iat is over 2 minutes.",
+  "a one-time token without a jti": "A talk token needs a jti (a unique id): it opens one socket.",
+};
+/* What the token check decided, and what the token said (its payload, never the token). */
+function talkToken(ac) {
+  if (!ac) return "";
+  const tk = ac.token, bad = ac.how === "refused";
+  if (ac.how === "session") return fact("this device's console (signed in)");
+  if (!tk) return `<span class="cs-bad">no token sent</span>`;
+  if (tk.readable === false) return `<span class="cs-bad">token cannot be read (${csEsc(ac.in || "?")})</span>`;
+  return `<span class="${bad ? "cs-bad" : "cs-ok"}">token: act ${csEsc(JSON.stringify(tk.act))}
+    · cam ${csEsc(tk.cam || "any")} · lives ${tk.life_secs ?? "?"} s · ${tk.left_secs ?? "?"} s left
+    · in the ${csEsc(ac.in || "?")}</span>`;
+}
 async function pollTalk() {
   const edge = typeof cvEdgeId === "function" ? await cvEdgeId() : "";
   const r = await api("/api/v1/talkback/log?event=session&limit=40"
@@ -816,15 +839,18 @@ async function pollTalk() {
   const refused = x => (x.response || {}).type !== "open";
   const nRef = list.filter(refused).length, nWarn = list.filter(x => (x.warnings || []).length).length;
   paint("talk", list, x => `${x.started_at}|${x.camera_id}`, (x, fresh) => {
-    const res = x.response || {}, a = x.audio || {}, cl = x.close || {};
+    const res = x.response || {}, a = x.audio || {}, cl = x.close || {}, ac = x.access;
     const warn = (x.warnings || []).map(w => `<div class="cs-warn">⚠ ${csEsc(w)}</div>`).join("");
+    const why = ac && ac.how === "refused" ? `<div class="cs-warn">Why: ${csEsc(ac.why)}${
+      TALK_WHY[ac.why] ? ` — ${csEsc(TALK_WHY[ac.why])}` : ""}</div>` : "";
     return row({
       fresh, ts: x.started_at, tone: refused(x) ? "err" : warn ? "queued" : "",
       tags: [[x.camera_id || "?", "talk"]],
       status: res.type === "open" ? ["✓ OPEN", "cs-ok"]
                                   : [`✗ ${csEsc((res.code || "no answer").toUpperCase())}`, "cs-bad"],
       label: [x.name || "unnamed", x.user_id ? `user ${x.user_id}` : "", x.holder].filter(Boolean).join(" · "),
-      facts: [fact(x.duration_secs != null && `${x.duration_secs} s connected`),
+      facts: [talkToken(ac), fact((x.request || {}).origin && `from ${csEsc(x.request.origin)}`),
+              fact(x.duration_secs != null && `${x.duration_secs} s connected`),
               fact(a.held_secs && `held ${a.held_secs} s · ${a.speech_secs || 0} s of speech`),
               a.received_hz != null ? `<span class="${a.realtime_rate >= 0.8 && a.realtime_rate <= 1.3 ? "cs-ok" : "cs-bad"}"
                 >received ${a.received_hz.toLocaleString()} Hz of ${(a.expected_hz || 8000).toLocaleString()}</span>` : "",
@@ -833,9 +859,9 @@ async function pollTalk() {
               fact(a.first_audio_ms != null && `first audio ${a.first_audio_ms} ms after open`),
               fact(cl.code != null ? `closed ${cl.code} by ${csEsc(cl.by)}` : cl.by && `closed by ${csEsc(cl.by)}`),
               x.error ? `<span class="cs-bad">${csEsc(x.error.message || x.error.code)}</span>` : ""],
-      extra: (refused(x) && res.message ? `<div class="cs-warn">${csEsc(res.message)}</div>` : "") + warn,
+      extra: (refused(x) && res.message ? `<div class="cs-warn">${csEsc(res.message)}</div>` : "") + why + warn,
       req: x.request,
-      res: { response: res, ...(x.error ? { later_error: x.error } : {}), close: cl, audio: a,
+      res: { response: res, ...(ac ? { access: ac } : {}), ...(x.error ? { later_error: x.error } : {}), close: cl, audio: a,
              ...(x.warnings ? { warnings: x.warnings } : {}) },
     });
   }, list.length ? `${list.length - nRef} open · ${nRef} refused` + (nWarn ? ` · ${nWarn} ⚠` : "") : "",

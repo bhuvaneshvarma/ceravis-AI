@@ -330,7 +330,9 @@ Pages under `edge/static` need no restart at all (served from disk).
   checked once, at the socket's start; the open socket keeps the room 5 s
   after speech (`TALKBACK_FLOOR_HOLD_SECS`) and closes after 60 s without
   speech (`IDLE_CLOSE_SECS`): a reconnect takes a new token. The socket
-  refuses with an error frame `code: "token"` and close 4401. The talk log
+  refuses with an error frame `code: "token"` and close 4401; the reason
+  and what the token said (act, cam, aud, life) are on the device only: the
+  log line and the talk log's `access` (2026-12-08). The talk log
   keeps the token (and the edge_id) as their last 6 characters only.
   `talk-setup` (the camera password, checks, the talk log) stays on
   `ACCESS_TOKENS`.

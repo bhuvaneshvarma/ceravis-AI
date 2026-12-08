@@ -51,7 +51,7 @@ import uuid
 from fastapi import (APIRouter, Body, HTTPException, Query, Request, WebSocket,
                      WebSocketDisconnect)
 
-from api.control_auth import TOKEN_REFUSED, TOKEN_REQUIRED, authorize, field
+from api.control_auth import ACCESS_NOTE, TOKEN_REFUSED, TOKEN_REQUIRED, authorize, field
 from config.settings import settings
 from talkback import audit, credentials, guard
 from talkback.lines import lines
@@ -300,7 +300,8 @@ async def talk_stream(websocket: WebSocket, camera_id: str) -> None:
     await websocket.accept()
     log = audit.Session(hub.canonical(camera_id), dict(q), holder=holder,
                         user_agent=websocket.headers.get("user-agent", ""),
-                        name=name, user_id=user_id, client_id=client_id)
+                        name=name, user_id=user_id, client_id=client_id,
+                        origin=websocket.headers.get("origin", ""))
     try:
         await _talk(websocket, log, camera_id, edge_id, client_id, name, user_id, holder)
     finally:
@@ -315,7 +316,10 @@ async def _talk(websocket: WebSocket, log: audit.Session, camera_id: str,
                              "Talk-back is switched off on this device.", log)
     try:
         # A talk token opens ONE talk: the socket checks it once, at the start.
-        authorize(websocket.scope, "talk", edge_id, camera_id, once=True)
+        try:
+            authorize(websocket.scope, "talk", edge_id, camera_id, once=True)
+        finally:                                   # what the token said, either way
+            log.access(websocket.scope.get(ACCESS_NOTE))
     except HTTPException as exc:
         if exc.detail == TOKEN_REQUIRED:
             return await _refuse(websocket, "token",

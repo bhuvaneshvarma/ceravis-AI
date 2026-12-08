@@ -386,6 +386,14 @@ phase is listed here by its code as it lands.
   `ACCESS_TOKENS` says. Without one: 401 `access token required`; a bad one:
   401 `access token not valid`; both on the PTZ log. The LAN setup pad is
   unchanged.
+- **3A — what a refused token said, in the logs** (owner, 2026-12-08: the
+  app's talk tokens were refused "not for talk" and nothing showed what they
+  carried). A refusal's log line names the call, the caller's web origin and
+  what the token SAID — `act`, `cam`, `aud`, its life and the seconds it had
+  left (its payload, read without trusting it; never the token). Each talk
+  socket's entry in the talk log holds the same (`access`) for every socket,
+  let in or refused, and the caller's origin; the ui-testing monitor's talk
+  card shows it, with what the app must change.
 - **3A — talk-back takes a token, always** (owner, 2026-12-07, every
   device). Speaking into a room needs a valid talk token (two-part stream
   token or JWT, `act` talk, at most 2 minutes, used once) or the device's own

@@ -19,7 +19,8 @@ The carer's `name` and `user_id` are what their app sent on the socket. The edge
 cannot verify them (the access token it checks does not carry them), so they are
 as trustworthy as the app that connects — the same as every other field a client
 supplies. The edge_id and the access token in the call are kept as their last
-six characters only. The size is capped: past _MAX_BYTES the file rotates to `.1`, so the
+six characters only; `access` says how the token check decided and what the
+token said (its act, cam, aud, life — read from its payload). The size is capped: past _MAX_BYTES the file rotates to `.1`, so the
 last two files are always there and the disk never fills.
 
 Writing never raises: a full disk must not cost a carer their conversation.
@@ -95,7 +96,7 @@ class Session:
     needs judging is done once, in finish()."""
 
     def __init__(self, camera_id: str, query: dict, *, holder: str, user_agent: str,
-                 name: str, user_id: str, client_id: str) -> None:
+                 name: str, user_id: str, client_id: str, origin: str = "") -> None:
         q = dict(query)
         # The address and the access token: readable (its tail matches a
         # token the app server issued), never whole — a log is not a key ring.
@@ -108,7 +109,8 @@ class Session:
             "name": name, "user_id": user_id, "client_id": client_id,
             "holder": holder, "started_at": now_iso(),
             "request": {"path": f"/api/v1/talkback/{camera_id}/stream", "query": q,
-                        "user_agent": (user_agent or "")[:160]},
+                        "user_agent": (user_agent or "")[:160],
+                        "origin": "".join(ch for ch in (origin or "") if ch.isprintable())[:100]},
             "response": None,
         }
         self.frames = self.bytes = self.speech = 0
@@ -131,6 +133,13 @@ class Session:
         the tidy-up close that follows it)."""
         if self._close is None:
             self._close = {"code": code, "by": by, "reason": reason[:120]}
+
+    def access(self, note: dict | None) -> None:
+        """How the token check decided (control_auth.ACCESS_NOTE): let in by
+        token or the console's session, or refused and why — and what the token
+        SAID (act, cam, aud, life …; never the token itself)."""
+        if note:
+            self.entry["access"] = note
 
     def answered(self, message: dict) -> None:
         """The edge's answer to the call: `open`, or the refusal. Later
