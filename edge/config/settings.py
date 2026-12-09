@@ -181,9 +181,11 @@ class Settings(BaseSettings):
     record_dir: str = "data/recordings"
     # Segment length. MediaMTX can only cut on a KEYFRAME, so a segment runs
     # from this target to the next one — real length is >= this and under
-    # (this + one GOP). 5s buys a finer scrub grain, a ~5s wait before the
-    # newest clip is playable, and a tighter fall-clip cut, for 3x the files.
-    record_segment_secs: int = 5
+    # (this + one GOP). 15 s (owner, 2026-12-09; was 5 s): a third of the files
+    # and of the playlist lines and piece requests; the newest footage becomes
+    # playable ~15 s after it happened (was ~5 s) and a fall clip goes out
+    # ~10 s later.
+    record_segment_secs: int = 15
     # Rolling retention: keep only the last N hours of person-clips. Because we
     # record ONLY on person detection, self-expiring each segment N hours after
     # it was written yields exactly a rolling N-hour window of "who was in frame"

@@ -83,7 +83,7 @@ _RUN_GAP_SECS = 1.0
 # slack added to the "did this segment run into the next one?" test, so a
 # keyframe-stretched segment is still read as contiguous instead of being
 # mistaken for a gap — which would put a DISCONTINUITY between every clip.
-# Sized for any sane IP-camera GOP; at the old 15s target it changes nothing.
+# Sized for any sane IP-camera GOP; at the 15 s target it changes nothing.
 _KEYFRAME_SLACK_SECS = 4.0
 
 
