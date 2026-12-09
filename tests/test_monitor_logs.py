@@ -8,7 +8,7 @@ The monitor's logs: GET /api/v1/logs/{name} and the reader behind it.
    the video server's log comes as text lines (or, asked, as plain events)
 3. who may read it: the bench consoles (UI_TESTING_OPEN) open exactly these
    names — nothing else
-4. the page: a card for every category, each fed by its endpoint; the video
+4. the page: a card for every category, in the owner's pairs, each fed by its endpoint; the video
    server's card reads plain or raw, filters by kind, searches
 
     python tests/test_monitor_logs.py
@@ -119,12 +119,17 @@ check("...and never without UI_TESTING_OPEN: not public, not a cloud route",
 
 print("\n4. the monitor page")
 page = (ROOT / "edge/static/ui-testing/monitor.html").read_text(encoding="utf-8")
-cats = ["out", "in", "incoming", "talk", "viewers", "video"]
+cats = ["out", "in", "video", "viewers", "talk", "playback"]      # the owner's order, 2026-12-09
 check("a card, a dot, counters and a list for every category",
       all(f'data-cat="{c}"' in page and f'id="{c}-dot"' in page and f'id="{c}-stats"' in page
           and f'id="{c}-log"' in page for c in cats))
+check("in pairs, two columns: sent | received, video server | live viewers, talk-back | playback "
+      "viewers — and no 'requests into the device' card (owner, 2026-12-09)",
+      [page.index(f'data-cat="{c}"') for c in cats] == sorted(page.index(f'data-cat="{c}"') for c in cats)
+      and 'data-cat="incoming"' not in page and "pollIncoming" not in page
+      and "grid-template-columns: repeat(2, minmax(0, 1fr))" in page)
 check("each fed by its source",
-      all(s in page for s in ('deviceLog("incoming"', 'deviceLog("mediamtx"', 'deviceLog("viewers"',
+      all(s in page for s in ('deviceLog("playback"', 'deviceLog("mediamtx"', 'deviceLog("viewers"',
                               "/api/v1/cloud/activity", "/api/v1/talkback/log")))
 check("the video server's card: plain events by default, its own lines one switch away, "
       "filtered by kind and by words",

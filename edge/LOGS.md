@@ -148,7 +148,16 @@ number for the viewing, the one `mediamtx.log` prints as `[session …]`.
 
 A ticket opens a playback SESSION; the player then reads the playlist and the
 pieces with the session's key. A playback is written when its session ends; a
-refused opening at once. The key and the ticket are never written (in every
+refused opening at once. `GET /api/v1/logs/playback` (the monitor's "Playback
+viewers" card) also puts the playbacks open now on top, as `"event":"playing"`
+lines (no key; `idle_secs` = since its last request) — they are not in the file.
+Every line has `stage` (`opening` = the ticket call, `session` = the session
+playlist or a piece), `request` (method, path with the key hidden, `via` tunnel
+or home network, `origin`, `ticket_in`, `ticket_says` {act, cam, sub} — never
+the ticket) and `response` (status, body). `"event":"failed"` = an opening the
+ticket let in that could not play (no camera, no footage, wrong edge_id); a
+"played" line also counts `reads` (playlist re-reads) and `missing` (pieces not
+found). The key and the ticket are never written (in every
 log a session path reads `/session/(hidden)/`).
 
 | `event` | Fields |

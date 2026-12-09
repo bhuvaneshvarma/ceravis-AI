@@ -65,6 +65,10 @@ class Session:
     last: float = field(default_factory=time.monotonic)
     pieces: int = 0
     sent: int = 0
+    reads: int = 0                    # session playlist reads (the player's re-reads)
+    missing: int = 0                  # pieces asked for that were gone (aged out) or bad names
+    request: dict | None = None       # the opening call, as request_facts() wrote it
+    response: dict | None = None      # what the opening answered
 
 
 class PlaybackSessions:
@@ -73,6 +77,7 @@ class PlaybackSessions:
         self._open: dict[str, Session] = {}
         self._thread: threading.Thread | None = None
         self._book: Logbook | None = None
+        self.revision = 0             # bumped on every change: the monitor redraws on it
 
     def _log(self) -> Logbook:
         if self._book is None:
@@ -81,16 +86,20 @@ class PlaybackSessions:
         return self._book
 
     # ---- opening, finding, serving ------------------------------------------
-    def open(self, camera_id: str, camera: str, viewer: str | None, how: str) -> str:
+    def open(self, camera_id: str, camera: str, viewer: str | None, how: str,
+             request: dict | None = None, response: dict | None = None) -> str:
         """A session for one camera, after its ticket (or the console's sign-in)
-        was accepted: its key, to put in the pointer playlist."""
+        was accepted: its key, to put in the pointer playlist. `request` and
+        `response` describe the opening call for the log (never the key)."""
         key = secrets.token_urlsafe(32)
         ended = []
         with self._lock:
             if len(self._open) >= MAX_OPEN:
                 oldest = min(self._open, key=lambda k: self._open[k].last)
                 ended.append((self._open.pop(oldest), "too many playbacks open: the longest unused closed"))
-            self._open[key] = Session(camera_id, camera, viewer, how)
+            self._open[key] = Session(camera_id, camera, viewer, how,
+                                      request=request, response=response)
+            self.revision += 1
             if self._thread is None:
                 self._thread = threading.Thread(target=self._follow, daemon=True,
                                                 name="playback-sessions")
@@ -113,6 +122,7 @@ class PlaybackSessions:
             why = self._why_ended(session, now)
             if why:
                 ended = (self._open.pop(key), why)
+                self.revision += 1
             elif session.camera_id != camera_id:
                 return None
             else:
@@ -125,10 +135,35 @@ class PlaybackSessions:
         with self._lock:
             session.pieces += 1
             session.sent += max(0, int(nbytes))
+            self.revision += 1
 
-    def refused(self, camera: str, why: str, viewer: str | None = None) -> None:
-        """A playback that was not opened (no ticket, a bad or used one): at once."""
-        self._log().write({"event": "refused", "camera": camera, "viewer": viewer, "reason": why})
+    def read(self, session: Session) -> None:
+        """The player re-read the session's playlist."""
+        with self._lock:
+            session.reads += 1
+
+    def missed(self, session: Session) -> None:
+        """A piece the player asked for was not there (aged out, or a bad name)."""
+        with self._lock:
+            session.missing += 1
+            self.revision += 1
+
+    def refused(self, camera: str, why: str, viewer: str | None = None, *, stage: str = "opening",
+                request: dict | None = None, response: dict | None = None,
+                event: str = "refused") -> None:
+        """A call that was turned away, written at once: at the opening (no
+        ticket, a bad or used one — "refused"; no such camera, no footage, a
+        wrong edge_id — "failed"), or on a session address whose key opens
+        nothing ("refused", stage "session"). The request and the answer as
+        request_facts() describe them — never a key or a ticket."""
+        line = {"event": event, "stage": stage, "camera": camera, "viewer": viewer, "reason": why}
+        if request:
+            line["request"] = request
+        if response:
+            line["response"] = response
+        with self._lock:
+            self.revision += 1
+        self._log().write(line)
 
     # ---- ending ---------------------------------------------------------------
     @staticmethod
@@ -148,6 +183,7 @@ class PlaybackSessions:
             with self._lock:
                 gone = [(k, why) for k, s in self._open.items() if (why := self._why_ended(s, now))]
                 ended = [(self._open.pop(k), why) for k, why in gone]
+                self.revision += len(ended)
                 done = not self._open
                 if done:
                     self._thread = None         # the next playback starts a new follower
@@ -161,20 +197,40 @@ class PlaybackSessions:
         with the process, so the player gets 401 and asks a fresh ticket)."""
         with self._lock:
             sessions, self._open = list(self._open.values()), {}
+            self.revision += 1
         for session in sessions:
             self._write(session, why)
+
+    def playing(self) -> list[dict]:
+        """The playbacks open now, newest first, shaped like the log's lines
+        (event "playing") — never their keys."""
+        now = time.monotonic()
+        with self._lock:
+            open_ = sorted(self._open.values(), key=lambda s: s.opened, reverse=True)
+            return [{"event": "playing", "ts": s.started_at, "camera": s.camera, "viewer": s.viewer,
+                     "via": s.how, "started_at": s.started_at,
+                     "watched_secs": round(max(0.0, s.last - s.opened), 1),
+                     "idle_secs": round(now - s.last), "pieces": s.pieces,
+                     "sent_mb": round(s.sent / 1e6, 2), "reads": s.reads, "missing": s.missing,
+                     **({"request": s.request} if s.request else {}),
+                     **({"response": s.response} if s.response else {})} for s in open_]
 
     def open_count(self) -> int:
         with self._lock:
             return len(self._open)
 
     def _write(self, session: Session, ended: str) -> None:
-        self._log().write({
+        line = {
             "event": "played", "camera": session.camera, "viewer": session.viewer,
             "via": session.how, "started_at": session.started_at, "ended_at": now_iso(),
             "watched_secs": round(max(0.0, session.last - session.opened), 1),
             "pieces": session.pieces, "sent_mb": round(session.sent / 1e6, 2),
-            "ended": ended})
+            "reads": session.reads, "missing": session.missing, "ended": ended}
+        if session.request:
+            line["request"] = session.request
+        if session.response:
+            line["response"] = session.response
+        self._log().write(line)
 
 
 sessions = PlaybackSessions()

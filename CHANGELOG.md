@@ -417,6 +417,21 @@ phase is listed here by its code as it lands.
   ("Talk-back needs an access token…") and closed 4401. `/system/health`
   "access" names the actions that always take a token (`always`). The talk
   log never stores the access token (the edge_id as its last 6 characters). Talk-back setup (`talk-setup`) keeps `ACCESS_TOKENS`.
+- **3A — the monitor shows who played recordings** (owner, 2026-12-09). The
+  ui-testing monitor's logs are six cards in pairs: app server sent | received,
+  video server | live viewers, talk-back | playback viewers. The "requests into
+  the device" card is gone from the page (`logs/incoming.jsonl` and its reader
+  stay). Playback viewers: each playback open now (playing, for how long, pieces
+  and MB so far), each one ended (who, camera, from–to, how it ended) and each
+  refused opening with what the app must change. Every row names the viewer
+  and the camera; a refused or failed call shows its cause, and every row opens
+  its request (method, path with the key hidden, tunnel or home network, origin,
+  how the ticket came and what it says — never the ticket) and the answer
+  (status, body). Menus filter by kind, camera, viewer and call (opening or
+  session). `logs/playback.jsonl` now also writes a refused session address
+  ("stage":"session") and a failed opening ("event":"failed": no camera, no
+  footage, wrong edge_id). `GET /api/v1/logs/playback` puts the open playbacks
+  on top, never their keys.
 - **1G — recordings are cut in 15-second pieces** (owner, 2026-12-09; were
   5 s since `c9e5ba7`). A third of the files on disk, of the lines in a
   playback playlist and of the piece requests a player makes. The newest

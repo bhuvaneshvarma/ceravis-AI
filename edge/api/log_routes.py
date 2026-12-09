@@ -25,7 +25,7 @@ from common.logbook import Logbook, log_dir
 from config.settings import settings
 from livestream.mediamtx_log_plain import translate, without_edge_id
 from livestream.viewers import LOG_NAME as VIEWERS_LOG, viewers
-from recording.playback_sessions import LOG_NAME as PLAYBACK_LOG
+from recording.playback_sessions import LOG_NAME as PLAYBACK_LOG, sessions as playbacks
 
 router = APIRouter(prefix="/api/v1/logs", tags=["logs"])
 
@@ -54,9 +54,10 @@ def read_log(name: str, limit: int = 50, since: str | None = None, plain: bool =
         raise HTTPException(404, f"no log named {name!r}; one of: {', '.join(_FILES)}")
     book = _book(name)
     version = book.version()
-    now = viewers.watching() if name == "viewers" else []
-    if name == "viewers" and (version or now):         # the viewings open now change it too
-        version = f"{version or 0}+{viewers.revision}"
+    now = (viewers.watching() if name == "viewers"
+           else playbacks.playing() if name == "playback" else [])
+    if name in ("viewers", "playback") and (version or now):   # what is open now changes it too
+        version = f"{version or 0}+{(viewers if name == 'viewers' else playbacks).revision}"
     if version is None:
         return {"name": name, "version": None, "entries": []}
     if since and since == version:

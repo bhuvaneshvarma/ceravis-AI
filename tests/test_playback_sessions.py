@@ -303,6 +303,29 @@ check("the console's playback is written as 'console'",
 refused_lines = [x for x in log if x.get("event") == "refused"]
 check("a refused opening is written at once ('refused', the reason)",
       len(refused_lines) >= 5 and all(x.get("reason") for x in refused_lines), str(len(refused_lines)))
+req_ok = lambda x: isinstance(x.get("request"), dict) and isinstance(x.get("response"), dict)
+op_ref = [x for x in refused_lines if x.get("stage") == "opening"]
+check("a refused opening carries its request (method, path, how the ticket came, what it says) "
+      "and the answer (401 + body)",
+      bool(op_ref) and all(req_ok(x) and x["request"]["method"] == "GET"
+                           and x["request"]["path"].endswith("/playback.m3u8")
+                           and x["response"]["status"] == 401 for x in op_ref)
+      and any(x["request"].get("ticket_in") == "?access_token=" and (x["request"].get("ticket_says") or {})
+              .get("act") for x in op_ref)
+      and any(x["request"].get("ticket_in") == "none sent" for x in op_ref),
+      json.dumps(op_ref[:1]))
+sess_ref = [x for x in refused_lines if x.get("stage") == "session"]
+check("a refused session address is written too (stage 'session'), its path with the key hidden",
+      bool(sess_ref) and all(req_ok(x) and "/session/(hidden)/" in x["request"]["path"]
+                             and x["response"]["status"] == 401 for x in sess_ref), json.dumps(sess_ref[:1]))
+failed = [x for x in log if x.get("event") == "failed"]
+check("an opening that fails after the ticket (no footage, 404) is 'failed', names the viewer, "
+      "with its answer",
+      any(x.get("viewer") == "carer-7" and x["response"]["status"] == 404
+          and "no footage" in x["reason"] for x in failed), json.dumps(failed[:1]))
+check("a 'played' line carries the opening's request and answer, the playlist reads and missing pieces",
+      req_ok(first) and first["response"]["status"] == 200 and "(key hidden)" in first["response"]["body"]
+      and first.get("reads", 0) >= 1 and "missing" in first, json.dumps(first))
 raw = (log_dir(settings.data_path) / ps.LOG_NAME).read_text(encoding="utf-8")
 all_keys = [KEY, k2, k4, extra] + keys
 check("no session key and no ticket is in the playback log",
@@ -328,6 +351,19 @@ line = ns["_hidden"](f'203.0.113.9:1 - "GET {S}/segment/{LIVING[0]}?access_token
 check("uvicorn's lines (main._hidden): the key and a link's ticket both hidden",
       KEY not in line and tok not in line and "/session/(hidden)/" in line
       and "access_token=(hidden)" in line, line)
+
+
+from api import log_routes                                          # noqa: E402
+kp = key_of(open_with(ticket()))
+before = log_routes.read_log("playback", limit=5)
+call(f"{BASE}/LIVING_ROOM/session/{kp}/segment/{LIVING[0]}")
+after = log_routes.read_log("playback", limit=5)
+top = after["entries"][0] if after["entries"] else {}
+check("the monitor's log answer puts the playbacks open now on top ('playing', pieces so far), "
+      "never their key, and its version moves with them",
+      top.get("event") == "playing" and top.get("pieces") == 1 and top.get("viewer") == "carer-7"
+      and kp not in json.dumps(after) and before["version"] != after["version"], json.dumps(top))
+ps.sessions.stop()
 
 
 # --------------------------------------------------------------------------

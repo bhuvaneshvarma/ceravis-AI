@@ -54,7 +54,8 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from api.control_auth import ACCESS_NOTE, authorize, refusal_logged, signed_reply
+from api.control_auth import (ACCESS_NOTE, FLEET_EDGE_KEY, authorize, effective_edge_id,
+                              refusal_logged, signed_reply)
 from common import clock
 from config.settings import settings
 from config.camera_config import CameraConfig
@@ -226,6 +227,33 @@ def _if_none_match(header: str | None, etag: str) -> bool:
                for t in header.replace('"', "").split(","))
 
 
+def request_facts(request: Request, note: dict | None = None) -> dict:
+    """A playback call as the device's own log keeps it (the monitor's
+    "Playback viewers" card shows it): method, path — the session key hidden,
+    no edge_id — where it came from, the caller's web origin, how a ticket came
+    and what it asks for (act, cam, sub — read, not trusted; never the ticket),
+    and whether an edge_id parameter was sent (its last 6 characters)."""
+    scope = request.scope
+    path = hide_key(request.url.path)
+    mine = effective_edge_id()
+    if mine:
+        path = path.replace(f"/{mine}", "")
+    origin = "".join(ch for ch in (request.headers.get("origin") or "") if ch.isprintable())[:100]
+    sent = request.query_params.get("edge_id")
+    facts = {"method": request.method, "path": path,
+             "via": "tunnel" if scope.get(FLEET_EDGE_KEY) else "home network or this device",
+             "origin": origin or None,
+             "query": sorted(k for k in request.query_params.keys()) or None,
+             "edge_id": ("…" + sent[-6:]) if sent else None}
+    if request.headers.get("range"):
+        facts["range"] = request.headers.get("range")[:60]
+    if note:
+        facts["ticket_in"] = {"header": "Authorization: Bearer", "link": "?access_token="}.get(
+            note.get("in"), "none sent")
+        facts["ticket_says"] = note.get("token")
+    return {k: v for k, v in facts.items() if v is not None}
+
+
 @router.get("/{camera}/playback.m3u8")
 def recording_playlist(camera: str, request: Request, edge_id: str | None = None,
                        ts: str | None = None):
@@ -250,20 +278,33 @@ def recording_playlist(camera: str, request: Request, edge_id: str | None = None
     by date."""
     try:
         how = authorize(request.scope, "playback", edge_id, camera, once=True)
+        note = request.scope.get(ACCESS_NOTE) or {}
+        viewer = ((note.get("token") or {}).get("sub") if how == "token" else "console")
+        try:
+            cam = _resolve_camera(camera)
+        except HTTPException as exc:
+            exc.viewer = viewer
+            raise
+        window_start = clock.now() - timedelta(hours=settings.record_retention_hours)
+        bandwidth = recording_index.peak_bandwidth(record_path_name(cam), window_start)
+        if bandwidth is None:
+            exc = HTTPException(404, "no footage recorded for this camera in the "
+                                     "retention window yet")
+            exc.viewer = viewer
+            raise exc
     except HTTPException as exc:
         note = request.scope.get(ACCESS_NOTE) or {}
-        if exc.status_code == 401:
-            sessions.refused(camera, note.get("why") or exc.detail)
+        refused = exc.status_code == 401
+        sessions.refused(camera, (note.get("why") if refused else None) or str(exc.detail),
+                         getattr(exc, "viewer", None),
+                         request=request_facts(request, note),
+                         response={"status": exc.status_code, "body": {"detail": exc.detail}},
+                         event="refused" if refused else "failed")
         raise
-    cam = _resolve_camera(camera)
-    window_start = clock.now() - timedelta(hours=settings.record_retention_hours)
-    bandwidth = recording_index.peak_bandwidth(record_path_name(cam), window_start)
-    if bandwidth is None:
-        raise HTTPException(404, "no footage recorded for this camera in the "
-                                 "retention window yet")
-    note = request.scope.get(ACCESS_NOTE) or {}
-    viewer = ((note.get("token") or {}).get("sub") if how == "token" else "console")
-    key = sessions.open(cam.camera_id, camera, viewer, how)
+    response = {"status": 200, "type": "application/vnd.apple.mpegurl",
+                "body": f"pointer playlist: BANDWIDTH={bandwidth}, session/(key hidden)/playback.m3u8"}
+    key = sessions.open(cam.camera_id, camera, viewer, how,
+                        request=request_facts(request, note), response=response)
     body = ("#EXTM3U\n"
             "#EXT-X-VERSION:3\n"
             f"#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}\n"
@@ -285,8 +326,10 @@ def _open_session(camera: str, key: str, request: Request):
         cam = None
     session = sessions.find(key, cam.camera_id) if cam else None
     if session is None:
-        refusal_logged("playback", "no open playback session (ended, or never opened)",
-                       f"{request.method} {hide_key(request.url.path)}")
+        why = "no open playback session (ended, or never opened)"
+        refusal_logged("playback", why, f"{request.method} {hide_key(request.url.path)}")
+        sessions.refused(camera, why, stage="session", request=request_facts(request),
+                         response={"status": 401, "body": {"detail": PLAYBACK_CLOSED}})
         raise HTTPException(401, PLAYBACK_CLOSED)
     return cam, session
 
@@ -314,7 +357,8 @@ def session_playlist(camera: str, key: str, request: Request):
     Segment URIs are RELATIVE (`segment/<file>`, the HLS standard): the player
     resolves them against this playlist's own address, so they carry the
     session key in their path with nothing added — and no edge_id, no token."""
-    cam, _ = _open_session(camera, key, request)
+    cam, session = _open_session(camera, key, request)
+    sessions.read(session)
     window_start = clock.now() - timedelta(hours=settings.record_retention_hours)
     body = recording_index.playlist(record_path_name(cam), window_start)
     if not body:
@@ -339,6 +383,7 @@ def session_segment(camera: str, key: str, filename: str, request: Request):
     cam, session = _open_session(camera, key, request)
     path = recording_index.segment_file(record_path_name(cam), filename)
     if path is None:
+        sessions.missed(session)
         raise HTTPException(404, "segment not found (expired or bad name)")
     try:
         sessions.served(session, path.stat().st_size)

@@ -111,8 +111,10 @@
   .lg-live .led { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
   .lg-live.on .led { background: var(--ok); box-shadow: 0 0 8px rgba(52,211,153,.8);
                      animation: blink 2s infinite; }
-  .lg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); gap: 14px; }
-  @media (max-width: 600px) { .lg-grid { grid-template-columns: 1fr; } }
+  /* Two columns, in pairs (owner, 2026-12-09): app server sent | received,
+     video server | live viewers, talk-back | playback viewers. */
+  .lg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 1100px) { .lg-grid { grid-template-columns: 1fr; } }
   .lg-grid.single .card:not([hidden]), .lg-grid .card.wide { grid-column: 1 / -1; }
   .lg-grid.single .cs-log { max-height: 72vh; }
   .lg-grid .card { padding: 16px 16px 14px; min-width: 0; }
@@ -203,6 +205,11 @@
              padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);
              background: var(--panel); color: var(--text); }
   .vs-foot { margin-top: 8px; font-size: 10.5px; line-height: 1.5; }
+  .pb-sel { font-size: 11.5px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line);
+            background: var(--panel); color: var(--text); max-width: 190px; }
+  .pb-who { font-weight: 700; }
+  .pb-cause { margin-top: 4px; font-size: 11.5px; }
+  .pb-cause b { color: #f87171; }
 </style>
 </head>
 <body>
@@ -278,29 +285,6 @@ moment you clicked.">📸 Snapshot</button>
           snapshot, PTZ, camera control — and what the device answered.</div>
         <div class="cs-log" id="in-log"></div>
       </div>
-      <div class="card" data-cat="incoming">
-        <h2 class="cs-head"><span id="incoming-dot" class="cs-dot"></span> Requests into the device
-          <span class="faint" id="incoming-stats"></span></h2>
-        <div class="hint">Every request to this device's API from the home network, this
-          device and the tunnel: changes and failures one by one, routine reads counted per
-          minute. Paths and parameter names only — never bodies or values.</div>
-        <div class="cs-log" id="incoming-log"></div>
-      </div>
-      <div class="card" data-cat="talk">
-        <h2 class="cs-head"><span id="talk-dot" class="cs-dot"></span> Talk-back
-          <span class="faint" id="talk-stats"></span></h2>
-        <div class="hint">Every talk-back socket: who connected to which camera, whether the
-          edge said <b>open</b> or refused and why, how it closed, and what audio arrived.</div>
-        <div class="cs-log" id="talk-log"></div>
-      </div>
-      <div class="card" data-cat="viewers">
-        <h2 class="cs-head"><span id="viewers-dot" class="cs-dot"></span> Live viewers
-          <span class="faint" id="viewers-stats"></span></h2>
-        <div class="hint">Who watched which room live, when, for how long and over which
-          network, and every viewer turned away with the reason and what their app must
-          change. The name is the token's <b>sub</b>; <b>console</b> is this device's own console.</div>
-        <div class="cs-log" id="viewers-log"></div>
-      </div>
       <div class="card" data-cat="video">
         <h2 class="cs-head"><span id="video-dot" class="cs-dot"></span> Video server (MediaMTX)
           <span class="faint" id="video-stats"></span></h2>
@@ -315,6 +299,42 @@ moment you clicked.">📸 Snapshot</button>
         </div>
         <div class="cs-log" id="video-log"></div>
         <div class="vs-foot faint" id="video-foot"></div>
+      </div>
+      <div class="card" data-cat="viewers">
+        <h2 class="cs-head"><span id="viewers-dot" class="cs-dot"></span> Live viewers
+          <span class="faint" id="viewers-stats"></span></h2>
+        <div class="hint">Who watched which room live, when, for how long and over which
+          network, and every viewer turned away with the reason and what their app must
+          change. The name is the token's <b>sub</b>; <b>console</b> is this device's own console.</div>
+        <div class="cs-log" id="viewers-log"></div>
+      </div>
+      <div class="card" data-cat="talk">
+        <h2 class="cs-head"><span id="talk-dot" class="cs-dot"></span> Talk-back
+          <span class="faint" id="talk-stats"></span></h2>
+        <div class="hint">Every talk-back socket: who connected to which camera, whether the
+          edge said <b>open</b> or refused and why, how it closed, and what audio arrived.</div>
+        <div class="cs-log" id="talk-log"></div>
+      </div>
+      <div class="card" data-cat="playback">
+        <h2 class="cs-head"><span id="playback-dot" class="cs-dot"></span> Playback viewers
+          <span class="faint" id="playback-stats"></span></h2>
+        <div class="hint">Who watched which camera's recordings, when, for how long and how
+          much video was sent, and every playback refused with the reason. A playback shows as
+          <b>playing</b> while open and is written when it ends (5 minutes unused, 4 hours, or a
+          restart). The name is the ticket's <b>sub</b>; <b>console</b> is this device's own console.
+          Open <b>request &amp; response</b> on any line for the call and the answer.</div>
+        <div class="vs-bar">
+          <select class="pb-sel" id="pb-kind" title="Which lines">
+            <option value="">Everything</option><option value="playing">Playing now</option>
+            <option value="played">Played</option><option value="refused">Refused</option>
+            <option value="failed">Failed</option><option value="problems">Refused + failed</option></select>
+          <select class="pb-sel" id="pb-cam" title="Camera"><option value="">All cameras</option></select>
+          <select class="pb-sel" id="pb-viewer" title="Viewer"><option value="">All viewers</option></select>
+          <select class="pb-sel" id="pb-stage" title="Which call">
+            <option value="">Every call</option><option value="opening">Opening (the ticket)</option>
+            <option value="session">Session (playlist and pieces)</option></select>
+        </div>
+        <div class="cs-log" id="playback-log"></div>
       </div>
     </div>
   </section>
@@ -624,11 +644,12 @@ function row(e) {
 
 const CATS = {
   out: "App server · sent", in: "App server · received",
-  incoming: "Into the device", talk: "Talk-back", viewers: "Live viewers", video: "Video server",
+  video: "Video server", viewers: "Live viewers", talk: "Talk-back", playback: "Playback viewers",
 };
 const EMPTY = {
   out: "Nothing yet — trigger a test (fall, room change, stillness) and the detection plus each cloud call lands here.",
-  in: "No calls received yet.", incoming: "No requests recorded yet.",
+  in: "No calls received yet.",
+  playback: "Nobody has played a recording, or been refused, yet.",
   talk: "No talk-back connections yet.",
   viewers: "Nobody has watched live, or been turned away, yet.",
   video: "Nothing here yet — the video server has not written its log, or nothing matches.",
@@ -775,38 +796,6 @@ async function pollIn() {
         calls.length && !calls[0].ok);
 }
 
-/* ---- every request into the device (logs/incoming.jsonl) ---- */
-async function pollIncoming() {
-  const r = await deviceLog("incoming", 80);
-  if (!r) return;
-  const list = r.entries || [];
-  const failed = x => x.kind === "request" && x.status >= 400;
-  const bad = list.filter(failed).length;
-  paint("incoming", list, x => `${x.ts}|${x.kind}|${x.path || ""}`, (x, fresh) => {
-    if (x.kind === "polling") {
-      const reqs = Object.entries(x.requests || {}).sort((a, b) => b[1] - a[1]);
-      const total = reqs.reduce((n, [, k]) => n + k, 0);
-      return row({
-        fresh, ts: x.ts, tone: "info", tags: [["READS", "snap"]],
-        status: [`✓ ${total} OK`, "cs-ok"],
-        label: `${reqs.length} path${reqs.length === 1 ? "" : "s"} read over ${x.window_secs} s`
-          + (reqs.length ? ` — busiest ${reqs[0][0]} (${reqs[0][1]}×)` : ""),
-        res: x.requests, io: ["", "READS PER PATH"],
-      });
-    }
-    return row({
-      fresh, ts: x.ts, tone: failed(x) ? "err" : "",
-      tags: [[x.method || "?", x.method === "GET" ? "snap" : "evt"], [String(x.origin || "?").toUpperCase(), "cam"]],
-      status: [`${failed(x) ? "✗" : "✓"} HTTP ${x.status}`, failed(x) ? "cs-bad" : "cs-ok"],
-      label: x.path,
-      facts: [fact(x.duration_ms != null && `${x.duration_ms} ms`), fact(x.client && `from ${csEsc(x.client)}`),
-              fact((x.query || []).length && `parameters: ${csEsc(x.query.join(", "))}`)],
-      req: { method: x.method, path: x.path, query: x.query, origin: x.origin, client: x.client },
-      res: { status: x.status, duration_ms: x.duration_ms },
-    });
-  }, list.length ? `${list.length} lines${bad ? ` · ${bad} failed` : ""}` : "", list.length && failed(list[0]));
-}
-
 /* ---- talk-back: each socket as a call and its answer ---- */
 /* A refused talk token, and what the app must change (api/control_auth's reasons). */
 const TALK_WHY = {
@@ -947,6 +936,116 @@ async function pollViewers() {
         viewerRow,
         list.length ? `${now ? `${now} watching now · ` : ""}${count("watched", true)} watched · ${blank ? `${blank} without a picture · ` : ""}${count("refused")} refused` : "",
         rows.length && rows[0].event === "refused");
+}
+
+/* ---- playback viewers (logs/playback.jsonl): who watched recordings ---- */
+/* A refused playback, and what the app must change (api/control_auth's reasons). */
+const PB_WHY = {
+  "no access token": "No ticket was sent. The app must ask the app server for a playback ticket and send it (Authorization: Bearer, or ?access_token=).",
+  "repeat refused (this token was used already)": "This ticket was used already. Every opening needs a fresh ticket.",
+  "expired (past its exp)": "The ticket was past its exp. Ask the app server for one right before opening.",
+  "for another camera": "The ticket names a different camera (cam).",
+  "for another device": "The ticket is for a different device (aud).",
+  "signature does not match": "The seal does not match this device's key (was the key renewed since?).",
+  "not for playback": "The ticket is not for playback (act).",
+  "issued in the future, or lives too long": "iat is in the future, or exp − iat is over 60 seconds.",
+  "a one-time token without a jti": "The ticket has no jti, so it could not be used only once.",
+  "not a token": "What came is not a ticket.",
+};
+const VIA = { token: "by ticket", session: "on this device's console" };
+
+const PB_STAGE = { opening: ["OPENING", "evt"], session: ["SESSION", "snap"] };
+/* Who: the ticket's sub (checked when let in; as the ticket SAYS when refused). */
+const pbViewer = x => x.viewer ? viewerName(x.viewer)
+  : (x.request && x.request.ticket_says && x.request.ticket_says.sub)
+    ? `${x.request.ticket_says.sub} (as the ticket says — not let in)`
+  : x.stage === "session" ? "unknown — a session key, no ticket" : "unknown — no readable ticket";
+const pbWhy = x => x.event === "failed"
+  ? ({ 404: "Nothing to play: no such camera, or nothing recorded in the last 12 hours.",
+       409: "The edge_id sent is not this device's — the app has the wrong device." }[x.response && x.response.status] || "")
+  : x.stage === "session"
+    ? "The session ended (5 minutes unused, 4 hours, a restart) or the key is wrong or for another camera. The app gets a fresh ticket and opens again."
+    : PB_WHY[x.reason] || "";
+
+function playbackRow(x, fresh) {
+  const cam = [prettyValue(x.camera) || "?", "cam"];
+  const entry = { ...x, n: undefined, first: undefined };
+  const who = `<span>Viewer: <span class="pb-who">${csEsc(pbViewer(x))}</span></span>`;
+  const camTxt = `<span>Camera: <b>${csEsc(prettyValue(x.camera) || x.camera || "?")}</b></span>`;
+  const whole = `<details class="cs-io"><summary>whole log line</summary><pre>${fmtBody(entry)}</pre></details>`;
+  if (x.event === "refused" || x.event === "failed") {
+    const st = x.response && x.response.status;
+    return row({
+      fresh, ts: x.ts, tone: "err", tags: [cam, PB_STAGE[x.stage || "opening"]],
+      status: [`✗ ${x.event === "failed" ? "FAILED" : "REFUSED"}${st ? ` · HTTP ${st}` : ""}${x.n > 1 ? ` ×${x.n}` : ""}`, "cs-bad"],
+      label: `${x.request ? `${x.request.method || "GET"} ${x.request.path || ""}` : ""}`,
+      facts: [who, camTxt, fact(x.n > 1 && `${hhmmss(x.first)} → ${hhmmss(x.ts)}`),
+              fact(x.request && x.request.via), fact(x.request && x.request.origin && `from ${csEsc(x.request.origin)}`)],
+      extra: `<div class="pb-cause"><b>Cause:</b> ${csEsc(x.reason || "?")}</div>`
+        + (pbWhy(x) ? `<div class="cs-warn">${csEsc(pbWhy(x))}</div>` : "") + whole,
+      req: x.request, res: x.response,
+    });
+  }
+  const now = x.event === "playing";
+  return row({
+    fresh, ts: x.started_at || x.ts, tone: "",
+    tags: [cam, now && ["PLAYING NOW", "alert"]],
+    status: now ? ["● PLAYING", "cs-ok"] : ["✓ PLAYED", "cs-ok"],
+    label: x.request ? `${x.request.method || "GET"} ${x.request.path || ""}` : "",
+    facts: [who, camTxt,
+            fact(`watched ${spanTxt(x.watched_secs)}${now ? " so far" : ""}`),
+            fact(!now && x.ended_at && `${hhmmss(x.started_at)} → ${hhmmss(x.ended_at)}`),
+            fact(VIA[x.via]), fact(x.request && x.request.via),
+            fact(`${x.pieces} piece${x.pieces === 1 ? "" : "s"} · ${x.sent_mb} MB`),
+            fact(x.reads != null && `${x.reads} playlist read${x.reads === 1 ? "" : "s"}`),
+            x.missing ? `<span class="cs-wait">${x.missing} piece${x.missing === 1 ? "" : "s"} not found</span>` : "",
+            fact(now && x.idle_secs >= 30 && `idle ${spanTxt(x.idle_secs)}`),
+            fact(!now && x.ended && `ended: ${csEsc(x.ended)}`)],
+    extra: whole, req: x.request, res: x.response,
+  });
+}
+
+const PB = { rows: [], list: [] };
+const pbPick = id => $(id).value;
+function pbOptions(id, values, all) {
+  const el = $(id), keep = el.value;
+  const opts = [...new Set(values.filter(Boolean))].sort();
+  const html = `<option value="">${all}</option>` + opts.map(v => `<option value="${csEsc(v)}">${csEsc(v)}</option>`).join("");
+  if (el.dataset.sig !== html) { el.innerHTML = html; el.dataset.sig = html; el.value = opts.includes(keep) ? keep : ""; }
+}
+function renderPlayback() {
+  const kind = pbPick("pb-kind"), cam = pbPick("pb-cam"), who = pbPick("pb-viewer"), stage = pbPick("pb-stage");
+  const rows = PB.rows.filter(x =>
+    (!kind || (kind === "problems" ? (x.event === "refused" || x.event === "failed") : x.event === kind))
+    && (!cam || x.camera === cam) && (!who || pbViewer(x) === who)
+    && (!stage || (x.stage || "opening") === stage));
+  const count = e => PB.list.filter(x => x.event === e).length;
+  const now = count("playing");
+  paint("playback", rows,
+        x => `${x.event}|${x.stage || ""}|${x.started_at || ""}|${x.camera}|${x.viewer}|${x.ts}|${x.n}|${x.pieces}|${x.reads}`,
+        playbackRow,
+        PB.list.length ? `${now ? `${now} playing now · ` : ""}${count("played")} played · ${count("refused")} refused`
+          + (count("failed") ? ` · ${count("failed")} failed` : "") + (rows.length !== PB.rows.length ? ` · showing ${rows.length}` : "") : "",
+        PB.rows.length && (PB.rows[0].event === "refused" || PB.rows[0].event === "failed"));
+}
+["pb-kind", "pb-cam", "pb-viewer", "pb-stage"].forEach(id => { $(id).onchange = renderPlayback; });
+
+async function pollPlayback() {
+  const r = await deviceLog("playback", 200);
+  if (!r) return;
+  const list = r.entries || [], rows = [];
+  /* The same refusal again and again (an app or a player retrying) is one row, counted. */
+  const run = x => (x.event === "refused" || x.event === "failed")
+    ? `r|${x.event}|${x.stage}|${x.reason}|${x.camera}|${pbViewer(x)}` : null;
+  for (const x of list) {
+    const p = rows[rows.length - 1], k = run(x);
+    if (k && p && run(p) === k) { p.n += 1; p.first = x.ts; continue; }
+    rows.push({ ...x, n: 1, first: x.ts });
+  }
+  PB.rows = rows; PB.list = list;
+  pbOptions("pb-cam", list.map(x => x.camera), "All cameras");
+  pbOptions("pb-viewer", rows.map(pbViewer), "All viewers");
+  renderPlayback();
 }
 
 /* ---- the video server (mediamtx.log): in plain words, or its own lines ---- */
@@ -1117,9 +1216,9 @@ every(5000, refreshRec, false);
 every(5000, refreshAi, false);
 every(2000, pollOut);
 every(3000, pollIn);
-every(3000, pollIncoming);
 every(3000, pollTalk);
 every(3000, pollViewers);
+every(3000, pollPlayback);
 every(5000, pollVideo);
 </script>
 </body>
