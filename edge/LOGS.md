@@ -20,6 +20,7 @@ The data folder is `/var/lib/ceravis` on an installed device, or
 | `ceravis_api_wire.jsonl` | data folder | edge app | the exact request and response of every app-server call (personal data: read on the device only); never the sign-in code, a key or sendOtp's `randomId` | the newest 1,500 calls, past 16 MB |
 | `talkback_log.jsonl` | data folder | edge app | every talk-back session: who, which room, how long, audio quality; `access`: how the token check decided (`token`, `session`, `refused` with `why`), how the token came (`in`: `link` / `header`) and what it asked for, read from its payload (`token`: `act`, `cam`, `sub` — nothing else); `request.origin` = the caller's web origin; the call's edge_id kept as its last 6 characters, the access token never (personal data: on the device only) | 5 MB + 1 older file |
 | `viewers.jsonl` | `logs/` | edge app | every live viewer: who (the token's `sub`), which room, from when to when, over which network, and every viewer turned away and why (personal data: on the device only) | 2 MB × 4 files |
+| `playback.jsonl` | `logs/` | edge app | every recorded-video playback: who (the ticket's `sub`), which camera, from when to when, how many pieces and MB, how it ended; every refused opening and why (personal data: on the device only) | 2 MB × 4 files |
 | `mediamtx.log` | data folder | video server | the video server's own log; the monitor also shows it in plain words | 5 MB × 3 files (`.1`, `.2`): about a week |
 | `boot_state.json` | data folder | edge app | this boot's id, why the device started, whether the app stopped cleanly | — |
 | `edge_api.key` | data folder | edge app | this device's **app-server key**: signs every app-server call; made at the first confirmed sign-in, renewed at a sign-in after the device was unassigned, mode 0600 — never print it | for the device's life |
@@ -35,7 +36,7 @@ Every file in `logs/` follows one rule: past its size a file becomes `.1`,
 On a bench or test device, the monitor console shows every log live, by
 category, each call with its request and response:
 `http://<device>:8000/ui/ui-testing/monitor.html` (it reads
-`GET /api/v1/logs/{incoming|mediamtx|viewers}`, the app-server call log and the
+`GET /api/v1/logs/{incoming|mediamtx|viewers|playback}`, the app-server call log and the
 talk-back log). Its video server card reads `mediamtx.log` in plain words
 (`GET /api/v1/logs/mediamtx?plain=1`): one event per happening — a camera
 dropping and coming back and why, a viewing, viewers turned away, a recording —
@@ -48,6 +49,7 @@ curl -s http://127.0.0.1:8000/api/v1/system/health | python3 -m json.tool | less
 cd /var/lib/ceravis/logs                    # a development clone: <repository>/edge/data/logs
 tail -n 40 incoming.jsonl                   # requests into the device, newest last
 tail -n 20 viewers.jsonl                    # who watched live, who was turned away
+tail -n 20 playback.jsonl                   # who watched recordings, who was turned away
 ```
 
 The text logs:
@@ -141,6 +143,18 @@ number for the viewing, the one `mediamtx.log` prints as `[session …]`.
 |---|---|
 | `watched` | `camera`, `viewer` (the token's `sub`; `console` = this device's own console), `session`, `started_at`, `ended_at`, `watched_secs`, `connected` (the picture started), `network` (`hotspot`, `home network`, `internet`, `internet (relayed)` — never an address), `sent_mb`, `ended` (how: `closed by the viewer's app`, `the viewer left, or their connection dropped`, `the camera was not streaming`, `the CERAVIS app stopped` …), `token_in` (`header` = Authorization: Bearer, `link` = ?access_token=) |
 | `refused` | `camera`, `reason` (`no access token`, `repeat refused (this token was used already)`, `expired (past its exp)`, `for another camera`, `signature does not match` …), `viewer` (when the token was sealed by this device's key), `session`, `token_in`, `page` (the video server's own player page was opened, not a stream) |
+
+## `playback.jsonl` — who watched recorded video
+
+A ticket opens a playback SESSION; the player then reads the playlist and the
+pieces with the session's key. A playback is written when its session ends; a
+refused opening at once. The key and the ticket are never written (in every
+log a session path reads `/session/(hidden)/`).
+
+| `event` | Fields |
+|---|---|
+| `played` | `camera`, `viewer` (the ticket's `sub`; `console` = this device's own console), `via` (`token` · `session`), `started_at`, `ended_at`, `watched_secs` (opening to last request), `pieces` (video pieces sent), `sent_mb`, `ended` (`unused for 5 minutes`, `its 4-hour limit`, `the CERAVIS app stopped`, `too many playbacks open: the longest unused closed`) |
+| `refused` | `camera`, `reason` (`no access token`, `repeat refused (this token was used already)`, `expired (past its exp)`, `for another camera` …) |
 
 ## Why the device last started (`last_boot`)
 

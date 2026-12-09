@@ -145,7 +145,8 @@ print("\n3. the cloud routes keep their own edge_id check")
 for p, m in (("/api/v1/cameras/ptz", "POST"), ("/api/v1/cameras/control", "POST"),
              ("/api/v1/recordings/timeline", "GET"),
              ("/api/v1/recordings/LOUNGE/playback.m3u8", "GET"),
-             ("/api/v1/recordings/LOUNGE/segment/a.mp4", "GET"),
+             ("/api/v1/recordings/LOUNGE/session/k/playback.m3u8", "GET"),
+             ("/api/v1/recordings/LOUNGE/session/k/segment/a.ts", "GET"),
              ("/api/v1/talkback/cameras", "GET"), ("/api/v1/talkback/LOUNGE/test", "POST")):
     check(f"cloud: {m} {p}", call(p, m)[0] == 200)
 check("…but a UI-only camera route is still protected",

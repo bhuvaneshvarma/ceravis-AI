@@ -21,11 +21,11 @@ the edge is held to the rule the app server will implement.
      viewer ALWAYS needs a live token, whatever ACCESS_TOKENS says; the
      console's own live token; the hook reachable from the device itself only;
      mediamtx.yml always asks the hook;
-  5. the routes: playback carries a link token onto its segments; PTZ and
-     talk-back refuse a bad token with the right answer; PTZ takes a token
+  5. the routes: PTZ and talk-back refuse a bad token with the right answer; PTZ takes a token
      always (3c): move and revert of its camera, reusable until exp, 1 min;
-     the timeline, the snapshot and camera control take one always (3d): ONE
-     call per token, 1 min;
+     the timeline, the snapshot, camera control and playback take one always
+     (3d): ONE call per token, 1 min (playback's sessions:
+     tests/test_playback_sessions.py);
   6. a refusal repeated within a minute is counted every time, logged once;
   7. the app server's stream token (two parts: base64url(payload) "." hex
      HMAC-SHA256(device key, part 1)): live video opens with it, by Bearer or
@@ -98,7 +98,7 @@ def b64(data: bytes) -> str:
 def token(claims: dict | None = None, *, key: str = DEVICE_KEY, alg: str = "HS256", **over) -> str:
     """A token as the app server makes it, from the written rule."""
     now = int(time.time())
-    body = {"aud": ME, "act": "playback", "iat": now, "exp": now + 300, "sub": "carer-7"}
+    body = {"aud": ME, "act": "playback", "iat": now, "exp": now + 60, "sub": "carer-7"}
     body.update(claims or {})
     body.update(over)
     head = b64(json.dumps({"alg": alg, "typ": "JWT"}).encode())
@@ -204,7 +204,7 @@ check("a Basic header is not a token; nothing sent = None",
 print("\n3. the switch")
 
 
-def allow(s, action="playback", edge=None, camera=None, once=False):
+def allow(s, action="status", edge=None, camera=None, once=False):
     try:
         return ca.authorize(s, action, edge, camera, once=once)
     except HTTPException as exc:
@@ -218,17 +218,17 @@ check("off: the edge_id alone, as before (even a bad token is not read)",
 settings.access_tokens = "optional"
 check("optional: no token -> let in the old way",
       allow(scope()) == "edge_id")
-check("optional: a valid token -> in by token", allow(scope(bearer=token())) == "token")
+check("optional: a valid token -> in by token", allow(scope(bearer=token(act="status"))) == "token")
 r = allow(scope(bearer=bad))
 check("optional: a token that is SENT must be valid -> 401, one fixed sentence (no reason, "
       "no edge_id, no token echoed)",
       r == (401, ca.TOKEN_REFUSED) and EDGE not in str(r) and bad not in str(r), str(r))
 check("the address is checked first: a valid token on a wrong edge_id is 409",
-      allow(scope(bearer=token(), fleet=False), edge="someone-else") == (409, ca.EDGE_ID_MISMATCH))
+      allow(scope(bearer=token(act="status"), fleet=False), edge="someone-else") == (409, ca.EDGE_ID_MISMATCH))
 settings.access_tokens = "required"
 check("required: no token -> 401 'access token required'",
       allow(scope()) == (401, ca.TOKEN_REQUIRED))
-check("required: a valid token -> in", allow(scope(bearer=token())) == "token")
+check("required: a valid token -> in", allow(scope(bearer=token(act="status"))) == "token")
 from api.auth import sessions                                         # noqa: E402
 console = sessions.issue("care@example.com")
 check("required: the device's own signed-in console needs no token (its session)",
@@ -236,7 +236,7 @@ check("required: the device's own signed-in console needs no token (its session)
 report = ca.access_report()
 check("every way in is counted, per action, for /system/health",
       report["mode"] == "required"
-      and {"token", "edge_id", "refused", "session"} <= set(report["since_start"]["playback"]),
+      and {"token", "edge_id", "refused", "session"} <= set(report["since_start"]["status"]),
       json.dumps(report))
 
 print("\n3b. talk-back: a token always, whatever the switch")
@@ -263,7 +263,7 @@ check("a talk token for another room does not open this one",
       allow(scope(bearer=token(act="talk", cam="LOUNGE", exp=int(time.time()) + 60)),
             "talk", camera="LIVING_ROOM") == (401, ca.TOKEN_REFUSED))
 check("/system/health names the actions that take a token always",
-      ca.access_report()["always"] == ["live", "control", "ptz", "snapshot", "talk", "timeline"],
+      ca.access_report()["always"] == ["live", "control", "playback", "ptz", "snapshot", "talk", "timeline"],
       str(ca.access_report()["always"]))
 
 print("\n3c. PTZ: a token always, whatever the switch")
@@ -297,11 +297,12 @@ from talkback.sessions import IDLE_CLOSE_SECS                       # noqa: E402
 check("the owner's numbers (2026-12-07): ptz token 1 min (reusable), timeline / snapshot / control "
       "1 min (once), talk token 2 min (once), the room held 5 s after speech, an idle talk socket "
       "closed after 60 s",
-      ca._LIFE_SECS_FOR == {"talk": 120, "ptz": 60, "timeline": 60, "snapshot": 60, "control": 60}
+      ca._LIFE_SECS_FOR == {"talk": 120, "ptz": 60, "timeline": 60, "snapshot": 60, "control": 60,
+                           "playback": 60}
       and settings.talkback_floor_hold_secs == 5 and IDLE_CLOSE_SECS == 60,
       f"{ca._LIFE_SECS_FOR} hold={settings.talkback_floor_hold_secs} idle={IDLE_CLOSE_SECS}")
 
-print("\n3d. timeline, snapshot, camera control: a token always, ONE call per token, 1 minute")
+print("\n3d. timeline, snapshot, camera control, playback: a token always, ONE call per token, 1 minute")
 
 
 def one(action, cam=None, life=60, **over):
@@ -310,7 +311,8 @@ def one(action, cam=None, life=60, **over):
     return token(act=action, cam=cam, iat=now, exp=now + life, jti=secrets.token_hex(16), **over)
 
 
-for action, cam in (("timeline", None), ("snapshot", "LIVING_ROOM"), ("control", "LIVING_ROOM")):
+for action, cam in (("timeline", None), ("snapshot", "LIVING_ROOM"), ("control", "LIVING_ROOM"),
+                    ("playback", "LIVING_ROOM")):
     for switch in ("off", "optional", "required"):
         settings.access_tokens = switch
         check(f"{switch}: {action} without a token -> 401 'access token required' (never the edge_id alone)",
@@ -387,7 +389,7 @@ for switch in ("off", "optional", "required"):
 settings.access_tokens = "optional"
 check("no token, no live video — whatever ACCESS_TOKENS says (off, optional, required)",
       no_token == [False, False, False], str(no_token))
-check("...while a live picture and playback follow ACCESS_TOKENS (optional: the old way)",
+check("...while a live picture and the recording status follow ACCESS_TOKENS (optional: the old way)",
       allow(scope(), "live", camera="LIVING_ROOM") == "edge_id" and allow(scope()) == "edge_id")
 own = ca.console_live_token(Request(scope(cookie=console, fleet=False)), {"camera": "LIVING_ROOM"})
 check("the console's own live token (a minute, as Bearer) starts its camera ONCE and no other",
@@ -457,20 +459,6 @@ check("mediamtx.yml asks the hook about every viewer, also with ACCESS_TOKENS of
 # --------------------------------------------------------------------------
 print("\n5. the routes")
 from api import camera_routes, recording_routes, talkback_routes   # noqa: E402
-
-carried = {}
-recording_routes._resolve_camera = lambda camera: type("Cam", (), {"camera_id": camera})()
-recording_routes.record_path_name = lambda cam: cam.camera_id
-recording_routes.recording_index.playlist = lambda path, since, uri_suffix="": (
-    carried.update(suffix=uri_suffix) or "#EXTM3U\n#EXTINF:6,\nsegment/a.ts" + uri_suffix + "\n")
-link = token(cam="LIVING_ROOM")
-req = Request(scope(query=f"edge_id={EDGE}&access_token={link}"))
-recording_routes.recording_playlist("LIVING_ROOM", req, edge_id=EDGE)
-check("playback: a token given in the link rides on every segment link (with the edge_id)",
-      carried["suffix"].startswith("?edge_id=") and f"access_token={link}" in carried["suffix"],
-      carried["suffix"][:80])
-recording_routes.recording_playlist("LIVING_ROOM", Request(scope(query=f"edge_id={EDGE}")), edge_id=EDGE)
-check("...and no token in the link, none on the segments (as before)", carried["suffix"] == f"?edge_id={EDGE}")
 
 logged = []
 camera_routes.ptz_control.log = lambda ok, label, detail, status: logged.append((ok, detail, status))
@@ -728,7 +716,7 @@ import logging as _logging                                          # noqa: E402
 import re                                                           # noqa: E402
 _src = (ROOT / "edge" / "main.py").read_text(encoding="utf-8")
 _nodes = [n for n in ast.parse(_src).body
-          if (isinstance(n, ast.ClassDef) and n.name == "_HideTokens")
+          if (isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in ("_HideTokens", "_hidden"))
           or (isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "_TOKEN_IN_LINK" for t in n.targets))]
 _ns = {"re": re, "logging": _logging}
 exec(compile(ast.Module(body=_nodes, type_ignores=[]), "main.py", "exec"), _ns)

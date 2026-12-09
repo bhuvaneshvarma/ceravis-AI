@@ -417,6 +417,25 @@ phase is listed here by its code as it lands.
   ("Talk-back needs an access token…") and closed 4401. `/system/health`
   "access" names the actions that always take a token (`always`). The talk
   log never stores the access token (the edge_id as its last 6 characters). Talk-back setup (`talk-setup`) keeps `ACCESS_TOKENS`.
+- **3A — recorded video takes a ticket, always, and plays in a session**
+  (owner, 2026-12-09, every device). Until now a playlist and every piece of
+  recorded video opened with the edge_id alone — a pass that never expires,
+  cannot be taken back and is in every link — and the app server fetched the
+  playlist and the app rewrote its links. Now `GET /recordings/{cam}/
+  playback.m3u8` needs a `playback` token for that camera (at most 1 minute,
+  used once) or the device's own signed-in console, and answers a one-line HLS
+  pointer playlist to a playback SESSION: `session/<key>/playback.m3u8`. The
+  key is in the path, so every player (iPhone and Safari included) carries it
+  on each relative link by itself; it opens that camera's playlist and pieces
+  only and ends after 5 minutes unused, 4 hours at most, or a restart — then
+  the app asks for a fresh ticket. No link carries the edge_id or a token any
+  more; the old `/{cam}/segment/{file}` is gone. Every playback is written to
+  `logs/playback.jsonl` (who, which camera, how long, how much; every refused
+  opening with its reason; `GET /api/v1/logs/playback`); the key is in no log.
+  The recording status list keeps `ACCESS_TOKENS`. **The app's current
+  playback (the backend's fetch + `blob:` links) stops working on a device
+  with this** until the app server issues playback tickets and the app plays
+  the edge's link directly.
 - **3A — a record of who watched** (owner, 2026-12-07; security review: "no
   record of who watched"). Every live viewer MediaMTX asks about is written to
   `logs/viewers.jsonl`: who (the token's `sub`; `console` for the device's

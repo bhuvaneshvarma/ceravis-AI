@@ -107,12 +107,12 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # end in the same checks below; only how the seal is made differs.
 #
 #   act   live | playback | timeline | snapshot | ptz | control | talk |
-#         talk-setup  (one, or a list)
+#         talk-setup | status  (one, or a list)
 #   cam   optional: the one camera it opens ("*" or absent = any)
-#   exp   at most 15 minutes after iat; timeline, snapshot, control, ptz:
-#         1 minute; talk: 2 minutes
-#   jti   the token's own number: a live, talk, timeline, snapshot or control
-#         token is used ONCE
+#   exp   at most 15 minutes after iat; timeline, snapshot, control, ptz,
+#         playback: 1 minute; talk: 2 minutes
+#   jti   the token's own number: a live, talk, timeline, snapshot, control or
+#         playback token is used ONCE
 #
 # The token's life, not the stream's (owner, 2026-12-04): a token is good from
 # iat until its exp and never from that second on — no grace after it, the
@@ -142,6 +142,12 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # So do the timeline, the snapshot and camera control (owner, 2026-12-07).
 # Each is ONE request, so its token — `timeline`, `snapshot` (a live or a past
 # still), `control` — opens one call: used ONCE (its jti), at most 1 minute.
+# So does recorded-video playback (owner, 2026-12-09): a `playback` ticket,
+# used ONCE, at most 1 minute, opens ONE playback session for its camera; the
+# session's own key, in the path of every later request (the playlist's
+# re-reads, every piece), carries the rest (recording.playback_sessions). The
+# recording status list is its own action, `status`, and follows ACCESS_TOKENS.
+#
 # Only the snapshot's answer is SIGNED for the app server (owner: not the
 # timeline's; not camera control's — an action, answered at once), keyed with
 # the device key the way every edge <-> app server call is (`signed_reply`):
@@ -166,7 +172,7 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # ---------------------------------------------------------------------------
 _MAX_LIFE_SECS = 15 * 60
 _LIFE_SECS_FOR = {"talk": 2 * 60, "ptz": 60,      # the rest: _MAX_LIFE_SECS
-                  "timeline": 60, "snapshot": 60, "control": 60}
+                  "timeline": 60, "snapshot": 60, "control": 60, "playback": 60}
 _LEEWAY_SECS = 60.0                        # for iat only: the issuer's clock a little ahead
 _KEY_LABEL = b"ceravis-access-v1"
 TOKEN_REFUSED = "access token not valid"
@@ -177,7 +183,7 @@ EXPIRED = "expired (past its exp)"
 REPEATED = "repeat refused (this token was used already)"
 # Actions that take a token always, whatever ACCESS_TOKENS says (live is
 # MediaMTX's hook, media_decision, and has no other way in).
-ALWAYS_TOKEN = frozenset({"talk", "ptz", "timeline", "snapshot", "control"})
+ALWAYS_TOKEN = frozenset({"talk", "ptz", "timeline", "snapshot", "control", "playback"})
 
 
 class TokenError(Exception):
@@ -401,6 +407,12 @@ def _refused(action: str, why: str, where: str = "", says: str = "") -> None:
             return
         _last_logged[(action, why)] = now
     logger.warning("%s refused%s: %s%s", action, f" ({where})" if where else "", why, says)
+
+
+def refusal_logged(action: str, why: str, where: str = "") -> None:
+    """A refusal decided outside authorize (a playback session key): counted
+    and logged like every other — the caller keeps secrets out of `where`."""
+    _refused(action, why, where)
 
 
 def access_report() -> dict:

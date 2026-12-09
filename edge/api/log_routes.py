@@ -25,6 +25,7 @@ from common.logbook import Logbook, log_dir
 from config.settings import settings
 from livestream.mediamtx_log_plain import translate, without_edge_id
 from livestream.viewers import LOG_NAME as VIEWERS_LOG, viewers
+from recording.playback_sessions import LOG_NAME as PLAYBACK_LOG
 
 router = APIRouter(prefix="/api/v1/logs", tags=["logs"])
 
@@ -35,6 +36,7 @@ _FILES = {
     "incoming": ("logs/incoming.jsonl", 5),
     "mediamtx": ("mediamtx.log", 2),
     "viewers": (f"logs/{VIEWERS_LOG}", 3),
+    "playback": (f"logs/{PLAYBACK_LOG}", 3),
 }
 NAMES = "|".join(_FILES)          # api/auth opens exactly these on a bench
 

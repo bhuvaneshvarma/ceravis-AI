@@ -42,8 +42,11 @@
         WebRTC :  <scheme>://<device>:8889/<camera-path>/whep     (with a live token)
     Recorded playback:
         GET /api/v1/recordings/{camera}/timeline        (where footage exists)
-        GET /api/v1/recordings/{camera}/playback.m3u8   (seekable recording)
-        GET /api/v1/recordings/{camera}/segment/{file}  (the stored clips)
+        GET /api/v1/recordings/{camera}/playback.m3u8   (opens a playback session:
+                                                         the console's sign-in
+                                                         stands for the ticket)
+        GET …/{camera}/session/{key}/playback.m3u8      (seekable recording)
+        GET …/{camera}/session/{key}/segment/{file}     (the stored clips)
     Housekeeping:
         GET /api/v1/cameras            (the camera list)
         GET /api/v1/cameras/status     (per-camera live/offline)
@@ -817,7 +820,7 @@ function loadPlayback(cam, quiet){
   playerAttached = true;
   if (!quiet) showSpinner("Opening timeline…", "");
   const url = new URL(`${CV_PREFIX}/api/v1/recordings/${encodeURIComponent(cam.camera_id)}/playback.m3u8`, location.origin);
-  if (EDGE) url.searchParams.set("edge_id", EDGE);   // segments inherit both the prefix (relative URIs) and edge_id via the playlist
+  if (EDGE) url.searchParams.set("edge_id", EDGE);   // checked once, here; the answer points to a session whose key rides in every later path
   const v=$("video"); v.srcObject=null; v.muted=false;
   $("vpChip").className="vp-chip"; $("vpChipTxt").textContent="PLAYBACK"; $("vpChip").classList.remove("hidden");
 

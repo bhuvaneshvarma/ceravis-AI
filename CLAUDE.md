@@ -291,10 +291,10 @@ Pages under `edge/static` need no restart at all (served from disk).
   fetched and nothing is called back. Claims: `aud` = deviceId, `act` = live |
   playback | timeline | snapshot | ptz | control | talk | talk-setup (one or a
   list), `cam` optional, `iat`, `exp` (≤ 15 min; timeline, snapshot, control,
-  ptz ≤ 1 min; talk ≤ 2 min), `jti` (used once by live, talk, timeline,
-  snapshot and control), `sub`. Carried as
+  ptz, playback ≤ 1 min; talk ≤ 2 min), `jti` (used once by live, talk,
+  timeline, snapshot, control and playback), `sub`. Carried as
   `Authorization: Bearer`, or `?access_token=` (a WebSocket; a recordings
-  playlist passes it on to its segments). A refusal is one fixed 401 sentence.
+  playlist). A refusal is one fixed 401 sentence.
 - The app server's **stream token** (owner, 2026-12-04; what it issues today)
   is accepted too: `part1.part2`, part1 = base64url(payload JSON), part2 =
   hex(HMAC-SHA256(device key as its 64-character text, part1 as sent)) — no
@@ -360,8 +360,25 @@ Pages under `edge/static` need no restart at all (served from disk).
   every answer after the token was accepted (the 200, and a 400 / 404 / 503
   from the work), never on a refusal, never to the console (no token). The
   ui-testing consoles need the console sign-in for them, as for live video.
-- `ACCESS_TOKENS` (jetson.env), every OTHER action (playback and its segments,
-  recording status, talk-back setup): off | optional (default) |
+- **Recorded video takes a ticket, always, and plays in a SESSION** (owner,
+  2026-12-09; `recording/playback_sessions.py`): `GET /recordings/{cam}/
+  playback.m3u8` with a `playback` token for that camera (≤ 1 min, `jti` used
+  once — a "ticket") or the device's own signed-in console, whatever
+  `ACCESS_TOKENS` says, opens ONE session and answers a one-line HLS pointer
+  playlist (`#EXT-X-STREAM-INF:BANDWIDTH=<peak>` + `session/<key>/
+  playback.m3u8`). The key (32 random bytes, in the PATH, so AVPlayer and
+  Safari carry it on every relative link by themselves) opens that camera's
+  playlist (`…/session/<key>/playback.m3u8`, ETag/304) and pieces
+  (`…/session/<key>/segment/<file>`) only — no link carries the edge_id or a
+  token. A session ends after 5 minutes unused, 4 hours at most, or a restart
+  (memory only; 32 open at most, the longest unused closes); then 401 and the
+  app asks the app server for a fresh ticket. The old edge_id-only
+  `/{cam}/segment/{file}` is gone. Who watched: `<data>/logs/playback.jsonl`
+  (personal data: device only, set apart on a care recipient's removal); the
+  key is in no log (`hide_key`). The UI plays the edge's link itself — no
+  backend fetch, no `blob:` rewriting. Test: `tests/test_playback_sessions.py`.
+- `ACCESS_TOKENS` (jetson.env), every OTHER action (the recording status list,
+  its own action `status`; talk-back setup): off | optional (default) |
   required. optional = a sent token must be valid, none still works the old
   way; every way in is counted in `/api/v1/system/health` "access". Switch to
   required only when those numbers show every app sends tokens. The device's

@@ -89,7 +89,9 @@ _PUBLIC = [
 _CLOUD = [
     ("POST", r"/api/v1/cameras/(ptz|control)"),
     ("GET", r"/api/v1/recordings/(status|timeline)"),
-    ("GET", r"/api/v1/recordings/[^/]+/(timeline|playback\.m3u8|snapshot|segment/[^/]+)"),
+    ("GET", r"/api/v1/recordings/[^/]+/(timeline|playback\.m3u8|snapshot)"),
+    # A playback session's own key opens these (recording.playback_sessions).
+    ("GET", r"/api/v1/recordings/[^/]+/session/[^/]+/(playback\.m3u8|segment/[^/]+)"),
     ("GET", r"/api/v1/talkback"),
     ("*", r"/api/v1/talkback/(cameras|log|health|credential|check)"),
     ("*", r"/api/v1/talkback/[^/]+/(credential|test|stream)"),
@@ -110,7 +112,7 @@ _TESTING = [("GET", r"/api/v1/cameras(/status)?"),
             ("GET", r"/api/v1/(ai|recordings)/state"),
             ("GET", r"/api/v1/ai/switch"),
             ("GET", r"/api/v1/cloud/activity"),
-            ("GET", r"/api/v1/logs/(incoming|mediamtx|viewers)")]
+            ("GET", r"/api/v1/logs/(incoming|mediamtx|viewers|playback)")]
 _PUBLIC_RE = [(m, re.compile(p + r"/?")) for m, p in _PUBLIC]
 _TESTING_RE = [(m, re.compile(p + r"/?")) for m, p in _TESTING]
 _LOCAL_READ_RE = [(m, re.compile(p + r"/?")) for m, p in _LOCAL_READ]

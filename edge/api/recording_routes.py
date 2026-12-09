@@ -12,16 +12,21 @@ those files. Nothing is re-cut, re-encoded or duplicated for playback.
                                                      retention window, for EVERY
                                                      camera in one call
     GET /api/v1/recordings/{camera}/timeline      -> the same, for ONE camera
-    GET /api/v1/recordings/{camera}/playback.m3u8 -> ONE seekable HLS playlist
+    GET /api/v1/recordings/{camera}/playback.m3u8 -> opens a PLAYBACK SESSION
+        ?access_token=<ticket>                       (a ticket, always, used
+                                                     once) and answers a one-line
+                                                     pointer to the session's
+                                                     playlist:
+    GET …/{camera}/session/{key}/playback.m3u8    -> ONE seekable HLS playlist
                                                      over the STORED segments;
                                                      stays open, so the player
                                                      keeps it current by itself
+    GET …/{camera}/session/{key}/segment/{file}   -> one stored segment, as-is
     GET /api/v1/recordings/{camera}/snapshot      -> ONE still (base64 JSON, or
         ?ts=<ISO8601>&quality=&format=jpeg           ?format=jpeg) — live now, or
                                                      a frame-accurate still at a
                                                      past instant (photo twin of
                                                      the playlist)
-    GET /api/v1/recordings/{camera}/segment/{file} -> one stored segment, as-is
 
 Plus the per-camera recording state for the app server, and the monitor's
 recording on/off switch:
@@ -31,9 +36,12 @@ recording on/off switch:
     POST /api/v1/recordings/toggle
 
 Each request carries this device's edgeId, verified against the provisioned one,
-and an access token (api/control_auth.authorize) — like PTZ. The timeline and
-the snapshot take theirs always and use it once; the snapshot's answer is
-signed (control_auth.signed_reply). The {camera} slot accepts
+and an access token (api/control_auth.authorize) — like PTZ. The timeline, the
+snapshot and playback take theirs always and use it once; the snapshot's
+answer is signed (control_auth.signed_reply). A playback is many requests, so
+its ticket opens a session whose key rides in the PATH of every later one
+(recording.playback_sessions) — no link carries the edge_id or a token. The
+{camera} slot accepts
 EITHER the camera_id OR the same CameraName label PTZ takes (KITCHEN, LIVING_ROOM,
 …) — one addressing rule everywhere. A timestamp is read exactly as sent; a naive
 value is edge-local time (common.clock).
@@ -42,16 +50,16 @@ value is edge-local time (common.clock).
 import base64
 import hashlib
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from api.control_auth import authorize, signed_reply
+from api.control_auth import ACCESS_NOTE, authorize, refusal_logged, signed_reply
 from common import clock
 from config.settings import settings
 from config.camera_config import CameraConfig
 from recording import index as recording_index
+from recording.playback_sessions import hide_key, sessions
 from recording import snapshot as recording_snapshot
 from recording.snapshot import SnapshotError
 from livestream.mediamtx_client import record_path_name
@@ -108,8 +116,11 @@ def recording_status(request: Request, edge_id: str | None = None):
     CHANGED, this says what is true NOW — the way to resync after an outage.
 
     503 while the recorder is not running (MediaMTX down): "unknown" is the
-    honest answer, and better than reporting every camera as not recording."""
-    authorize(request.scope, "playback", edge_id)
+    honest answer, and better than reporting every camera as not recording.
+
+    Its own action, `status`: it follows ACCESS_TOKENS (no footage in it) —
+    playback's always-a-ticket rule is for the footage."""
+    authorize(request.scope, "status", edge_id)
     return {"cameras": _controller(request).status()}
 
 
@@ -218,6 +229,70 @@ def _if_none_match(header: str | None, etag: str) -> bool:
 @router.get("/{camera}/playback.m3u8")
 def recording_playlist(camera: str, request: Request, edge_id: str | None = None,
                        ts: str | None = None):
+    """Opens a PLAYBACK SESSION and points the player to it.
+
+    A playback ticket (act "playback", this camera, a minute, used ONCE) — or
+    this device's own signed-in console — opens one session for one camera
+    (recording.playback_sessions). The answer is a one-line HLS pointer
+    ("multivariant") playlist:
+
+        #EXTM3U
+        #EXT-X-STREAM-INF:BANDWIDTH=<peak bits/s of the stored pieces>
+        session/<key>/playback.m3u8
+
+    Every HLS player (hls.js, AVPlayer, ExoPlayer, Safari) follows it by
+    itself, and from then on the key is in the PATH of every request: the
+    session's playlist, its re-reads and every piece. The ticket is used up
+    here and travels no further; no link carries the edge_id.
+
+    `ts` (RecordingPlaybackRequest) is the OPTIONAL alert/snapshot instant to
+    jump to — the whole window is served regardless and the client seeks to it
+    by date."""
+    try:
+        how = authorize(request.scope, "playback", edge_id, camera, once=True)
+    except HTTPException as exc:
+        note = request.scope.get(ACCESS_NOTE) or {}
+        if exc.status_code == 401:
+            sessions.refused(camera, note.get("why") or exc.detail)
+        raise
+    cam = _resolve_camera(camera)
+    window_start = clock.now() - timedelta(hours=settings.record_retention_hours)
+    bandwidth = recording_index.peak_bandwidth(record_path_name(cam), window_start)
+    if bandwidth is None:
+        raise HTTPException(404, "no footage recorded for this camera in the "
+                                 "retention window yet")
+    note = request.scope.get(ACCESS_NOTE) or {}
+    viewer = ((note.get("token") or {}).get("sub") if how == "token" else "console")
+    key = sessions.open(cam.camera_id, camera, viewer, how)
+    body = ("#EXTM3U\n"
+            "#EXT-X-VERSION:3\n"
+            f"#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}\n"
+            f"session/{key}/playback.m3u8\n")
+    return Response(content=body, media_type="application/vnd.apple.mpegurl",
+                    headers={"Cache-Control": "no-store"})
+
+
+PLAYBACK_CLOSED = "playback session not open"
+
+
+def _open_session(camera: str, key: str, request: Request):
+    """The session a request's key names, for this camera; 401 otherwise (an
+    unknown, ended or malformed key, another camera, an unknown camera — one
+    answer for all, so a guess learns nothing). The key itself is never logged."""
+    try:
+        cam = _resolve_camera(camera)
+    except HTTPException:
+        cam = None
+    session = sessions.find(key, cam.camera_id) if cam else None
+    if session is None:
+        refusal_logged("playback", "no open playback session (ended, or never opened)",
+                       f"{request.method} {hide_key(request.url.path)}")
+        raise HTTPException(401, PLAYBACK_CLOSED)
+    return cam, session
+
+
+@router.get("/{camera}/session/{key}/playback.m3u8")
+def session_playlist(camera: str, key: str, request: Request):
     """The WHOLE retention window as ONE seekable HLS playlist: every recorded
     stretch of the last `record_retention_hours`, each tagged with its real
     wall-clock time (EXT-X-PROGRAM-DATE-TIME) and joined across the empty gaps
@@ -229,34 +304,19 @@ def recording_playlist(camera: str, request: Request, edge_id: str | None = None
     BY ITSELF: clips recorded minutes or hours after the app opened it appear in
     the player automatically, with no second call — and clips that age out of
     the retention window drop off the front (MEDIA-SEQUENCE /
-    DISCONTINUITY-SEQUENCE tell the player exactly what was dropped).
+    DISCONTINUITY-SEQUENCE tell the player exactly what was dropped). Each
+    re-read keeps the session open.
 
     Those reloads are cheap: the body carries a strong ETag, so a poll that
     finds nothing new answers `304 Not Modified` with no body at all. Proxies
     must pass `If-None-Match` through and must NOT cache the response.
 
-    `ts` (RecordingPlaybackRequest) is the OPTIONAL alert/snapshot instant to
-    jump to — the whole window is served regardless and the client seeks to it
-    (the player knows every segment's wall-clock time), so this one URL stays the
-    single source of a camera's timeline."""
-    authorize(request.scope, "playback", edge_id, camera)
-    cam = _resolve_camera(camera)
+    Segment URIs are RELATIVE (`segment/<file>`, the HLS standard): the player
+    resolves them against this playlist's own address, so they carry the
+    session key in their path with nothing added — and no edge_id, no token."""
+    cam, _ = _open_session(camera, key, request)
     window_start = clock.now() - timedelta(hours=settings.record_retention_hours)
-    # Carry the edge_id — and an access token given in the link — onto every
-    # segment URI, so each segment fetch authenticates too (hls.js AND native
-    # HLS, which can't attach headers). A token sent as a header is the
-    # player's to send again (hls.js xhrSetup).
-    carried = {k: v for k, v in (("edge_id", edge_id),
-                                 ("access_token", request.query_params.get("access_token"))) if v}
-    suffix = f"?{urlencode(carried)}" if carried else ""
-    # Segment URIs are RELATIVE (`segment/<file>?edge_id=…`) — the HLS standard.
-    # The player resolves them against the playlist's OWN url, so if the client
-    # loads playback.m3u8 from the per-edge url (…/<edge_id>/api/…/playback.m3u8)
-    # the clips inherit the /<edge_id>/api/… prefix automatically. We do NOT emit
-    # an absolute/edge-prefixed path here: a client that rebuilds segment urls by
-    # prepending its own base would then double the path.
-    body = recording_index.playlist(record_path_name(cam), window_start,
-                                    uri_suffix=suffix)
+    body = recording_index.playlist(record_path_name(cam), window_start)
     if not body:
         raise HTTPException(404, "no footage recorded for this camera in the "
                                  "retention window yet")
@@ -270,6 +330,26 @@ def recording_playlist(camera: str, request: Request, edge_id: str | None = None
         return Response(status_code=304, headers=headers)
     return Response(content=body, media_type="application/vnd.apple.mpegurl",
                     headers=headers)
+
+
+@router.get("/{camera}/session/{key}/segment/{filename}")
+def session_segment(camera: str, key: str, filename: str, request: Request):
+    """One recorded segment, served straight from disk exactly as recorded — to
+    an open playback session of this camera only."""
+    cam, session = _open_session(camera, key, request)
+    path = recording_index.segment_file(record_path_name(cam), filename)
+    if path is None:
+        raise HTTPException(404, "segment not found (expired or bad name)")
+    try:
+        sessions.served(session, path.stat().st_size)
+    except OSError:
+        pass
+    # A recorded segment never changes — its name IS its start instant — so let
+    # the viewer's OWN browser keep it while the tab is open. Scrubbing back over
+    # footage already watched then costs nothing on the tunnel. `private` keeps it
+    # out of any shared proxy cache: this is somebody's home footage.
+    return FileResponse(str(path), media_type="video/mp2t",
+                        headers={"Cache-Control": "private, max-age=3600, immutable"})
 
 
 # ---- still-frame snapshot (the photo twin of playback) --------------
@@ -403,20 +483,3 @@ def recording_snapshot_endpoint(camera: str, request: Request,
         "bytes": len(snap.jpeg),
         "image": f"data:image/jpeg;base64,{b64}",
     }, headers={"Cache-Control": "no-store"})
-
-
-@router.get("/{camera}/segment/{filename}")
-def recording_segment(camera: str, filename: str, request: Request,
-                      edge_id: str | None = None):
-    """One recorded segment, served straight from disk exactly as recorded."""
-    authorize(request.scope, "playback", edge_id, camera)
-    cam = _resolve_camera(camera)
-    path = recording_index.segment_file(record_path_name(cam), filename)
-    if path is None:
-        raise HTTPException(404, "segment not found (expired or bad name)")
-    # A recorded segment never changes — its name IS its start instant — so let
-    # the viewer's OWN browser keep it while the tab is open. Scrubbing back over
-    # footage already watched then costs nothing on the tunnel. `private` keeps it
-    # out of any shared proxy cache: this is somebody's home footage.
-    return FileResponse(str(path), media_type="video/mp2t",
-                        headers={"Cache-Control": "private, max-age=3600, immutable"})

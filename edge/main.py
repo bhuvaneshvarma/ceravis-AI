@@ -69,18 +69,26 @@ logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
 _TOKEN_IN_LINK = re.compile(r"(access_token=)[^&\s\"']+")
 
 
+def _hidden(text: str) -> str:
+    """A log text with any access token in a link and any playback session
+    key in a path replaced by "(hidden)"."""
+    from recording.playback_sessions import hide_key
+    if "access_token=" in text:
+        text = _TOKEN_IN_LINK.sub(r"\1(hidden)", text)
+    return hide_key(text)
+
+
 class _HideTokens(logging.Filter):
     """A call's link may carry its access token (?access_token=…: a talk
-    socket, a playlist), and uvicorn writes links whole — the access line and
-    a socket's line. The token is never written, only that one came (owner,
-    2026-12-08)."""
+    socket, a playlist) or a playback session's key (…/session/<key>/…), and
+    uvicorn writes links whole — the access line and a socket's line. Neither
+    is ever written, only that one came (owner, 2026-12-08/09)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
-            record.args = tuple(_TOKEN_IN_LINK.sub(r"\1(hidden)", a) if isinstance(a, str) else a
-                                for a in record.args)
-        if isinstance(record.msg, str) and "access_token=" in record.msg:
-            record.msg = _TOKEN_IN_LINK.sub(r"\1(hidden)", record.msg)
+            record.args = tuple(_hidden(a) if isinstance(a, str) else a for a in record.args)
+        if isinstance(record.msg, str):
+            record.msg = _hidden(record.msg)
         return True
 
 
@@ -196,6 +204,8 @@ async def lifespan(app: FastAPI):
         logger.warning("talk-back did not stop cleanly", exc_info=True)
     from livestream.viewers import viewers
     viewers.stop()                    # the viewings open now end with the video server
+    from recording.playback_sessions import sessions as playback_sessions
+    playback_sessions.stop()          # every open playback written; its key dies here
     pipeline.stop()
     request_log.flush(force=True)
     reboot.mark_clean_stop()          # an orderly stop: the next boot is not a power cut
@@ -318,8 +328,8 @@ def _inbound_endpoint(path: str) -> str | None:
     the label check keeps it a single entry."""
     if path.endswith("/timeline"):
         return "timeline"
-    if "/playback" in path:
-        return "playback"
+    if "/playback" in path and "/session/" not in path:
+        return "playback"             # the opening; a session's re-reads are not calls
     # Only the recordings still-frame (mobile/cloud live view), never the local
     # zone-labeler's /cameras/{id}/snapshot.
     if "/recordings/" in path and path.endswith("/snapshot"):
@@ -350,7 +360,8 @@ async def _log_inbound_calls(request, call_next):
             q.pop("access_token", None)
             if q.get("edge_id"):
                 q["edge_id"] = "…" + q["edge_id"][-6:]
-            req = {"method": request.method, "path": request.url.path, "query": q}
+            from recording.playback_sessions import hide_key
+            req = {"method": request.method, "path": hide_key(request.url.path), "query": q}
             # Response SENT: the outcome + shape, never the (huge/binary) body.
             h = response.headers
             resp = {"status": response.status_code,
@@ -358,7 +369,7 @@ async def _log_inbound_calls(request, call_next):
             call_log.record(endpoint, 200 <= response.status_code < 400,
                             direction="in", status=response.status_code,
                             latency_ms=(time.perf_counter() - t0) * 1000,
-                            label=f"{request.method} {request.url.path}",
+                            label=f"{request.method} {req['path']}",
                             request=req, response=resp)
         except Exception:                 # the log must never break a response
             logger.debug("inbound call log failed", exc_info=True)
