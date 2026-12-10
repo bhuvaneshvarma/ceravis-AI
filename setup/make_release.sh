@@ -239,8 +239,18 @@ if [ "$WHEELS" = 1 ]; then
         --platform manylinux_2_28_aarch64 --platform manylinux_2_35_aarch64 --platform linux_aarch64 \
         --python-version 3.10 --implementation cp --abi cp310 --abi abi3 --abi none \
         -r "$(win "$PC/wheels/binary.txt")"
-    # pycuda's build needs setuptools + wheel (numpy is in the set already).
-    fetch --only-binary=:all: --platform any --python-version 3.10 "setuptools>=64,<81" wheel
+    # pycuda's build needs setuptools + wheel (numpy is in the set already) — and
+    # what THEY need: wheel >= 0.46 needs packaging (an install on a device once
+    # stopped there, 2026-12-10). The check below proves the whole build set
+    # installs from the release alone, as the device's offline pip will do it.
+    fetch --only-binary=:all: --platform any --python-version 3.10 "setuptools>=64,<81" wheel "packaging>=24"
+    BUILD_REQS=("setuptools>=64,<81" wheel "numpy>=1.24")
+    "$VPY" -m pip download -q -d "$PC/wheels/.check" --no-index --find-links "$(win "$CACHE")" \
+        --only-binary=:all: --platform manylinux2014_aarch64 --platform manylinux_2_17_aarch64 \
+        --platform manylinux_2_28_aarch64 --platform linux_aarch64 --platform any \
+        --python-version 3.10 --implementation cp --abi cp310 --abi abi3 --abi none "${BUILD_REQS[@]}" \
+        || { rm -rf "$PC/wheels/.check"; echo "pycuda's build tools (or what they need) are not all in the release — see above" >&2; exit 1; }
+    rm -rf "$PC/wheels/.check"
     PYCUDA="$(grep '^pycuda==' "$CACHE/requirements.lock" | cut -d= -f3)"
     if [ -n "$PYCUDA" ] && ! ls "$CACHE"/pycuda-"$PYCUDA".tar.gz >/dev/null 2>&1; then
         URL="$("$VPY" -c "import json,sys,urllib.request; d=json.load(urllib.request.urlopen('https://pypi.org/pypi/pycuda/$PYCUDA/json')); print(next(u['url'] for u in d['urls'] if u['packagetype']=='sdist'))" | tr -d '\r')"
