@@ -330,7 +330,7 @@ else
     # Code only: a re-run keeps the release's virtualenv and built engines; the
     # ONNX models go straight into models/ below.
     tar -C "$SRC" --exclude=./.git --exclude=./dist --exclude=./venv --exclude=./models \
-        --exclude=./models-src --exclude=./wheels --exclude=./debs -cf - . | tar -C "$REL" -xf -
+        --exclude=./models-src --exclude=./engines-src --exclude=./wheels --exclude=./debs -cf - . | tar -C "$REL" -xf -
 fi
 install -d -m 0755 -o "$SVC" -g "$SVC" "$REL/models"
 if [ -d "$SRC/models-src" ]; then
@@ -379,7 +379,12 @@ else
     echo "  ONNX models missing from the release — exporting on this device (needs internet)"
     bash "$REL/setup/export_engines.sh" --onnx-only
 fi
-"$REL/venv/bin/python" "$REL/setup/export_models.py"
+# Engines built on the release PC's reference device ride along in
+# engines-src/: one is copied only when its fingerprint proves it identical
+# (same ONNX, TensorRT and board) — else it is built here, as always.
+REUSE=()
+[ -d "$SRC/engines-src" ] && REUSE=(--reuse-from "$SRC/engines-src")
+"$REL/venv/bin/python" "$REL/setup/export_models.py" ${REUSE[@]+"${REUSE[@]}"}
 rm -rf /tmp/ceravis-export-venv
 lock_release "$REL"
 echo "  $REL: root's, readable by $SVC only"

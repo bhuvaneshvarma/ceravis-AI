@@ -156,7 +156,7 @@ class Model:
         except (OSError, ValueError):
             return None
 
-    def build_engine(self, reuse_from: Path | None = None) -> None:
+    def build_engine(self, reuse_from: "list[Path] | Path | None" = None) -> None:
         """ONNX -> FP16 TensorRT engine via JetPack's trtexec — or, with
         reuse_from, that folder's engine when its fingerprint matches exactly."""
         if self.engine is None:
@@ -174,7 +174,8 @@ class Model:
             print(f"[stale] {self.engine.name} was built for TensorRT {have.get('tensorrt')} "
                   "or another ONNX — building it again")
             self.engine.unlink()
-        if reuse_from is not None and want is not None and self._reuse(reuse_from, want):
+        folders = [reuse_from] if isinstance(reuse_from, Path) else (reuse_from or [])
+        if want is not None and any(self._reuse(f, want) for f in folders):
             return
         self._build()
         if want is not None and _have(self.engine):
@@ -301,8 +302,15 @@ def main(argv: list[str] | None = None) -> int:
     # which otherwise can fail CUDA init on the shared-memory Orin Nano ("no
     # CUDA-capable device is detected").
     ap.add_argument("--onnx-only", action="store_true", help="stage 1: the ONNX models only")
-    ap.add_argument("--reuse-from", type=Path, metavar="DIR",
-                    help="take an engine from DIR only when its fingerprint matches exactly")
+    ap.add_argument("--reuse-from", type=Path, metavar="DIR", action="append",
+                    help="take an engine from DIR only when its fingerprint matches exactly "
+                         "(repeatable: the first folder that matches)")
+    # The release builder's engine collector (setup/collect_bench_models.sh):
+    # record the fingerprint of every engine already built HERE that has none
+    # (built before fingerprints, from the ONNX beside it), then print the
+    # models folder and every file a release needs — nothing is rebuilt.
+    ap.add_argument("--fingerprint", action="store_true",
+                    help="record missing engine fingerprints, print the files to ship")
     ap.add_argument("--list", action="store_true",
                     help="print each model's ONNX path under MODELS_DIR (missing ones marked)")
     # The service's start-up self-heal: when every engine is there, nothing else
@@ -317,6 +325,24 @@ def main(argv: list[str] | None = None) -> int:
         for m in models:
             rel = m.onnx.relative_to(_models_dir()).as_posix()
             print(rel if _have(m.onnx) else f"missing {rel}")
+        return 0
+    if args.fingerprint:
+        print(f"DIR {_models_dir()}")
+        for m in models:
+            if not _have(m.onnx):
+                print(f"MISSING {m.onnx.relative_to(_models_dir()).as_posix()}")
+                continue
+            print(f"FILE {m.onnx.relative_to(_models_dir()).as_posix()}")
+            if m.engine is None or not _have(m.engine):
+                continue
+            if m._recorded(m.engine) is None:
+                want = m.fingerprint()
+                if want is None:
+                    print(f"NOTRT {m.engine.name}")
+                    continue
+                _fingerprint_path(m.engine).write_text(json.dumps(want, indent=2), encoding="utf-8")
+            for f in (m.engine, _fingerprint_path(m.engine)):
+                print(f"FILE {f.relative_to(_models_dir()).as_posix()}")
         return 0
     if args.quick and all(_have(m.engine) for m in models if m.engine is not None):
         return 0

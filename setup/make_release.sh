@@ -25,6 +25,12 @@
 #   models-src/     every ONNX model (setup/export_models.py's list) — made on
 #                   this PC once and kept in ~/.ceravis/models, so the device
 #                   only builds its TensorRT engines: no internet, no torch
+#   engines-src/    the TensorRT engines of the reference device (the bench),
+#                   with their fingerprints — fetched once by
+#                   setup/collect_bench_models.sh into ~/.ceravis/engines (with
+#                   that device's ONNX into ~/.ceravis/models). A device takes
+#                   one only when its fingerprint matches (same ONNX, TensorRT,
+#                   board); any other builds its own, as without them
 #   vendor/         the arm64 MediaMTX + frp binaries and virtualenv.pyz (kept
 #                   in ~/.ceravis/vendor)
 #   wheels/         every Python package the app needs, for the device (arm64,
@@ -45,6 +51,8 @@
 #   --models DIR     take the ONNX from DIR (default ~/.ceravis/models; any
 #                    missing one is exported there first, in ~/.ceravis/export-venv)
 #   --no-models      leave the models out (the device then exports them itself)
+#   --engines DIR    take the engines from DIR (default ~/.ceravis/engines, if there)
+#   --no-engines     leave the engines out (every device builds its own)
 #   --no-vendor      leave the binaries out (the device downloads them)
 #   --no-wheels      leave the Python packages out (the device downloads them)
 #   --debs FILE      the device's package list (default ~/.ceravis/debs.txt, if there)
@@ -93,12 +101,14 @@ if [ -n "$FROM" ]; then
         bash "$WT/setup/make_release.sh" "$@" || rc=$?
     exit "$rc"
 fi
-MODELS="$PC/models"; WITH_MODELS=1; VENDOR=1; WHEELS=1; USB=""; DIRTY_OK=0; PACKAGE=0; RELOCK=0
+MODELS="$PC/models"; ENGINES="$PC/engines"; WITH_MODELS=1; VENDOR=1; WHEELS=1; USB=""; DIRTY_OK=0; PACKAGE=0; RELOCK=0
 DEBS_LIST="$PC/debs.txt"
 while [ $# -gt 0 ]; do
     case "$1" in
         --models) MODELS="$2"; shift 2 ;;
         --no-models) WITH_MODELS=0; shift ;;
+        --engines) ENGINES="$2"; shift 2 ;;
+        --no-engines) ENGINES=""; shift ;;
         --no-vendor) VENDOR=0; shift ;;
         --no-wheels) WHEELS=0; shift ;;
         --debs) DEBS_LIST="$2"; shift 2 ;;
@@ -156,6 +166,18 @@ if [ "$WITH_MODELS" = 1 ]; then
         cp "$MODELS/$rel" "$STAGE/models-src/$rel"
         echo "   model  $rel"
     done < <(list)
+fi
+
+# The reference device's engines, each with its fingerprint (.engine.json) —
+# one without is useless to a device (never trusted) and is left out.
+if [ "$WITH_MODELS" = 1 ] && [ -n "$ENGINES" ] && [ -d "$ENGINES" ]; then
+    while IFS= read -r rel; do
+        rel="${rel#./}"
+        [ -s "$ENGINES/$rel.json" ] || { echo "   (engine $rel has no fingerprint — left out)"; continue; }
+        mkdir -p "$STAGE/engines-src/$(dirname "$rel")"
+        cp "$ENGINES/$rel" "$ENGINES/$rel.json" "$STAGE/engines-src/$(dirname "$rel")/"
+        echo "   engine $rel"
+    done < <(cd "$ENGINES" && find . -type f -name '*.engine' | LC_ALL=C sort)
 fi
 
 if [ "$VENDOR" = 1 ]; then

@@ -109,8 +109,9 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 #
 # The central FMS (owner, 2026-12-10) issues the same two-part token, sealed
 # with its own secret instead (settings.fms_hmac_secret, the FMS's
-# cs.hmac-secret, from the install's secrets), its sub naming the FMS
-# ("central-fms"): taken for LIVE only, every other check the same.
+# cs.hmac-secret, from the install's secrets). Its sub is "central-fms": a
+# token with that sub is checked with the FMS secret ONLY (never the device
+# key) and taken for LIVE only, every other check the same.
 #
 #   act   live | playback | timeline | snapshot | ptz | control | talk |
 #         talk-setup | status  (one, or a list)
@@ -231,6 +232,7 @@ def mint(claims: dict) -> str:
     return f"{head}.{body}.{_b64url_text(sig)}"
 
 
+FMS_SUB = "central-fms"   # the sub of every token the central FMS issues
 _FMS = "\x00fms"     # marks claims the FMS secret sealed; dropped from any the device key sealed
 _used: dict[str, float] = {}               # one-time tokens already used: jti -> exp
 _used_lock = threading.Lock()
@@ -270,10 +272,15 @@ def _stream_claims(payload: str, seal: str) -> dict:
         raise TokenError("unreadable") from exc
     if not isinstance(claims, dict):
         raise TokenError("unreadable")
-    fms = settings.fms_hmac_secret
-    if fms and hmac.compare_digest(
-            hmac.new(fms.encode("utf-8"), signed, hashlib.sha256).hexdigest(), seal):
-        claims[_FMS] = True                                # sealed by the central FMS
+    if claims.get("sub") == FMS_SUB:
+        # The central FMS's token: checked with ITS secret only, never the device key.
+        fms = settings.fms_hmac_secret
+        if not fms:
+            raise TokenError("an FMS token, and this device has no FMS secret")
+        if not hmac.compare_digest(
+                hmac.new(fms.encode("utf-8"), signed, hashlib.sha256).hexdigest(), seal):
+            raise TokenError("signature does not match")
+        claims[_FMS] = True
         return claims
     key = _edge_key()
     if not key:
