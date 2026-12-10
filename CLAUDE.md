@@ -314,6 +314,13 @@ Pages under `edge/static` need no restart at all (served from disk).
   HLS request, and a live token starts ONE stream. The device's own signed-in
   console gets a one-minute, one-start token (`POST /api/v1/media/token`); a
   console that is not signed in asks for no live video.
+- **The bench's trusted laptop** (owner, 2026-12-10): `LIVE_TRUSTED_MACS` in
+  the bench's drop-in (`bench.conf`, never jetson.env, never a release) names
+  the owner's laptop; on the device's own LAN / hotspot only (never the
+  tunnel), its console gets the same live token without a sign-in (`sub` =
+  `laptop <mac>`). A MAC can be copied by anyone on that Wi-Fi: bench only.
+  The 8443 console reaches a plain-HTTP MediaMTX through
+  `POST /api/v1/media/whep/…` (own network only; MediaMTX checks the token).
 - **Who watched** (owner, 2026-12-07): every viewer MediaMTX asks about is
   written to `<data>/logs/viewers.jsonl` (`livestream/viewers.py`): the
   token's `sub`, the room, start and end, network, how it ended; every

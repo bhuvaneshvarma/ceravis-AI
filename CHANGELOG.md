@@ -468,6 +468,17 @@ phase is listed here by its code as it lands.
   session list (only while anyone watches) and its log. Personal data: on the
   device only, set apart with the care recipient's other logs on removal.
   `GET /api/v1/logs/viewers`; a "Live viewers" card on the ui-testing monitor.
+- **3A — the bench's trusted laptop watches live on the hotspot** (owner,
+  2026-12-10, bench only). `LIVE_TRUSTED_MACS` (a drop-in, never jetson.env;
+  empty everywhere else) names laptops that get the console's one-minute,
+  one-start live token without a sign-in — only while DIRECTLY on the device's
+  own LAN or hotspot (never through the tunnel or a proxy), judged by the MAC
+  the kernel holds for the connection's own address. The token's `sub` is
+  `laptop <mac>`, so the viewer log names it. A secure console page whose
+  MediaMTX serves plain HTTP (a device behind the tunnel, as the bench) now
+  starts its stream through the console's own address (`POST
+  /api/v1/media/whep/<path>/whep`, own network only, passed to MediaMTX
+  unchanged — the token is judged there as before); the player tries it last.
 - **3A — the video server's log in plain words, and kept a week** (owner,
   2026-12-07). The monitor's video server card shows one event per happening
   (`GET /api/v1/logs/mediamtx?plain=1`): a camera dropping and coming back

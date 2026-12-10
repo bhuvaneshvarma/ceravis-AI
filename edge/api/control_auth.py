@@ -26,6 +26,7 @@ import hmac
 import inspect
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -572,6 +573,34 @@ def media_auth(body: dict = Body(default={})) -> Response:
 
 
 _CONSOLE_LIVE_SECS = 60
+_WHEP_PATH = re.compile(r"(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+/whep")
+
+
+def _neighbour_mac(ip: str) -> str | None:
+    """The MAC the kernel holds for a directly connected address (its ARP
+    table) — None off this device's own networks, or where it cannot be read."""
+    try:
+        with open("/proc/net/arp", encoding="ascii") as table:
+            for row in table.read().splitlines()[1:]:
+                cols = row.split()
+                if len(cols) >= 4 and cols[0] == ip:
+                    return cols[3].lower()
+    except OSError:
+        pass
+    return None
+
+
+def _trusted_laptop(scope: dict) -> str | None:
+    """BENCH ONLY (LIVE_TRUSTED_MACS): the MAC of a caller DIRECTLY on this
+    device's own network when the list names it — judged by the connection's
+    own address, never a header, never through the tunnel."""
+    from api import auth
+    trusted = {m.strip().lower().replace("-", ":")
+               for m in settings.live_trusted_macs.split(",") if m.strip()}
+    if not trusted or not auth.on_device_network(scope):
+        return None
+    mac = _neighbour_mac((scope.get("client") or ("", 0))[0])
+    return mac if mac in trusted else None
 
 
 @router.post("/token")
@@ -579,17 +608,22 @@ def console_live_token(request: Request, body: dict = Body(default={})) -> dict:
     """A `live` token for this device's OWN signed-in console (its live wall
     plays over WebRTC, which MediaMTX checks without the console's cookie):
     `live` only, one stream start, a minute — the same rule as the app server's
-    stream token, so the player asks for a fresh one before every start. Not
-    signed in: 403 — never the gate's "sign in" 401, which would sign a page
-    out (the AI monitor opens without a sign-in on a bench); its player then
-    asks for the stream without a token."""
+    stream token, so the player asks for a fresh one before every start. On a
+    bench, a laptop LIVE_TRUSTED_MACS names gets one too while it is on this
+    device's own network (its `sub` names the laptop). Anyone else: 403 —
+    never the gate's "sign in" 401, which would sign a page out (the AI monitor
+    opens without a sign-in on a bench); its player then starts nothing."""
     from common.device_identity import identity
     from integration.ceravis_api import _now
-    if not _signed_in_here(request.scope):
+    if _signed_in_here(request.scope):
+        sub = "console"
+    elif (mac := _trusted_laptop(request.scope)):
+        sub = f"laptop {mac}"
+    else:
         raise HTTPException(403, "sign in on this device's console first")
     now = int(_now())
     claims = {"aud": identity().name, "act": "live", "iat": now,
-              "exp": now + _CONSOLE_LIVE_SECS, "jti": secrets.token_hex(16), "sub": "console"}
+              "exp": now + _CONSOLE_LIVE_SECS, "jti": secrets.token_hex(16), "sub": sub}
     camera = str(field(body, "camera", default="") or "").strip()
     if camera:
         claims["cam"] = canon(camera)
@@ -597,3 +631,33 @@ def console_live_token(request: Request, body: dict = Body(default={})) -> dict:
         return {"token": mint(claims), "expiresIn": _CONSOLE_LIVE_SECS}
     except TokenError:
         raise HTTPException(409, "no care recipient signed in on this device yet") from None
+
+
+@router.post("/whep/{path:path}")
+async def console_whep(path: str, request: Request) -> Response:
+    """The console's live start on its OWN address, for a page on this device's
+    HTTPS listener (8443) when MediaMTX serves plain HTTP (a device behind the
+    tunnel): a browser never lets an https page call http. Callers directly on
+    this device's own network only; the SDP offer and its Authorization go to
+    MediaMTX unchanged, so the live token is judged exactly as on the direct
+    link (media_decision). Only the answer comes back — the session's own link
+    is MediaMTX's, and the console never uses it."""
+    import requests
+    from starlette.concurrency import run_in_threadpool
+    from api import auth
+    if not auth.on_device_network(request.scope):
+        raise HTTPException(403, "this device's own network only")
+    if not _WHEP_PATH.fullmatch(path):
+        raise HTTPException(404, "no such live path")
+    headers = {"Content-Type": "application/sdp"}
+    if request.headers.get("authorization"):
+        headers["Authorization"] = request.headers["authorization"]
+    body = await request.body()
+    try:
+        r = await run_in_threadpool(
+            requests.post, f"http://127.0.0.1:{settings.mediamtx_webrtc_port}/{path}",
+            data=body, headers=headers, timeout=10)
+    except requests.RequestException:
+        raise HTTPException(502, "the media server did not answer") from None
+    return Response(r.content, r.status_code,
+                    media_type=r.headers.get("content-type", "application/sdp"))

@@ -53,17 +53,21 @@
     return e ? e + "/" + pathName(id) : pathName(id);
   }
 
+  // On the LAN: MediaMTX's own port (https, then http). A secure page whose
+  // MediaMTX serves plain HTTP (a device behind the tunnel) can call neither,
+  // so it falls back to the console's own address ("console": the same
+  // request, passed on by the device — api/control_auth console_whep).
   var lanSecure = null;
   function schemeOrder() {
     var pageSecure = location.protocol === "https:";
     if (FLEET) return [pageSecure];
     if (lanSecure !== null) return [lanSecure];
-    return pageSecure ? [true, false] : [false, true];
+    return pageSecure ? [true, false, "console"] : [false, true];
   }
   function origin(secure) {
-    return FLEET ? location.origin
-                 : (secure ? "https" : "http") + "://" + location.hostname
-                   + ":" + MTX_WEBRTC_PORT;
+    if (FLEET) return location.origin;
+    if (secure === "console") return location.origin + "/api/v1/media/whep";
+    return (secure ? "https" : "http") + "://" + location.hostname + ":" + MTX_WEBRTC_PORT;
   }
 
   function iceComplete(peer) {

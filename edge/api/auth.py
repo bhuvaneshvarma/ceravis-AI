@@ -83,6 +83,7 @@ _PUBLIC = [
     ("GET", r"/api/v1/account"),            # reduced answer unless signed in
     ("GET", r"/api/v1/setup/state"),        # first-run status; reduced once set up
     ("POST", r"/api/v1/media/token"),       # a signed-in console only: 403 otherwise
+    ("POST", r"/api/v1/media/whep/.+"),     # own network only; MediaMTX judges the token
 ]
 # Authenticated inside each handler: the edge_id match and the access token
 # (api/control_auth.authorize).

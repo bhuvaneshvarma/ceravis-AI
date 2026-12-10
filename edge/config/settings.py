@@ -76,6 +76,12 @@ class Settings(BaseSettings):
     # default; switched on per device
     # with a systemd drop-in (Environment=UI_TESTING_OPEN=true), never jetson.env.
     ui_testing_open: bool = False
+    # BENCH ONLY, with the same drop-in: MAC addresses (comma list) of laptops
+    # that get the console's live token without a sign-in — only while DIRECTLY
+    # on this device's own network (LAN / hotspot), never through the tunnel;
+    # the MAC is read from the kernel's neighbour table for the connection's
+    # own address (owner, 2026-12-10). Empty = nobody. Never jetson.env.
+    live_trusted_macs: str = ""
     # FastAPI's /docs and /openapi.json list every endpoint — off unless asked.
     api_docs_enabled: bool = False
     # Other web origins allowed to call this API from a browser (comma list).
