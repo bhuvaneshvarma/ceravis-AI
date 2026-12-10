@@ -6,7 +6,7 @@ exposes the shared buffers/services for the API layer.
 
 Kept out of main.py so that file stays a thin FastAPI wiring shell. Behaviour is
 identical to the original inline lifespan: each stage is optional (guarded), and
-the pipeline degrades gracefully when a component (engine/gallery) is missing.
+the pipeline degrades gracefully when a component (an engine) is missing.
 """
 
 import logging
@@ -18,12 +18,8 @@ from ingestion.camera_manager import CameraManager
 from detection.detection_buffer import DetectionBuffer
 from detection.detection_runner import DetectionRunner
 from tracking.track_buffer import TrackBuffer
-from tracking.track_feature_buffer import TrackFeatureBuffer
 from pose.pose_buffer import PoseBuffer
 from pose.posture_buffer import PostureBuffer
-from reid.identity_buffer import IdentityBuffer
-from reid.target_registry import TargetRegistry
-from reid.faiss_index import FaissGallery
 from events.event_bus import EventBus
 from storage.sqlite_store import SqliteStore
 from storage.event_store import EventStore
@@ -91,8 +87,8 @@ class Pipeline:
         frames = camera_manager.frame_buffer
 
         # ---- night vision (which cameras are on infrared) ------------
-        # The ONE owner of each camera's colour/infrared state; tracking, ReID,
-        # the rules and the API read it (ingestion/illumination.py). Not
+        # The ONE owner of each camera's colour/infrared state; the rules and
+        # the API read it (ingestion/illumination.py). Not
         # started = every camera reads as colour = the daytime behaviour.
         illumination_monitor = None
         if settings.illumination_enabled:
@@ -106,26 +102,27 @@ class Pipeline:
 
         # ---- buffers (always on) -----------------------------------
         detection_buffer = DetectionBuffer()
+        # The recorder's own copy of every detection: it keeps arriving with
+        # the AI switched off, so recordings follow people either way.
+        presence_buffer = DetectionBuffer()
         track_buffer = TrackBuffer()
-        feature_buffer = TrackFeatureBuffer()      # per-track OSNet features (tracker -> reid)
         pose_buffer = PoseBuffer()
         posture_buffer = PostureBuffer()
-        identity_buffer = IdentityBuffer()
-        target_registry = TargetRegistry()         # shared "who is the target" lock
 
         # ---- monitoring --------------------------------------------
         metrics_registry = MetricsRegistry()
-        system_monitor = SystemMonitor()
+        system_monitor = SystemMonitor(metrics_registry)
         system_monitor.start()
         self._system_monitor = system_monitor
 
-        # ---- detection (ALL cameras: person presence -> recording + re-find) --
+        # ---- detection (ALL cameras: person presence -> recording + AI) --
         # Detection is the cheap presence signal and runs on EVERY camera, so
-        # person-triggered recording covers the whole home. The GPU-heavy focus
-        # (one camera when the target is locked) lives downstream in tracking.
+        # person-triggered recording covers the whole home, and tracking, pose
+        # and the rules follow everyone it finds. The AI switch stops only the
+        # AI's chain: the recorder's copy keeps coming (owner, 2026-11-30).
         detection_runner = DetectionRunner(
             frame_buffer=frames, detection_buffer=detection_buffer,
-            metrics_registry=metrics_registry)
+            metrics_registry=metrics_registry, presence_buffer=presence_buffer)
         try:
             detection_runner.start()
         except Exception:
@@ -143,59 +140,17 @@ class Pipeline:
         try:
             from recording.controller import RecordingController
             recording_controller = RecordingController(
-                detection_buffer, frame_buffer=frames)
+                presence_buffer, frame_buffer=frames)
             recording_controller.start()
         except Exception:
             logger.exception("RecordingController disabled")
 
-        # ---- best-shot buffer --------------------------------------
-        # The best few crops per track, kept ready for the moment an identity
-        # question arrives. Costs no inference: the tracker is already looking
-        # at these crops, this only remembers the good ones. Feeds identity
-        # events now and the visitor motion-snapshots next.
-        from reid.best_shot import BestShotBuffer
-        best_shots = BestShotBuffer()
-
-        # ---- reid gallery (shared by tracking gate + ReID + enrollment) ----
-        # Built BEFORE tracking so the tracker can gate on it: with no enrolled
-        # target embeddings, tracking/ReID/pose/rules stay idle and the pipeline
-        # stops at YOLO detection (which still drives recording on every camera).
-        gallery: FaissGallery | None = None
-        try:
-            gallery = FaissGallery()
-        except Exception:
-            logger.exception("FAISS gallery unavailable (ReID + enrollment off)")
-        # The recipients' enrolled faces: the second identity cue, weighed by the
-        # SAME lock decision as the body gallery (reid/face_identity.py).
-        face_gallery = None
-        if gallery is not None and settings.face_enabled:
-            from reid.face_identity import FaceGallery
-            face_gallery = FaceGallery()
-
-        # ---- enrollment worker -------------------------------------
-        # Started BEFORE tracking: its start() loads the stored gallery (and
-        # rebuilds a lost one from the stored photos), so the tracking gate sees
-        # the enrolled recipient on its very first tick instead of reporting
-        # "IDLE" for a moment at every boot.
-        enroll_worker = None
-        try:
-            from enrollment.enrollment_manager import EnrollmentManager
-            from enrollment.enrollment_worker import EnrollmentWorker
-            enroll_worker = EnrollmentWorker(EnrollmentManager(), gallery=gallery,
-                                             face_gallery=face_gallery)
-            enroll_worker.start()
-        except Exception:
-            logger.exception("EnrollmentWorker disabled")
-
-        # ---- tracking (clean-room BoT-SORT + OSNet appearance) -----
+        # ---- tracking (clean-room BoT-SORT on box movement, everyone) ----
         tracking_runner = None
         try:
             from tracking.tracking_runner import TrackingRunner
             tracking_runner = TrackingRunner(
-                detection_buffer, track_buffer, frame_buffer=frames,
-                feature_buffer=feature_buffer, metrics_registry=metrics_registry,
-                gallery=gallery, target_registry=target_registry,
-                best_shots=best_shots, face_gallery=face_gallery)
+                detection_buffer, track_buffer, metrics_registry=metrics_registry)
             tracking_runner.start()
         except Exception:
             logger.exception("TrackingRunner disabled")
@@ -208,25 +163,11 @@ class Pipeline:
             pose_runner = PoseRunner(
                 frame_buffer=frames, pose_buffer=pose_buffer,
                 track_buffer=track_buffer, posture_buffer=posture_buffer,
-                metrics_registry=metrics_registry, target_registry=target_registry)
+                metrics_registry=metrics_registry)
             pose_runner.start()
             posture_tracker = pose_runner.posture_tracker
         except Exception:
             logger.exception("PoseRunner disabled")
-
-        # ---- reid --------------------------------------------------
-        reid_runner = None
-        if gallery is not None:
-            try:
-                from reid.reid_runner import ReIDRunner
-                reid_runner = ReIDRunner(
-                    track_buffer=track_buffer, feature_buffer=feature_buffer,
-                    identity_buffer=identity_buffer, gallery=gallery,
-                    target_registry=target_registry, posture_buffer=posture_buffer,
-                    face_gallery=face_gallery)
-                reid_runner.start()
-            except Exception:
-                logger.exception("ReIDRunner disabled")
 
         # ---- events + storage --------------------------------------
         event_bus = EventBus()
@@ -247,15 +188,14 @@ class Pipeline:
                 ctx = RuleContext(
                     frames=frames, detections=detection_buffer, tracks=track_buffer,
                     poses=pose_buffer, postures=posture_buffer,
-                    posture_tracker=posture_tracker, identities=identity_buffer,
-                    best_shots=best_shots, target_registry=target_registry)
+                    posture_tracker=posture_tracker)
                 event_enricher = EventEnricher()
                 rule_engine = RuleEngine(ctx, event_bus, enricher=event_enricher)
                 rule_engine.start()
             except Exception:
                 logger.exception("RuleEngine disabled")
 
-        # ---- cloud forward (recipient falls -> saveAlert/saveSnapshot) ----
+        # ---- cloud forward (falls, no-motion -> saveAlert/saveSnapshot) ----
         # Two halves of ONE path: the publisher decides what to send; the sender
         # sends it live at once and keeps on the SSD only what fails, sending
         # that as soon as any app-server call is answered again.
@@ -324,11 +264,6 @@ class Pipeline:
             "track_buffer": track_buffer,
             "pose_buffer": pose_buffer,
             "posture_buffer": posture_buffer,
-            "identity_buffer": identity_buffer,
-            "gallery": gallery,
-            "target_registry": target_registry,
-            "best_shots": best_shots,
-            "enroll_worker": enroll_worker,
             "event_bus": event_bus,
             "event_store": event_store,
             "event_enricher": event_enricher,
@@ -349,7 +284,7 @@ class Pipeline:
         self._shutdown = [
             status_reporter, recording_controller, recording_events,
             cloud_alert_publisher,
-            outbox_sender, rule_engine, event_writer, enroll_worker, reid_runner,
+            outbox_sender, rule_engine, event_writer,
             pose_runner, tracking_runner, detection_runner, illumination_monitor,
         ]
 

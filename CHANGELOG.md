@@ -3,20 +3,523 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
-## 1.5.0 + key rule — 2026-11-29 (`prod_ceravis2.0`)
+## 2.0.0 — the first 2.0 release (`prod_ceravis2.0`, 2026-12-10)
 
-**3F — the device key changes only for a new care recipient** (owner,
-2026-11-29). A randomId from sendOtp is taken only at the first sign-in,
-after the care recipient was removed, at a hand-over, or by a device with
-no key yet. The care recipient already on the device (account.json)
-signing in again, or asking for a removal code, keeps the key: a randomId
-then is ignored and logged. A server that renews without keeping the new
-key can no longer strand a device.
+Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
+no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
+phase is listed here by its code as it lands.
 
-## 1.5.0 — 2026-11-28 (`prod_ceravis1.1`, tag `v1.5.0`)
+- **4G — production 2.0: the fleet's secrets.** `ceravis-secrets.env` takes
+  five more keys, each into its own root-only credential: `CAMERA_USERNAME` /
+  `CAMERA_PASSWORD` (a Tapo camera the setup scan finds connects with them by
+  itself — only its room is picked; the browser never receives the login),
+  `TAPO_PASSWORD` (talk-back's home TP-Link password at start, unless an
+  operator typed one), `FMS_HMAC_SECRET` (the central FMS's live-link token:
+  the two-part stream token sealed with it opens LIVE only, its `sub` naming
+  the FMS) and `CENTRAL_AGENT_CMD` (the FMS's install command, run once as root
+  at the end of the install by `setup/install_central_agent.sh`, never
+  printed). The encrypted keys' passphrase is asked on one small screen
+  (whiptail) before the install starts; the install ends with every service's
+  state. `CLAUDE.md` is development-only (left out of releases and
+  production). Test: `tests/test_fleet_secrets.py`.
+
+- **P0 — everyone is a person.** Tracking, pose and every rule run for
+  everyone on every camera, always (1.1 switched them off until someone was
+  enrolled). Every fall and every no-motion reaches the app server — the
+  recipient gate is gone. No-motion runs one clock per person; sit / stand /
+  walk and the no-transition snapshot are reported only while exactly one
+  person is seen; room and area moves and "person moving" snapshots
+  (`person_motion_snapshot`, was `visitor_motion_snapshot`) cover everyone.
+  A room move is read from timing (someone settling in another room within
+  120 s of someone leaving). Texts count the others in view ("· 1 other person
+  in view") and never name anyone. The ReID and face models, the target lock,
+  the enrolment step and API, the enrolment-photo download from the app
+  (`getPatientPostures`), FAISS and 103 identity settings are removed; the
+  zones upload (`uploadEmbeddingFile`, `ZONING`) stays. The setup wizard has
+  three steps. `/system/health` no longer reports `gallery_size`; setup says
+  `assigned` / `not_assigned`.
+
+- **1A — the replay videos draw the spine** (mid-hip to head, magenta).
+
+- **1A — replay test bench.** `--annotate` also writes a video per camera of
+  what the AI saw (boxes, track numbers, postures, skeletons, zones, every
+  event as it fires), to audit a run by eye.
+
+- **1A — replay test bench (first version).** `edge/tools/replay.py` plays videos — or a
+  camera's recorded segments at their true times, every camera on one clock —
+  through the real pipeline into a throwaway folder; nothing is sent. Left-right
+  mirroring, rooms per camera, infrared clips run the night rule set, and the
+  report measures box and torso-keypoint confidence per camera and light.
+
+- **1B — rest places and zones.** A fall on a bed, couch, sofa or recliner is
+  "lying down" (a warning, sent as a snapshot) only when the body lies at bed
+  height: hips less than one torso length below the person's own standing hip
+  height. On the floor, or when that height is not known, it is a fall alert,
+  and a roll from the bed to the floor alerts again even inside the cooldown.
+  "chair", "bench" and "lounge" are not rest places. Zone names are read as
+  whole words in one place (`common/zone_roles.py`): ignored, floor, rest
+  place or area ("Monitoring desk" no longer hides its people); a text names
+  the zone the person is on before the floor around it. The zones page shows
+  each zone's role, the role of a name as it is typed and a legend, draws
+  ignored zones dashed red and asks before saving one.
+
+- **1C — a fall the detector loses sight of.** Face-down on the floor or lying
+  behind a chair, a person often has no box at all until they get up (office
+  session 2026-11-29: three falls, 2-5 s gaps, invisible even at a 0.10
+  threshold). Two signs around such a gap are now the same fall and the same
+  one alert: a person lost in the middle of the picture within 1 s of their
+  head going below their hips (lost 1.5 s), and a new track whose first
+  skeleton is already down where someone was lost 1-5 s before. On that
+  session's 46 mid-picture losses and four crowded clips they marked exactly
+  the three falls.
+
+- **1C — four ways into a fall** (owner, 2026-11-29: sensitivity first). One
+  machine, one FALLEN label, one alert per fall:
+  (a) a level body whose hips came down half a torso length — as before,
+  the hips' height before the fall now read robustly (one bad hip read no
+  longer turns a stoop into a drop);
+  (b) the head below the hips for 2 s, once the person was seen upright
+  within 10 s — bending to the floor, kneeling head down, crawling (someone
+  found lying in bed is no new fall);
+  (c) the hips at floor height — 1.3 torso lengths under the person's own
+  standing hip height there, taken within 15 s and since they last walked
+  (walking toward a high camera lowers the hips in the picture) — for 1 s
+  without travelling: a slow collapse, a slide down a wall or off a chair, a
+  fall toward or away from the camera, sitting on the floor;
+  (d) seated, the torso tipped 60°+ for 5 s: slumped onto a desk or a table.
+  "Lying down" stays only in a rest zone at bed height.
+
+- **1C — sit and stand at 12 poses a second; one fall, one alert.** The
+  head, centroid and posture histories kept 8 samples: at 12 poses a second
+  the 1.5 s head window was 0.6 s, a 2–4 s sit-down never showed its head
+  drop, and the label stayed standing. They hold ~5 s now. A fall alerted
+  while the body is still coming down has no resting height (a fall wherever
+  it lands) and no longer alerts a second time on landing.
+
+- **1C — fall machine.** Hidden hips (a duvet, a bed edge, a carer) and jitter
+  just under the angle threshold hold a fall streak instead of ending it
+  (`fall_hold_secs` 2 s, `fall_angle_hysteresis_deg` 15). The torso angle uses
+  same-side shoulder-hip pairs and its sign: a body lying head toward the
+  camera no longer reads upright. The pre-fall hip height is frozen when the
+  streak begins.
+
+- **2B — the night rule set is used: the person bar per scene** (owner,
+  2026-11-30: "separate rules at night?"). The day / night rule sets existed
+  (`config/scene_rules.py`, switched per camera by its infrared state) but no
+  code read them and 2.0 had no night value. Now the detector returns boxes
+  down to the lower of the two bars and each camera keeps those above its own
+  scene's bar (`NIGHT_DETECTION_CONFIDENCE_THRESHOLD`, = the day's 0.45 until
+  the owner's labelled night footage settles another value).
+
+- **1A — the replay's annotated video is a proof video** (owner, 2026-11-30).
+  `--annotate` now writes at real speed (a frame is repeated when the loop
+  falls behind; a gap in the recording is a dark frame — before, a 43-minute
+  session became a 34-minute video), keeps the camera's own clock visible (the
+  bars sit above and below the picture) and, with `--labels FILE:DATE`, shows
+  what the person really did at each moment beside the events the AI raised.
+  The drawing is the replay's own: boxes, postures, every keypoint, the spine.
+
+- **1A — the replay plays a recording at the rate it really has** (2026-11-30).
+  The camera lowers its rate at night (20 a second in infrared) while the file
+  still declares 25; replayed at 25, every infrared minute ran 25 % fast, the
+  rules' hold times shrank by a fifth and the replay clock drifted 12 s a
+  minute — every earlier night replay was measured on sped-up video. Each
+  file's real rate is now read with ffprobe (frames over duration).
+
+- **1C — lying is a fifth way in; the stand-up read by the person's own
+  height** (owner, 2026-11-30). (e) The spine flat, the legs level with the
+  body (the lowest knee / ankle at most 0.8 torso lengths below the hips, no
+  shin hanging more than 0.5), for 1 s, after being seen upright or seated:
+  the sofa lie-downs read as "sitting". On the 11-29 skeletons the fall
+  machine now sees all 6 sofa lie-downs (night 2/2, day 4/4) and every day
+  fall, with no alert on anything unlabelled; repeats within the 30 s cooldown
+  are one alert. In a rest zone at bed height it is "lying down", elsewhere a
+  fall. A seated person whose head and hips come back up to the height they
+  stood at, at the same spot, is standing again ("sitting" while walking
+  10 % -> 8 %). The load line also gives each network interface's Mbit/s
+  in and out.
+
+- **The AI switch without a sign-in on the device's own networks** (owner,
+  2026-11-30). On the LAN or the camera hotspot — judged by the connection,
+  never a header — the AI switch needs no sign-in; through the tunnel (a phone
+  on mobile data, whose carrier address is shared and changes) it still does.
+  Nothing else opens. `diagnose_reboot.sh` section 7 now runs as the service
+  user (as root a dev clone's Python could not import its packages).
+
+- **3B — on a bench, the AI switch needs no sign-in from any network** (owner,
+  2026-12-01: the owner works from many networks). Only with the bench's
+  `UI_TESTING_OPEN` drop-in, never set in `jetson.env` and removed by
+  `seal.sh`: the switch then opens through the tunnel too. Every other
+  device keeps the rule above; every other change still needs a sign-in.
+
+- **1C — walking across behind a desk is never a sit** (owner, 2026-11-30).
+  With the legs hidden the hips' guess wanders and a passer-by read as
+  sitting. Sideways travel at the walking speed now vetoes every way into a
+  sit (a sit-down moves the body down, not across, so it is never vetoed).
+  11-29 office skeletons: "sitting" while travelling 20 % -> 10 % of those
+  frames; sit events 6/8 kept, stand-ups 3/9 -> 4/9.
+
+- **1C — every fall says which rule raised it.** The FALL log line names the
+  way in (level body, head below the hips, hips at floor height, seated
+  slumped, lost from view, found down) — the proof for each alert.
+
+- **1C — sit / stand events no longer lost on the way** (owner, 2026-11-30).
+  The posture labels saw 6–7 of 8 sits in the 11-29 office session, the events
+  only 3–4. Three fixes in the one-person event rule: (1) someone sitting
+  down behind a desk, lost for a few seconds and found again at the same spot
+  under a new track, keeps their history (`POSTURE_EVENT_GAP_SECS`, 10 s);
+  (2) found again ELSEWHERE after a gap, the old posture is not trusted (they
+  stood up and moved unseen); (3) walking counts as upright — walking
+  straight into a seat is a sit-down, standing up straight into a walk a
+  stand-up. Same skeletons, real rule: sit events 4/8 -> 6/8.
+
+- **P0 — the AI switched off really stops** (bench, 2026-11-30). Switching
+  the AI off stopped the detector, but pose kept posing the tracker's last,
+  frozen boxes on new frames — whoever stood there was read, and a man bent
+  over his phone became a "fall" 30 min after the switch. Pose now runs only
+  inside boxes fresh from the detector (5 s), which also covers a stalled
+  detector.
+
+- **1B — an Ignore zone drops only a person drawn WHOLLY inside it** (owner,
+  2026-11-30; 95 % of the box before): someone partly in front of a mirror or
+  a TV is always kept.
+
+- **Recordings at each camera's best** (owner, 2026-11-30). A camera is
+  recorded from its full-resolution stream — the living-room C260 in 4K H.265
+  (no H.264 above 720p exists on it; H.265 plays on a PC: VLC, Windows with
+  the HEVC extension), the lounge C220 in 1440p H.264 as before. Only an
+  unplayable codec (MJPEG) is refused — judged on the stream that is
+  recorded, not the live view's.
+
+- **1B — recordings keep following people with the AI switched off** (owner,
+  2026-11-30). The switch stops the AI — tracking, pose, every rule — never
+  the recordings: the person detector keeps running for the recorder alone
+  (its own copy of the results), so a camera records while someone is in view
+  exactly as with the AI on. (The first build recorded every camera
+  continuously while the AI was off — not what was asked; undone.) With
+  nobody signed in nothing is detected and nothing recorded.
+
+- **1C — sitting down judged by the person's own standing height** (owner,
+  2026-11-29; plan 1C-a). Seated facing the camera the knees never bend in the
+  picture, so the legs' rule read those sits as standing. Now a standing
+  person who, at the same spot, has the head 0.5 torso lengths and the hips
+  0.1 below their highest still, upright pose of the last 5 s, for 0.5 s, is
+  SITTING (the hips at floor height stay a fall; walking closer, which also
+  lowers the head, grows the torso and is excluded; a head not seen never
+  counts). On the 11-29 office skeletons: one more sit announced, no new
+  false one.
+
+- **1D — a person first seen lying is tracked.** A weak box (0.45–0.6) that
+  holds its place (seen 5 times over at least 2 s, the time a lost track waits
+  to be re-found) starts a track; it counts as a person once a skeleton is
+  found in it, so a chair or a coat never does. A weak box inside someone
+  already tracked (their upper body behind a desk) is that person.
+
+- **P0 — room moves only when the origin is certain.** A track id never
+  crosses cameras (nobody is recognised), so a move is read from timing, and
+  is now claimed only when it cannot be someone else's. Leaving one camera and
+  settling on another in the same tick is a handover (a doorway, one camera a
+  frame behind). Departures from several rooms are no move, and are dropped.
+  An arrival never waits for a later departure (with several people it may be
+  someone else). A camera that goes blind (offline, stream dropped) is not its
+  people leaving. Two cameras must not see the same spot: mask it on one with
+  an ignored zone.
+
+- **1E — the device says when it stops seeing** (review AI-07, AI-49). A
+  camera with no picture, a blank or covered picture (black, flat grey), or an
+  AI that stops analysing while the cameras deliver raises one "System
+  problem: …" event after 60 s, and one "System back to normal: …" when it is
+  over (`rules/system_rule.py`). Stored and shown on the device; **not sent to
+  the app server** until the Java team adds a SYSTEM alert type
+  (`system_alerts_to_cloud`, off). One setting turns it off
+  (`system_alerts_enabled`).
+
+- **P0 — the AI switch, and the AI only with a signed-in care recipient.**
+  The AI monitor page (`ui-testing/monitor.html`) has an orange on/off switch
+  for the AI (a bench in a busy office): off, no falls, no-motion, moves or
+  snapshots; cameras, live view and person-triggered recording keep working
+  (see "recordings keep following people" below). Switching off asks first, and a red line on the monitor
+  says "AI is OFF" until it is on again; the choice survives a restart. With no care recipient signed in (a
+  clean setup, or after a removal) the AI is off too, since the app server
+  accepts nothing then. The status reports say why (`common/ai_switch.py`,
+  `GET/PUT /api/v1/ai/switch`).
+
+- **1B — an ignored zone drops only a person drawn inside it.** A box is
+  dropped when at least 95% of its area lies inside a zone switched to Ignore
+  (`ignore_zone_min_inside`): a reflection in a mirror, someone on a TV. A
+  person standing in front of the mirror or the TV is larger than it or reaches
+  below it, and is kept (before: the foot point decided, so a person standing
+  in front of a full-length mirror was dropped). "Ignore this zone" is now the
+  orange on/off switch, on the zone being drawn and on every saved zone.
+
+- **P0 — person moving counts the people moving.** "3 people moving in Lounge
+  · 1 other person in view": everyone moving on that camera, and the ones
+  standing still are the others in view.
+
+- **1B — Watch or Ignore, the installer's choice.** Naming a zone, the zones
+  page asks "People in this zone: Watch / Ignore", and every saved zone has
+  its own Watch / Ignore switch (`Zone.ignored`). Ignoring asks first and
+  shows what it costs (no falls, no alerts there). A name never ignores
+  anything by itself: "TV wall" only suggests Ignore, and a zone marked Watch
+  is never ignored whatever it is called. Zones saved before keep working as
+  they did (their name decides) until they are marked; renaming one keeps
+  what it is. Leaving a camera with unsaved zone changes asks first.
+
+- **P0 — the alert sender survives a bad event** (review AI-13). Each event is
+  published under its own guard: one that fails is logged and skipped, and
+  the next fall still goes out. Before, one exception ended all alerting.
+
+- **1F — a refused upload is not resent every 30 s** (review AI-39). An
+  upload the app server refuses (a 4xx other than 408/429, e.g. 400 "Invalid
+  Data") backs off for up to 30 min, and while uploads are refused the kept
+  ones are probed one per pause (up to 10 min) instead of back to back. Still
+  never dropped for it (only the 48 h window drops); an alarm is still tried
+  live; the first accepted call sends everything kept. 400 and 422 raise the
+  needs-attention note. The bench drew 3,705 refused calls an hour from 141
+  kept uploads before this.
+
+- **1F — while uploads fail, one probe at a time** (owner, 2026-11-30). Once
+  a send fails for the path (no answer, an overload, a refusal), nothing is
+  fired at the server but one kept upload per pause, falls first; photos
+  raised meanwhile wait on the SSD; an alarm is still tried live. The first
+  accepted upload releases everything waiting, falls first. An answered small
+  call (the heartbeat) releases the queue after an outage, never while uploads
+  are refused — on the bench each heartbeat had released the whole refused
+  backlog again.
+
+- **1F — power mode 15W.** `tune_os.sh` and `install.sh` set the 15W mode
+  unless told otherwise (`--power-mode`): the bench counted ~10,800
+  over-current events in 3 days at 25W, the board slowing itself.
+
+- **1G — the device keeps its own load history.** Once a minute the app
+  writes one journal line: CPU (average and busiest core), GPU, RAM, the
+  hottest sensor, board power, and each AI stage's inferences a second over
+  that minute (`journalctl -u ceravis | grep "load:"`, see `edge/LOGS.md`).
+  Nothing kept the load of a past hour since the fleet agent's health.jsonl
+  went (2026-11-23). `SYSTEM_LOAD_LOG_SECS` (60; 0 = off).
+
+- **1G — each person posed on their own crop.** When posing the whole frame
+  would shrink it 3 times or more (the 4K and 1440p cameras), each person is
+  posed on their own padded crop — the close-up 1.1 gave only the locked care
+  recipient — up to 6 a second each and 12 a second per camera, shared. A
+  crop's skeletons are paired one to one with everyone reaching into it, so a
+  carer bending over someone never lends them a skeleton. A 1280x720 frame is
+  posed whole.
+
+- **1G — the inputs the model grid compares** (plan 1G-a / 1G-b; nothing
+  changes by default). The detector takes a rectangular engine (640x384: a
+  16:9 frame with almost no padding) as well as a square one, the shrink can
+  average pixels (`LETTERBOX_INTERPOLATION=area`; enlarging stays linear), and
+  the pose engine can serve as the detector (its boxes are read), so "one
+  model for both" can be measured before it is built.
+
+- **1H — "person moving" only when people change posture** (owner,
+  2026-11-30). It fired on any box movement — a hand, a lean — once a minute
+  per camera, also for one person alone. Now it is sent only while two or
+  more people are in view (with one, the sit / stand / walk events speak),
+  only for a posture change — standing, sitting, walking, lying — held 3 s
+  (the same check the one-person events use, `PostureChanges`), and the whole
+  home is one alert: the changes on every camera within 5 s
+  (`person_motion_gather_secs`), its photo from the busiest room ("2 people
+  moving in Lounge · 1 moving in Living Room"), at most one a minute overall
+  (`PERSON_MOTION_INTERVAL_SECS`). A lying down whose fall already alerted is
+  not counted again. `person_motion_frac`, `_window` and `_hits` are gone.
+
+- **3F — the device key changes only for a new care recipient** (owner,
+  2026-11-29). A randomId from sendOtp is taken only at the first sign-in,
+  after the care recipient was removed, at a hand-over, or by a device with
+  no key yet. The care recipient already on the device (account.json)
+  signing in again, or asking for a removal code, keeps the key: a randomId
+  then is ignored and logged. A server that renews without keeping the new
+  key can no longer strand a device.
+
+- **3F stop-gap (2026-11-28, temporary):** `CERAVIS_API_DATA_CALLS_API_KEY=true`
+  in `jetson.env`. The data calls (saveCamera, saveAlert, saveSnapshot,
+  recordings/event …) carry the API key in `X-API-Key`, unsigned, as 1.4.0 did,
+  because after a re-sign-in the app server refuses the device key it has just
+  confirmed. Sign-in stays signed, so a stranded device cannot sign in until the
+  app server resets its key. Set it back to `false` once the app server keeps
+  a renewed key.
+  **Off since 2026-12-01:** the app server re-keyed the bench (sign-in signed
+  with the API key, a new key from its randomId); a data call signed with that
+  key -> 200, the reply signed with it. Every call is signed again.
+
+- **3A — access tokens for the cloud's actions on the device** (first step:
+  the device side, accepted alongside the old way). Live video, recordings and
+  snapshots, PTZ, camera start / stop / restart and talk-back each take an
+  access token besides the edge_id — a JWT (HS256) the app server signs for one
+  carer, this device (`aud` = deviceId), one action (`live`, `playback`, `ptz`,
+  `control`, `talk`, `talk-setup`), at most 15 minutes (talk: 2, used once). Its
+  key is the device's own: HMAC-SHA256(device key, "ceravis-access-v1"), so the
+  device checks it offline and a renewed key ends older tokens. Sent as
+  `Authorization: Bearer`, or `?access_token=` where a browser cannot set a
+  header. One check, `api/control_auth.authorize`; live video through
+  MediaMTX's auth hook (`POST /api/v1/media/auth`, from the device itself only).
+  `ACCESS_TOKENS` = off | optional (default: a token, when sent, must be valid;
+  none still works and is counted in `/system/health` "access") | required.
+  The console's own live wall gets a 5-minute live token
+  (`POST /api/v1/media/token`, behind its sign-in); its other calls ride on its
+  sign-in.
+
+- **3A — the app server's stream token is accepted** (owner, 2026-12-04: the
+  form it issues today). Two parts, no header: base64url(payload JSON) "." hex
+  HMAC-SHA256(device key, part 1 as sent), keyed with the device key itself.
+  The same payload and the same checks as the JWT (device, action, camera,
+  time); the JWT keeps working beside it. Checked on the bench against the
+  app server's own sample token.
+- **3A Phase 2 — a token is good until its `exp`, never after; a live token
+  starts ONE stream** (owner, 2026-12-04). The 60-second grace after `exp` is
+  gone: refused from the `exp` second on, for every action and both forms.
+  `exp` is the token's life, not the stream's: a stream plays on past it. A
+  live token is used once (its `jti`, at MediaMTX's hook), so every start and
+  reconnect takes a fresh one. The device's own screens ask for a one-minute
+  token right before each start and send it as `Authorization: Bearer`.
+- **3A — live video takes a token, always** (owner, 2026-12-04, every
+  device). MediaMTX's hook refuses a viewer without a valid live token,
+  whatever `ACCESS_TOKENS` says; `ACCESS_TOKENS` now covers every other action
+  (recordings and the live picture, PTZ, camera control, talk-back). Live is
+  WebRTC only: MediaMTX's HLS server (port 8888) is off — it asked the edge
+  about every HLS request, and a live token starts ONE stream. The console's
+  players ask for no stream without a token; the Video Console says "Sign in
+  to watch live" and has no HLS fallback any more.
+- **3A — the timeline, the snapshot and camera control take a token,
+  always, one call per token; the snapshot's answer is signed** (owner,
+  2026-12-07/08, every device). The timeline (`act` timeline), the snapshot
+  now or at an instant (`act` snapshot) and camera control (`act` control)
+  need a token of at most 1 minute, used once (its `jti`), or the device's
+  own signed-in console, whatever `ACCESS_TOKENS` says. The snapshot's
+  answer carries `X-Ceravis-Signature` = Base64(HMAC-SHA256(device key,
+  Base64(body + the token's `iat`))) — the `iat` inside the request's token
+  only, never a request header (`X-Ceravis-Timestamp` is not read) — every
+  answer after the token was accepted, "no footage" too; never a refusal,
+  never the console's. The timeline's and camera control's answers are not
+  signed. A browser may read the header (CORS). PTZ is unchanged (one token,
+  every press, 1 minute).
+- **2C — a snapshot of a past instant finds its picture** (2026-12-08, the
+  app server's report). The index times a 5 s file by the clock, and the video
+  inside can stop short of that, jump while a camera drops, or still be being
+  written (bench: 11 of 30 LIVING ROOM, 8 of 30 LOUNGE files). An instant in
+  such a hole came back 404 "no footage" carrying ffmpeg's warnings. Now the
+  nearest real frame, at most 2 s away, with its own `timestamp` and
+  `deltaMs`; nothing near: 404 "no picture recorded at that instant"; nothing
+  recorded: "no footage recorded at that instant" as before. ffmpeg's words
+  go to the device log only.
+- **3A — PTZ takes a token, always** (owner, 2026-12-07, every device).
+  `POST /api/v1/cameras/ptz` (move and revert) needs a valid `ptz` token for
+  that camera (two-part stream token or JWT, `act` ptz, at most 1 minute,
+  reusable until `exp`) or the device's own signed-in console, whatever
+  `ACCESS_TOKENS` says. Without one: 401 `access token required`; a bad one:
+  401 `access token not valid`; both on the PTZ log. The LAN setup pad is
+  unchanged.
+- **3A — what a refused token said, in the logs** (owner, 2026-12-08: the
+  app's talk tokens were refused "not for talk" and nothing showed what they
+  carried). A refusal's log line names the call, the caller's web origin and
+  what the token asked for — `act`, `cam`, `sub` and nothing else (its payload,
+  read without trusting it). The token itself is in no log: the talk log and
+  the inbound call console drop it, the web server's lines show
+  `access_token=(hidden)`. A token used
+  again reads `repeat refused (this token was used already)`; one past its
+  `exp`, `expired (past its exp)`. Each talk
+  socket's entry in the talk log holds the same (`access`) for every socket,
+  let in or refused, and the caller's origin; the ui-testing monitor's talk
+  card shows it, with what the app must change.
+- **3A — talk-back takes a token, always** (owner, 2026-12-07, every
+  device). Speaking into a room needs a valid talk token (two-part stream
+  token or JWT, `act` talk, at most 2 minutes, used once) or the device's own
+  signed-in console, whatever `ACCESS_TOKENS` says; the same for the talk
+  camera list and health. Without one the socket is told `code: "token"`
+  ("Talk-back needs an access token…") and closed 4401. `/system/health`
+  "access" names the actions that always take a token (`always`). The talk
+  log never stores the access token (the edge_id as its last 6 characters). Talk-back setup (`talk-setup`) keeps `ACCESS_TOKENS`.
+- **3A — the monitor shows who played recordings** (owner, 2026-12-09). The
+  ui-testing monitor's logs are six cards in pairs: app server sent | received,
+  video server | live viewers, talk-back | playback viewers. The "requests into
+  the device" card is gone from the page (`logs/incoming.jsonl` and its reader
+  stay). Playback viewers: each playback open now (playing, for how long, pieces
+  and MB so far), each one ended (who, camera, from–to, how it ended) and each
+  refused opening with what the app must change. Every row names the viewer
+  and the camera; a refused or failed call shows its cause, and every row opens
+  its request (method, path with the key hidden, tunnel or home network, origin,
+  how the ticket came and what it says — never the ticket) and the answer
+  (status, body). Menus filter by kind, camera, viewer and call (opening or
+  session). `logs/playback.jsonl` now also writes a refused session address
+  ("stage":"session") and a failed opening ("event":"failed": no camera, no
+  footage, wrong edge_id). `GET /api/v1/logs/playback` puts the open playbacks
+  on top, never their keys.
+- **1G — recordings are cut in 15-second pieces** (owner, 2026-12-09; were
+  5 s since `c9e5ba7`). A third of the files on disk, of the lines in a
+  playback playlist and of the piece requests a player makes. The newest
+  footage becomes playable about 15 s after it happened (was about 5 s), a
+  fall clip goes out about 10 s later, and a snapshot of an instant under 30 s
+  old falls back to the live picture (was 10 s). Pieces already recorded keep
+  their 5 s length and play as before; they age out within the 12-hour window.
+- **3A — recorded video takes a ticket, always, and plays in a session**
+  (owner, 2026-12-09, every device). Until now a playlist and every piece of
+  recorded video opened with the edge_id alone — a pass that never expires,
+  cannot be taken back and is in every link — and the app server fetched the
+  playlist and the app rewrote its links. Now `GET /recordings/{cam}/
+  playback.m3u8` needs a `playback` token for that camera (at most 1 minute,
+  used once) or the device's own signed-in console, and answers a one-line HLS
+  pointer playlist to a playback SESSION: `session/<key>/playback.m3u8`. The
+  key is in the path, so every player (iPhone and Safari included) carries it
+  on each relative link by itself; it opens that camera's playlist and pieces
+  only and ends after 5 minutes unused, 4 hours at most, or a restart — then
+  the app asks for a fresh ticket. No link carries the edge_id or a token any
+  more; the old `/{cam}/segment/{file}` is gone. Every playback is written to
+  `logs/playback.jsonl` (who, which camera, how long, how much; every refused
+  opening with its reason; `GET /api/v1/logs/playback`); the key is in no log.
+  The recording status list keeps `ACCESS_TOKENS`. **The app's current
+  playback (the backend's fetch + `blob:` links) stops working on a device
+  with this** until the app server issues playback tickets and the app plays
+  the edge's link directly.
+- **3A — a record of who watched** (owner, 2026-12-07; security review: "no
+  record of who watched"). Every live viewer MediaMTX asks about is written to
+  `logs/viewers.jsonl`: who (the token's `sub`; `console` for the device's
+  own), which room, from when to when, over which network (never an
+  address), whether the picture started, how much was sent, how it ended —
+  and every viewer turned away, with the reason, also naming whose token it
+  was once its seal checked out. The end of a viewing is read from MediaMTX's
+  session list (only while anyone watches) and its log. Personal data: on the
+  device only, set apart with the care recipient's other logs on removal.
+  `GET /api/v1/logs/viewers`; a "Live viewers" card on the ui-testing monitor.
+- **3A — the bench's trusted laptop watches live on the hotspot** (owner,
+  2026-12-10, bench only). `LIVE_TRUSTED_MACS` (a drop-in, never jetson.env;
+  empty everywhere else) names laptops that get the console's one-minute,
+  one-start live token without a sign-in — only while DIRECTLY on the device's
+  own LAN or hotspot (never through the tunnel or a proxy), judged by the MAC
+  the kernel holds for the connection's own address. The token's `sub` is
+  `laptop <mac>`, so the viewer log names it. A secure console page whose
+  MediaMTX serves plain HTTP (a device behind the tunnel, as the bench) now
+  starts its stream through the console's own address (`POST
+  /api/v1/media/whep/<path>/whep`, own network only, passed to MediaMTX
+  unchanged — the token is judged there as before); the player tries it last.
+- **3A — the video server's log in plain words, and kept a week** (owner,
+  2026-12-07). The monitor's video server card shows one event per happening
+  (`GET /api/v1/logs/mediamtx?plain=1`): a camera dropping and coming back
+  and why (scrambled data, unreachable, silent, password), quick drops
+  merged, a viewing with its viewer and network, refused viewers and
+  attempts on a camera that was not streaming grouped, recordings, a reader
+  falling behind; what is happening now on top, routine lines counted, the
+  raw lines one click away; filters, a search, and a Raw switch.
+  `mediamtx.log` is rotated past 5 MB to `.1` and `.2` (about a week), checked
+  once a minute, instead of being deleted at the next start.
+- **3B — the route list is off on every device** (owner, 2026-12-04).
+  `/docs` and `/openapi.json` stand outside the sign-in gate, and jetson.env
+  had them on, so anyone on the home network could read the device's whole
+  API map. `API_DOCS_ENABLED=false`; `tests/test_api_auth.py` keeps it so.
+
+## 1.5.1 — 2026-11-28 (`dev_ceravis1.1`)
+
+The one 1.1 branch keeps everything 1.1 had: the fleet agent's code, installer,
+unit, tests and FMS protocol documents are back, exactly as on 399ca4d, and
+the agent stays OFF (`FLEET_AGENT_ENABLED=false`): nothing installs or starts
+it. ReID, face recognition and all of 1.5.0 are unchanged. A 1.1 package is
+built from that branch (`make_release.sh --from dev_ceravis1.1`).
+
+## 1.5.0 — 2026-11-28 (tag `v1.5.0`)
 
 The last 1.1 release, and the last one with ReID and face recognition
-(`dev1_ceravis1.1`). Everything since 1.4.0:
+(`dev_ceravis1.1`). Everything since 1.4.0:
 
 - **Every app-server call is signed** (HMAC-SHA256 over a timestamp and the
   payload); no call carries the API key. The key signs only a device's very
@@ -35,8 +538,8 @@ The last 1.1 release, and the last one with ReID and face recognition
 - **Three doors closed**: no edge_id in refusals, RTSP on loopback only, limits
   on sign-in codes.
 - **The fleet agent is removed**; a device that has one loses it at its next
-  install or update, and keeps its edge_id. The agent is archived on
-  `fleet_agent_ceravis1.1`.
+  install or update, and keeps its edge_id. (1.5.1 brings its code
+  back on the 1.1 line, switched off.)
 - Camera reader: a capture is released only by the thread that reads it.
 
 Before installing it on a device: the new API key must be on the device, the

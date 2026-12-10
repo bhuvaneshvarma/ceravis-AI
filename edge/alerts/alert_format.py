@@ -13,13 +13,13 @@ Two lines — what happened and where, then when:
     No motion for 1 h 2 min in Lounge (Sofa)
     8:35 AM, 9 Sep 2026
 
-    Moved from Kitchen to Lounge · with a visitor
+    Moved from Kitchen to Lounge · 1 other person in view
     8:40 AM, 9 Sep 2026
 
 Rules, each one a complaint about the old single line
 ('No motion 2/15 min · LOUNGE · Care · 8:33 AM, 09 Sep 2026'):
-  * NEVER the care recipient's name. The account IS the recipient, so a name
-    adds nothing, and on a visitor snapshot it claimed the frame showed them.
+  * NEVER a name or a role. Everyone is "a person": a fall by anyone is an
+    alert, and the text never claims whom a frame shows.
   * NOTHING TWICE. No severity prefix (the AlertType carries it), no camera
     number (saveSnapshot carries cameraNumber), and a move names its rooms once.
   * REAL DURATIONS. A stillness snapshot says how long it has lasted
@@ -36,6 +36,8 @@ from datetime import datetime
 
 # Stillness signals, whose headline carries how long the condition has held.
 _HELD = {"no_motion", "no_motion_snapshot", "no_transition_snapshot"}
+# The device's own problems (rules/system_rule.py): the detail says it all.
+_SYSTEM = {"system_alert", "system_restored"}
 # Moves, whose detail is 'from → to' and which name their own rooms/areas.
 _MOVES = {"room_transition", "area_transition"}
 
@@ -68,26 +70,36 @@ def stamp(when: datetime | str) -> str:
 
 
 def headline(event) -> str:
-    """Line 1: what happened, where, and who else was there."""
+    """Line 1: what happened, where, and how many others were in view."""
     et = (event.event_type or "").lower()
     title = event.title or et.replace("_", " ").capitalize()
     room, zone = place(event.room_name), place(event.zone_name)
     frm, _, to = (event.detail or "").partition("→")
     frm, to = place(frm), place(to)
 
-    if et in _MOVES and frm and to:
+    if et in _SYSTEM and event.detail:
+        text = f"{title}: {event.detail}"
+        if getattr(event, "duration_secs", None):
+            text += f" (for {duration(event.duration_secs)})"
+    elif et in _MOVES and frm and to:
         text = f"Moved from {frm} to {to}"
         if et == "area_transition" and room:
             text += f" in {room}"            # the areas are inside this room
     else:
         if et in _HELD and getattr(event, "duration_secs", None):
             title = f"{title} for {duration(event.duration_secs)}"
+        people = getattr(event, "people", None) or 1
+        if et == "person_motion_snapshot" and people > 1:
+            title = f"{people} people moving"
+            zone = ""                    # one person's area is not all of theirs
         where = f"{room} ({zone})" if room and zone else room or zone
         text = f"{title} in {where}" if where else title
         if et == "no_transition_snapshot" and event.detail:
             text += f" · still {event.detail}"          # the posture held
     if event.co_present:
         text += f" · {event.co_present}"
+    if et == "person_motion_snapshot" and event.detail:
+        text += f" · {event.detail}"                 # the other rooms, merged
     return text
 
 

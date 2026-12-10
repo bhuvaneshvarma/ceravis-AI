@@ -4,7 +4,7 @@ from __future__ import annotations
 Thin client for the local MediaMTX control API.
 
 MediaMTX is the media backbone: it connects to each camera once and re-serves
-the compressed stream to every consumer (AI, WebRTC/HLS live view, recorder)
+the compressed stream to every consumer (AI, WebRTC live view, recorder)
 without re-encoding. This client is how the Python side talks to it:
 
   control API (127.0.0.1:{api_port}/v3) — add/patch/remove paths, toggle
@@ -152,11 +152,15 @@ def ai_local_rtsp_url(camera) -> str:
 
 
 def record_source_name(camera) -> str:
-    """The path whose stream FEEDS recording: always the camera's LIVE main path
-    (stream_path) — the one stream MediaMTX already holds. No second camera pull
-    exists, so recording costs the camera nothing and keeps its native quality.
-    This is only ever a loopback PULL source, so a slash here is harmless."""
-    return stream_path(camera.camera_id)
+    """The path whose stream FEEDS recording: the camera's FULL-RESOLUTION stream
+    — the AI's own path (ai_path_name), which is the live path itself unless the
+    camera needs a second, bigger stream for the AI (the C260: 4K H.265 beside a
+    720p H.264 view). Recordings are kept at the camera's best (owner,
+    2026-11-30); H.265 plays on a PC (VLC, Windows with the HEVC extension),
+    not in most browsers. Both are streams MediaMTX already holds, so recording
+    costs the camera nothing. Only ever a loopback PULL source, so a slash here
+    is harmless."""
+    return ai_path_name(camera)
 
 
 def record_path_name(camera) -> str:
@@ -188,7 +192,7 @@ def local_rtsp_url(camera_id: str) -> str:
 
 
 def tls_enabled() -> bool:
-    """Whether MediaMTX serves HLS/WebRTC over HTTPS on this device.
+    """Whether MediaMTX serves WebRTC over HTTPS on this device.
 
     Fleet/proxy mode (DEVICE_STREAM_BASE set): the cloud Caddy terminates TLS and
     the edge is reached over a PLAIN-HTTP frp tunnel, so the edge MUST serve
@@ -403,6 +407,18 @@ def path_info(camera_id: str) -> dict | None:
     return _get_path(stream_path(camera_id))
 
 
+def webrtc_sessions() -> dict[str, dict] | None:
+    """Every live viewer MediaMTX serves now, by its session id: whether the
+    connection came up, the two ends' candidates, bytes sent. None = MediaMTX
+    did not answer (livestream.viewers follows each viewing with this)."""
+    try:
+        r = requests.get(_api("/webrtcsessions/list?itemsPerPage=1000"), timeout=_TIMEOUT)
+        items = r.json().get("items") if r.ok else None
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    return None if items is None else {str(i.get("id")): i for i in items if isinstance(i, dict)}
+
+
 def source_state(name: str) -> tuple[bool, str | None]:
     """(ready, video codec) of the path a reader is about to open.
 
@@ -501,6 +517,18 @@ def path_codec(camera_id: str) -> str | None:
     ffprobe showed as High. This gates recording, so it has to be evidence — and
     it is called from a background thread, so it may wait for the probe."""
     return (_wire_info(camera_id, blocking=True) or {}).get("codec")
+
+
+def record_source_codec(camera) -> str | None:
+    """The codec recording remuxes: of the stream that FEEDS it
+    (record_source_name), not of the live view — the C260 is viewed in 720p
+    H.264 and recorded from its 4K H.265. The live path's codec is the probed
+    truth (path_codec); a separate AI path's is the one MediaMTX negotiated for
+    it (source_state). None = not known yet. Blocking: background threads only."""
+    src = record_source_name(camera)
+    if src == stream_path(camera.camera_id):
+        return path_codec(camera.camera_id)
+    return source_state(src)[1]
 
 
 def path_stream_info(camera_id: str) -> dict | None:

@@ -6,6 +6,7 @@ cap_math_threads()      # before anything imports numpy (common/process_env)
 
 import os               # noqa: E402
 import logging
+import re
 import signal
 import time
 from contextlib import asynccontextmanager
@@ -35,6 +36,7 @@ from api.recording_routes import router as recording_router
 from api.system_routes import router as system_router
 from api.talkback_routes import router as talkback_router
 from api.log_routes import router as log_router
+from api.control_auth import router as media_router
 
 
 logging.basicConfig(
@@ -63,6 +65,35 @@ class _QuietPolling(logging.Filter):
 
 
 logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
+
+_TOKEN_IN_LINK = re.compile(r"(access_token=)[^&\s\"']+")
+
+
+def _hidden(text: str) -> str:
+    """A log text with any access token in a link and any playback session
+    key in a path replaced by "(hidden)"."""
+    from recording.playback_sessions import hide_key
+    if "access_token=" in text:
+        text = _TOKEN_IN_LINK.sub(r"\1(hidden)", text)
+    return hide_key(text)
+
+
+class _HideTokens(logging.Filter):
+    """A call's link may carry its access token (?access_token=…: a talk
+    socket, a playlist) or a playback session's key (…/session/<key>/…), and
+    uvicorn writes links whole — the access line and a socket's line. Neither
+    is ever written, only that one came (owner, 2026-12-08/09)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(_hidden(a) if isinstance(a, str) else a for a in record.args)
+        if isinstance(record.msg, str):
+            record.msg = _hidden(record.msg)
+        return True
+
+
+for _name in ("uvicorn.access", "uvicorn.error"):        # HTTP lines; a socket's lines
+    logging.getLogger(_name).addFilter(_HideTokens())
 
 
 def _apply_edge_id_on_boot() -> None:
@@ -156,8 +187,10 @@ async def lifespan(app: FastAPI):
     # speak starts with it (talkback.sessions). Best-effort — it must never
     # block the API.
     try:
+        from talkback import credentials as talk_credentials
         from talkback.lines import lines
         from talkback.sessions import hub
+        talk_credentials.use_device_password()
         lines.start()
         hub.start()
     except Exception:
@@ -171,6 +204,10 @@ async def lifespan(app: FastAPI):
         await lines.stop()
     except Exception:
         logger.warning("talk-back did not stop cleanly", exc_info=True)
+    from livestream.viewers import viewers
+    viewers.stop()                    # the viewings open now end with the video server
+    from recording.playback_sessions import sessions as playback_sessions
+    playback_sessions.stop()          # every open playback written; its key dies here
     pipeline.stop()
     request_log.flush(force=True)
     reboot.mark_clean_stop()          # an orderly stop: the next boot is not a power cut
@@ -206,10 +243,10 @@ app.add_middleware(
     CORSMiddleware, allow_origins=_cors_origins(), allow_credentials=False,
     allow_methods=["*"], allow_headers=["*"],
     # Custom response headers a browser/webview caller must be able to READ
-    # cross-origin — the snapshot's real instant + source (native apps ignore
-    # CORS, but a JS/webview client can't see these without this).
+    # cross-origin — the snapshot's real instant, source and signature (native
+    # apps ignore CORS, but a JS/webview client can't see these without this).
     expose_headers=["X-Snapshot-Time", "X-Snapshot-Source",
-                    "X-Requested-Time", "X-Snapshot-Delta-Ms"],
+                    "X-Requested-Time", "X-Snapshot-Delta-Ms", "X-Ceravis-Signature"],
 )
 
 
@@ -293,8 +330,8 @@ def _inbound_endpoint(path: str) -> str | None:
     the label check keeps it a single entry."""
     if path.endswith("/timeline"):
         return "timeline"
-    if "/playback" in path:
-        return "playback"
+    if "/playback" in path and "/session/" not in path:
+        return "playback"             # the opening; a session's re-reads are not calls
     # Only the recordings still-frame (mobile/cloud live view), never the local
     # zone-labeler's /cameras/{id}/snapshot.
     if "/recordings/" in path and path.endswith("/snapshot"):
@@ -308,7 +345,7 @@ async def _log_inbound_calls(request, call_next):
     Console: the recording endpoints app.ceravishealth.in hits (playback,
     timeline). PTZ is logged with richer detail by camera_routes; the edge's
     OUTBOUND calls to ceravishealth.in (userDetails / saveCamera / saveAlert /
-    saveSnapshot / getPatientPostures / uploadEmbeddingFile) are logged by the
+    saveSnapshot / uploadEmbeddingFile) are logged by the
     API client. All other inbound traffic is intentionally NOT logged."""
     t0 = time.perf_counter()
     response = await call_next(request)
@@ -319,11 +356,14 @@ async def _log_inbound_calls(request, call_next):
         try:
             from integration import call_log
             # Request RECEIVED: method + path + query (these endpoints are GETs, no
-            # body). Shorten edge_id so the console line stays readable.
+            # body). Shorten edge_id so the console line stays readable; an access
+            # token in the link is never kept (owner, 2026-12-08).
             q = dict(request.query_params)
+            q.pop("access_token", None)
             if q.get("edge_id"):
                 q["edge_id"] = "…" + q["edge_id"][-6:]
-            req = {"method": request.method, "path": request.url.path, "query": q}
+            from recording.playback_sessions import hide_key
+            req = {"method": request.method, "path": hide_key(request.url.path), "query": q}
             # Response SENT: the outcome + shape, never the (huge/binary) body.
             h = response.headers
             resp = {"status": response.status_code,
@@ -331,7 +371,7 @@ async def _log_inbound_calls(request, call_next):
             call_log.record(endpoint, 200 <= response.status_code < 400,
                             direction="in", status=response.status_code,
                             latency_ms=(time.perf_counter() - t0) * 1000,
-                            label=f"{request.method} {request.url.path}",
+                            label=f"{request.method} {req['path']}",
                             request=req, response=resp)
         except Exception:                 # the log must never break a response
             logger.debug("inbound call log failed", exc_info=True)
@@ -375,7 +415,7 @@ for _router in (session_router, setup_router,
                 account_router, camera_router, zone_router, recipient_router,
                 metrics_router, event_router, ai_router, recording_router,
                 discovery_router, network_router, system_router,
-                talkback_router, log_router):
+                talkback_router, log_router, media_router):
     app.include_router(_router)
 
 # Static UI (dashboard, cameras, zones) served same-origin.

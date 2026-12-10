@@ -19,7 +19,6 @@ class DetectionBuffer:
 
     Readers:
         Tracking
-        ReID
         Pose
         Rules
         APIs

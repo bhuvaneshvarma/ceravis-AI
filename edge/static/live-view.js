@@ -29,6 +29,22 @@
     return edgePromise;
   }
 
+  // A "live" access token for THIS console (api/control_auth): MediaMTX asks
+  // the device about every viewer, and the console's sign-in cookie never
+  // reaches it. A token starts ONE stream and lives a minute, so a fresh one is
+  // asked for right before every start and reconnect, never kept. null when the
+  // device gives none (not signed in): live video always takes a token, so no
+  // stream is asked for until it does.
+  function liveToken(name) {
+    return fetch("/api/v1/media/token", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ camera: name }),
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (a) { return (a && a.token) || null; })
+      .catch(function () { return null; });
+  }
+
   function pathName(id) {
     return String(id || "").trim().replace(/[^A-Za-z0-9_-]+/g, "-") || "cam";
   }
@@ -37,17 +53,21 @@
     return e ? e + "/" + pathName(id) : pathName(id);
   }
 
+  // On the LAN: MediaMTX's own port (https, then http). A secure page whose
+  // MediaMTX serves plain HTTP (a device behind the tunnel) can call neither,
+  // so it falls back to the console's own address ("console": the same
+  // request, passed on by the device — api/control_auth console_whep).
   var lanSecure = null;
   function schemeOrder() {
     var pageSecure = location.protocol === "https:";
     if (FLEET) return [pageSecure];
     if (lanSecure !== null) return [lanSecure];
-    return pageSecure ? [true, false] : [false, true];
+    return pageSecure ? [true, false, "console"] : [false, true];
   }
   function origin(secure) {
-    return FLEET ? location.origin
-                 : (secure ? "https" : "http") + "://" + location.hostname
-                   + ":" + MTX_WEBRTC_PORT;
+    if (FLEET) return location.origin;
+    if (secure === "console") return location.origin + "/api/v1/media/whep";
+    return (secure ? "https" : "http") + "://" + location.hostname + ":" + MTX_WEBRTC_PORT;
   }
 
   function iceComplete(peer) {
@@ -182,10 +202,14 @@
         peer.createOffer()
           .then(function (offer) { return peer.setLocalDescription(offer); })
           .then(function () { return iceComplete(peer); })
-          .then(function () {
+          .then(function () { return liveToken(pathName(cameraId)); })
+          .then(function (token) {
+            if (!token) throw new Error("not signed in");
+            // As a Bearer header, the way the app sends it (MediaMTX's CORS
+            // allows Authorization, also on the LAN's other port).
             return fetch(url, {
               method: "POST",
-              headers: { "Content-Type": "application/sdp" },
+              headers: { "Content-Type": "application/sdp", Authorization: "Bearer " + token },
               body: peer.localDescription.sdp,
             });
           })

@@ -14,18 +14,20 @@ class PipelineMetrics:
 
     WINDOW = 50
 
-    __slots__ = ("_name", "_latencies", "_timestamps", "_lock")
+    __slots__ = ("_name", "_latencies", "_timestamps", "_lock", "_total")
 
     def __init__(self, name: str) -> None:
         self._name = name
         self._latencies: deque[float] = deque(maxlen=self.WINDOW)
         self._timestamps: deque[float] = deque(maxlen=self.WINDOW)
         self._lock = Lock()
+        self._total = 0          # every inference since start (rates over any span)
 
     def record(self, latency_secs: float) -> None:
         with self._lock:
             self._latencies.append(latency_secs)
             self._timestamps.append(time.perf_counter())
+            self._total += 1
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -36,6 +38,7 @@ class PipelineMetrics:
                     "latency_ms_avg": 0.0,
                     "latency_ms_p95": 0.0,
                     "samples": 0,
+                    "total": 0,
                 }
             n = len(self._timestamps)
             span = self._timestamps[-1] - self._timestamps[0]
@@ -47,6 +50,7 @@ class PipelineMetrics:
                 "latency_ms_avg": round(sum(lat) * 1000 / n, 2),
                 "latency_ms_p95": round(lat[int(0.95 * (n - 1))] * 1000, 2),
                 "samples": n,
+                "total": self._total,
             }
 
 

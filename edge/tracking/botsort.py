@@ -10,13 +10,12 @@ functionally equivalent:
   * Kalman filter on (cx, cy, w, h) — BoT-SORT's width/height state.
   * Two-stage ByteTrack association (high-score, then low-score) so weak/occluded
     detections still keep their IDs.
-  * Appearance fusion in the high-score stage: OSNet ReID embeddings (the SAME
-    model that feeds the FAISS gallery) disambiguate two boxes that overlap —
-    this is what stops the target's ID jumping to a person who crosses in front.
-  * Per-track EMA appearance feature ("smooth_feat") for noise-robust matching.
   * Lost-track buffer: a track that vanishes (full occlusion) is kept "lost" for
-    `track_buffer` frames and re-associated by appearance when it reappears — so
-    the original ID is restored once the occluder moves away.
+    `lost_secs` and re-associated by position when it reappears — so the
+    original ID is restored once the occluder moves away.
+
+Movement only: no appearance model (2.0 — everyone is "a person"; nothing is
+recognised).
 
 Camera-motion compensation (GMC) is intentionally omitted: the cameras are
 static wall units, so GMC would only add per-frame optical-flow cost.
@@ -45,8 +44,7 @@ class STrack:
     _count = 0
     shared_kalman = KalmanFilterWH()
 
-    def __init__(self, xywh: np.ndarray, score: float,
-                 feat: np.ndarray | None = None) -> None:
+    def __init__(self, xywh: np.ndarray, score: float) -> None:
         self._xywh = np.asarray(xywh, dtype=np.float32)
         self.score = float(score)
 
@@ -58,13 +56,8 @@ class STrack:
         self.frame_id = 0
         self.start_frame = 0
         self.tracklet_len = 0
-
-        self.smooth_feat: np.ndarray | None = None
-        self.curr_feat: np.ndarray | None = None
-        self.alpha = 0.9                     # EMA momentum for appearance
         self.last_seen = 0.0                 # monotonic time of the last match
-        if feat is not None:
-            self.update_features(feat)
+        self.weak_born = False               # born from a weak box that held its place
 
     # ---- id ----------------------------------------------------------
     @staticmethod
@@ -84,17 +77,6 @@ class STrack:
         cx, cy, w, h = self.xywh
         return np.array([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2],
                         dtype=np.float32)
-
-    # ---- appearance --------------------------------------------------
-    def update_features(self, feat: np.ndarray) -> None:
-        n = np.linalg.norm(feat)
-        feat = feat / n if n > 0 else feat
-        self.curr_feat = feat
-        if self.smooth_feat is None:
-            self.smooth_feat = feat.copy()
-        else:
-            self.smooth_feat = self.alpha * self.smooth_feat + (1 - self.alpha) * feat
-            self.smooth_feat /= (np.linalg.norm(self.smooth_feat) + 1e-9)
 
     # ---- kalman ------------------------------------------------------
     def predict(self) -> None:
@@ -125,8 +107,6 @@ class STrack:
     def re_activate(self, det: "STrack", frame_id: int, new_id: bool = False) -> None:
         self.mean, self.covariance = self.shared_kalman.update(
             self.mean, self.covariance, det._xywh)
-        if det.curr_feat is not None:
-            self.update_features(det.curr_feat)
         self.tracklet_len = 0
         self.state = TrackState.TRACKED
         self.is_activated = True
@@ -142,8 +122,6 @@ class STrack:
         self.tracklet_len += 1
         self.mean, self.covariance = self.shared_kalman.update(
             self.mean, self.covariance, det._xywh)
-        if det.curr_feat is not None:
-            self.update_features(det.curr_feat)
         self.state = TrackState.TRACKED
         self.is_activated = True
         self.score = det.score
@@ -185,20 +163,46 @@ def _remove_duplicate(a: list[STrack], b: list[STrack]):
     return resa, resb
 
 
+class _Candidate:
+    """A weak box followed frame to frame: its latest box, how many frames it
+    was seen in, and when it was first and last seen (monotonic seconds)."""
+
+    __slots__ = ("box", "hits", "first", "seen")
+
+    def __init__(self, box: STrack, now: float) -> None:
+        self.box, self.hits, self.first, self.seen = box, 1, now, now
+
+    def saw(self, box: STrack, now: float) -> "_Candidate":
+        self.box, self.hits, self.seen = box, self.hits + 1, now
+        return self
+
+
+def _inside(box: STrack, others: list[STrack]) -> float:
+    """The largest share of `box`'s area that lies inside one of `others`."""
+    if not others:
+        return 0.0
+    x1, y1, x2, y2 = box.xyxy
+    area = max((x2 - x1) * (y2 - y1), 1e-6)
+    best = 0.0
+    for o in others:
+        ox1, oy1, ox2, oy2 = o.xyxy
+        w = min(x2, ox2) - max(x1, ox1)
+        h = min(y2, oy2) - max(y1, oy1)
+        if w > 0 and h > 0:
+            best = max(best, w * h / area)
+    return best
+
+
 class BoTSORT:
     """One tracker instance per camera."""
 
     def __init__(self, *, track_high_thresh: float, track_low_thresh: float,
                  new_track_thresh: float, match_thresh: float,
-                 proximity_thresh: float, appearance_thresh: float,
-                 with_reid: bool, lost_secs: float = 2.0) -> None:
+                 lost_secs: float = 2.0, persist_frames: int = 5) -> None:
         self.track_high_thresh = track_high_thresh
         self.track_low_thresh = track_low_thresh
         self.new_track_thresh = new_track_thresh
         self.match_thresh = match_thresh
-        self.proximity_thresh = proximity_thresh
-        self.appearance_thresh = appearance_thresh
-        self.with_reid = with_reid
 
         self.tracked_stracks: list[STrack] = []
         self.lost_stracks: list[STrack] = []
@@ -207,32 +211,15 @@ class BoTSORT:
         # A lost track expires after this much WALL time (see
         # settings.tracker_lost_secs) — the same at any detection rate.
         self.lost_secs = float(lost_secs)
+        # Weak boxes (below new_track_thresh) that no track took, followed
+        # frame to frame (_Candidate). One that holds its place starts a track:
+        # a person first seen lying (see _persistent).
+        self.persist_frames = max(1, int(persist_frames))
+        self._weak: list[_Candidate] = []
 
-    def reset_appearance(self) -> None:
-        """Forget every track's appearance history; keep the motion state.
-
-        Called when the camera switches between colour and infrared: an EMA
-        feature learned in colour compared against infrared embeddings is a
-        comparison across two different pictures of the world, and would both
-        weaken association and hand ReID a blended look that belongs to neither
-        gallery. Kalman state is untouched, so no track is lost — each simply
-        re-seeds its appearance from its next embedding."""
-        for t in self.tracked_stracks + self.lost_stracks:
-            t.smooth_feat = None
-            t.curr_feat = None
-
-    def _get_dists(self, tracks: list[STrack], dets: list[STrack]) -> np.ndarray:
-        iou = matching.iou_distance(tracks, dets)
-        if self.with_reid:
-            emb = matching.embedding_distance(tracks, dets)
-            return matching.fuse_motion_appearance(
-                iou, emb, self.proximity_thresh, self.appearance_thresh)
-        return iou
-
-    def update(self, dets_xywh: np.ndarray, scores: np.ndarray,
-               feats: np.ndarray | None) -> list[STrack]:
+    def update(self, dets_xywh: np.ndarray, scores: np.ndarray) -> list[STrack]:
         """
-        dets_xywh: (N, 4) [cx, cy, w, h]; scores: (N,); feats: (N, D) or None.
+        dets_xywh: (N, 4) [cx, cy, w, h]; scores: (N,).
         Returns the currently active tracks.
         """
         self.frame_id += 1
@@ -249,8 +236,7 @@ class BoTSORT:
             out = []
             idxs = np.where(mask)[0]
             for i in idxs:
-                f = feats[i] if (self.with_reid and feats is not None) else None
-                out.append(STrack(dets_xywh[i], scores[i], f))
+                out.append(STrack(dets_xywh[i], scores[i]))
             return out
 
         detections = make(remain_high)
@@ -260,10 +246,10 @@ class BoTSORT:
         unconfirmed = [t for t in self.tracked_stracks if not t.is_activated]
         tracked = [t for t in self.tracked_stracks if t.is_activated]
 
-        # ---- stage 1: high-score dets vs (tracked + lost), IoU+appearance ----
+        # ---- stage 1: high-score dets vs (tracked + lost), IoU ----
         strack_pool = _join(tracked, self.lost_stracks)
         STrack.multi_predict(strack_pool)
-        dists = self._get_dists(strack_pool, detections)
+        dists = matching.iou_distance(strack_pool, detections)
         matches, u_track, u_det = matching.linear_assignment(dists, self.match_thresh)
         for it, idet in matches:
             track, det = strack_pool[it], detections[idet]
@@ -278,7 +264,7 @@ class BoTSORT:
         r_tracked = [strack_pool[i] for i in u_track
                      if strack_pool[i].state == TrackState.TRACKED]
         dists = matching.iou_distance(r_tracked, detections_low)
-        matches, u_track2, _ = matching.linear_assignment(dists, 0.5)
+        matches, u_track2, u_low = matching.linear_assignment(dists, 0.5)
         for it, idet in matches:
             track, det = r_tracked[it], detections_low[idet]
             if track.state == TrackState.TRACKED:
@@ -295,7 +281,7 @@ class BoTSORT:
 
         # ---- unconfirmed tracks (single-detection) vs remaining high dets ----
         detections = [detections[i] for i in u_det]
-        dists = self._get_dists(unconfirmed, detections)
+        dists = matching.iou_distance(unconfirmed, detections)
         matches, u_unconf, u_det = matching.linear_assignment(dists, 0.7)
         for it, idet in matches:
             unconfirmed[it].update(detections[idet], self.frame_id)
@@ -305,15 +291,20 @@ class BoTSORT:
             removed.append(unconfirmed[it])
 
         # ---- init new tracks from strong leftover detections ----
+        weak = [detections_low[i] for i in u_low]
         for idet in u_det:
             det = detections[idet]
             if det.score < self.new_track_thresh:
+                weak.append(det)
                 continue
             det.activate(self.frame_id)
             activated.append(det)
+        now = time.monotonic()
+        activated.extend(self._persistent(
+            weak, [t for t in strack_pool + activated if t.state != TrackState.REMOVED],
+            now))
 
         # ---- expire lost tracks past their time ----
-        now = time.monotonic()
         for track in self.lost_stracks:
             if now - track.last_seen > self.lost_secs:
                 track.mark_removed()
@@ -334,3 +325,46 @@ class BoTSORT:
             self.removed_stracks = self.removed_stracks[-1000:]
 
         return [t for t in self.tracked_stracks if t.is_activated]
+
+    _INSIDE = 0.5        # share of a weak box inside a tracked person's box
+
+    def _persistent(self, weak: list[STrack], people: list[STrack],
+                    now: float) -> list[STrack]:
+        """Weak boxes no track took, followed frame to frame by overlap (IoU >=
+        0.5). One seen persist_frames times over at least lost_secs starts a
+        track at once, marked weak_born (see Track.weak_born).
+
+        lost_secs because that is how long a LOST track waits to be re-found: a
+        person missed for a moment whose next boxes are weak is re-found by their
+        OWN track when a strong box returns, never replaced by a new one (at 5
+        frames, replay showed six seated people split across 20 track ids). A
+        candidate survives a gap of up to lost_secs, so a box flickering about
+        the threshold still counts; one that moves (no overlap) starts again.
+
+        A box mostly inside a person already tracked or lost (`people`) is part
+        of that person — the upper body of someone seated behind a desk — and
+        never counts: as a second track it took that person's skeleton."""
+        weak = [w for w in weak if _inside(w, people) < self._INSIDE]
+        cands = [c for c in self._weak if now - c.seen <= self.lost_secs
+                 and _inside(c.box, people) < self._INSIDE]
+        pairs = []
+        if cands and weak:
+            cost = matching.iou_distance([c.box for c in cands], weak)
+            pairs, _, _ = matching.linear_assignment(cost, 0.5)
+        cand_of = {j: i for i, j in pairs}
+        kept: list[_Candidate] = []
+        born: list[STrack] = []
+        for j, det in enumerate(weak):
+            i = cand_of.get(j)
+            c = _Candidate(det, now) if i is None else cands[i].saw(det, now)
+            if c.hits >= self.persist_frames and now - c.first >= self.lost_secs:
+                det.activate(self.frame_id)
+                det.is_activated = True      # it has already held its place
+                det.weak_born = True
+                born.append(det)
+            else:
+                kept.append(c)
+        taken = {i for i, _ in pairs}
+        kept += [c for i, c in enumerate(cands) if i not in taken]   # missed now
+        self._weak = kept
+        return born

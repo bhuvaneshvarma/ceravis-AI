@@ -19,6 +19,11 @@ class Track(BaseModel):
     timestamp: datetime
     bbox: BoundingBox
     confidence: float
+    # Born from a box below tracker_new_track_thresh that stayed in place (a
+    # person first seen already lying). It counts as a person only once a
+    # skeleton has been found in it (RuleContext.is_person): a chair or a coat
+    # that scores the same never shows one.
+    weak_born: bool = False
 
 
 class TrackResult(BaseModel):

@@ -3,13 +3,18 @@ from __future__ import annotations
 """
 Person-triggered local recording.
 
-Watches the DetectionBuffer (the same YOLO output the tracker consumes) and
-flips MediaMTX recording per camera:
+Watches the detector's results (its own copy — detection/detection_runner.py
+presence_buffer) and flips MediaMTX recording per camera:
 
     person detected on a camera  -> record ON  (MPEG-TS segments of the camera's
                                     MAIN stream at native quality — remux only,
                                     no re-encode, no second camera connection)
     nobody for POST_ROLL seconds -> record OFF
+
+The AI switch (common/ai_switch.py) stops the AI, never the recordings (owner,
+2026-11-30): switched off, the detector keeps feeding this copy, so a camera
+records while someone is in view exactly as with the AI on. With nobody signed
+in nothing is detected, so nothing is recorded.
 
 Completely independent of alerts/snapshots — this is the playback archive the
 ceravishealth frontend browses via /api/v1/recordings. Detections older than
@@ -32,7 +37,7 @@ from detection.detection_buffer import DetectionBuffer
 from livestream import mediamtx_client
 from common import clock
 from livestream.mediamtx_client import (
-    MediaMTXError, path_codec, record_path_name, recorded_path_names,
+    MediaMTXError, record_path_name, record_source_codec, recorded_path_names,
 )
 
 
@@ -40,6 +45,9 @@ logger = logging.getLogger("media")
 
 # a detection result older than this is stale — its camera counts as empty
 _FRESH_SECS = 3.0
+
+# codecs whose remuxed clips play back (H.265: on a PC, not in most browsers)
+_PLAYABLE = ("h264", "h265", "hevc")
 
 # how often to re-ask what codec a camera is really sending, so a camera
 # reconfigured while we run starts (or stops) being recorded on its own
@@ -201,13 +209,13 @@ class RecordingController:
     def _recordable(self, camera_id: str) -> bool:
         """Whether footage from this camera would be PLAYABLE if we wrote it.
 
-        Recording is a straight remux, so a clip inherits the camera's codec —
-        and playback is in-browser, where H.265 does not decode. Writing HEVC
-        segments is worse than writing nothing: it burns disk (hundreds of MB an
-        hour) and leaves an operator believing there is footage to review, right
-        up until the moment they need it and get a black player. So a camera we
-        cannot play back is simply not recorded, loudly, and /system/status
-        already alarms on the codec.
+        Recording is a straight remux, so a clip inherits the codec of the
+        stream it records (record_source_codec) — the C260 is viewed in 720p
+        H.264 but recorded from its 4K H.265. H.264 and H.265 are kept (H.265
+        plays on a PC — VLC, Windows with the HEVC extension — the owner's
+        choice for the C260's 4K, 2026-11-30); any other codec (MJPEG, an
+        unknown one) is not recorded, loudly, rather than burning disk on
+        footage nobody can open.
 
         The codec is re-checked periodically rather than once at start-up: a
         camera can be reconfigured while we are running, and the answer should
@@ -217,17 +225,18 @@ class RecordingController:
         seen = self._codec_seen.get(camera_id)
         if seen and (now - seen[0]) < _CODEC_RECHECK_SECS:
             return seen[1]
-        codec = path_codec(camera_id)
-        ok = codec is None or codec == "h264"
+        cam = self._cameras.get_by_id(camera_id)
+        codec = record_source_codec(cam) if cam is not None else None
+        ok = codec is None or codec in _PLAYABLE
         if not seen or seen[1] != ok:
             if ok:
                 logger.info("camera=%s codec=%s — recording enabled",
                             camera_id, codec or "unknown")
             else:
                 logger.warning(
-                    "camera=%s streams %s — NOT recording it. Clips are remuxed "
-                    "as-is and no browser can play %s, so the footage would be "
-                    "unreviewable. Point this camera at an H.264 profile.",
+                    "camera=%s records a %s stream — NOT recording it. Clips are "
+                    "remuxed as-is and %s footage could not be played back. Point "
+                    "this camera at an H.264 or H.265 profile.",
                     camera_id, codec.upper(), codec.upper())
         self._codec_seen[camera_id] = (now, ok)
         return ok

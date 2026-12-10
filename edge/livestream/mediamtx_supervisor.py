@@ -16,7 +16,7 @@ once the backbone has answered again for _STABLE_SECS. A crash-loop therefore
 reports once instead of flooding, and the console never ends on a stale DOWN.
 
 TLS: if the installer-generated cert pair exists (data/certs/server.crt/.key),
-HLS and WebRTC are served over HTTPS — that's the link shared to the cloud.
+WebRTC is served over HTTPS — that's the link shared to the cloud.
 Without certs (dev box) they fall back to plain HTTP and everything still runs.
 
 If the binary itself is missing, `available` stays False and the rest of the
@@ -26,6 +26,7 @@ shared live links are disabled with one clear log line.
 
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import threading
@@ -52,10 +53,38 @@ _STABLE_SECS = 30.0
 
 _abs = resolve_path
 
+# MediaMTX's log is KEPT, not deleted: past 5 MB it becomes mediamtx.log.1 (and
+# .1 becomes .2, the oldest dropped) — about a week at the bench's rate, read
+# back by api/log_routes and the plain view (livestream.mediamtx_log_plain).
+_LOG_MAX_BYTES = 5 * 1024 * 1024
+_LOG_KEPT = 2
+_LOG_CHECK_SECS = 60.0
+
 
 def log_path() -> Path:
     """Where MediaMTX's own output lands — the ONE place its death is explained."""
     return _abs(settings.data_path) / "mediamtx.log"
+
+
+def rotate_log(path: Path | None = None) -> bool:
+    """Past 5 MB: copy the log to .1 (after moving .1 to .2) and empty it.
+    Safe while MediaMTX runs: its output was opened for APPEND, so it writes on
+    at the new end (logrotate's copytruncate). True when it rotated."""
+    path = path or log_path()
+    try:
+        if not path.exists() or path.stat().st_size < _LOG_MAX_BYTES:
+            return False
+        for n in range(_LOG_KEPT, 1, -1):
+            older = path.with_name(f"{path.name}.{n - 1}")
+            if older.exists():
+                os.replace(older, path.with_name(f"{path.name}.{n}"))
+        shutil.copyfile(path, path.with_name(f"{path.name}.1"))
+        with open(path, "r+b") as fh:
+            fh.truncate(0)
+        return True
+    except OSError as exc:
+        logger.warning("MediaMTX log not rotated: %s", exc)
+        return False
 
 
 def recent_log(lines: int = 12) -> list[str]:
@@ -82,6 +111,23 @@ def _exit_cause(code: int | None) -> str:
             name = f"signal {-code}"
         return f"was killed by {name} (from outside CERAVIS)"
     return f"exited (code {code})"
+
+
+# The edge app's own HTTP listener on this device (serve.HTTP_PORT).
+_APP_LOCAL_URL = "http://127.0.0.1:8000"
+
+
+def _auth_lines() -> list[str]:
+    """Who may watch (api/control_auth.media_decision): MediaMTX asks the app
+    about every viewer — live video always takes a token — and lets its own
+    API, metrics and pprof (loopback-only) by unasked."""
+    return ["authMethod: http",
+            f"authHTTPAddress: {_APP_LOCAL_URL}/api/v1/media/auth",
+            "authHTTPExclude:",
+            "- action: api",
+            "- action: metrics",
+            "- action: pprof",
+            ""]
 
 
 def _shutdown(proc: subprocess.Popen | None, timeout: float = 5.0) -> None:
@@ -179,10 +225,13 @@ class MediaMTXSupervisor:
                 _shutdown(proc)
                 return
             backoff = 1.0
-            started_at = time.monotonic()
+            started_at = checked = time.monotonic()
             self._started_at = started_at
             while self._running and proc.poll() is None:
                 time.sleep(1.0)
+                if time.monotonic() - checked >= _LOG_CHECK_SECS:
+                    checked = time.monotonic()
+                    rotate_log(self._log_file)
                 if (self._down_since is not None
                         and time.monotonic() - started_at >= _STABLE_SECS
                         and is_up()):
@@ -201,11 +250,10 @@ class MediaMTXSupervisor:
         self._write_config()
         # MediaMTX's own output goes to data/mediamtx.log — when it dies on boot
         # (bad config, port in use) the reason must be readable, not swallowed
-        # by DEVNULL. Bounded: fresh past 5 MB.
+        # by DEVNULL. Bounded: rotated past 5 MB (rotate_log), checked here and
+        # once a minute while it runs. Opened for APPEND: rotation relies on it.
         self._log_file.parent.mkdir(parents=True, exist_ok=True)
-        if (self._log_file.exists()
-                and self._log_file.stat().st_size > 5 * 1024 * 1024):
-            self._log_file.unlink()
+        rotate_log(self._log_file)
         with open(self._log_file, "ab") as log:
             self._proc = subprocess.Popen(
                 [settings.mediamtx_binary, str(self._config_file)],
@@ -264,6 +312,7 @@ class MediaMTXSupervisor:
             "api: yes",
             f"apiAddress: 127.0.0.1:{settings.mediamtx_api_port}",
             "",
+            *_auth_lines(),
             # No playback server: playback reads the recorded segments straight
             # off disk (media/recording_index), so MediaMTX never re-serves them.
             "",
@@ -271,16 +320,16 @@ class MediaMTXSupervisor:
             # Loopback ONLY: every RTSP reader is on this device (the AI
             # readers, the AAC republisher). On all interfaces it handed every
             # camera to anyone on the home network, with no password. Browsers
-            # and the tunnel use WebRTC / HLS below, never RTSP.
+            # and the tunnel use WebRTC below, never RTSP.
             f"rtspAddress: 127.0.0.1:{settings.mediamtx_rtsp_port}",
             # MediaMTX's key for allowed RTSP transports is `protocols` — an
             # unknown key (e.g. `rtspTransports`) makes MediaMTX exit on boot
             # with "unknown field", so NOTHING binds and every live link dies.
             "protocols: [tcp]",
             "",
-            "hls: yes",
-            f"hlsAddress: :{settings.mediamtx_hls_port}",
-            f"hlsEncryption: {'yes' if tls else 'no'}",
+            # No HLS: live is WebRTC only (owner, 2026-12-04). MediaMTX would ask
+            # the app about every HLS request, and a live token starts ONE stream.
+            "hls: no",
             "",
             "webrtc: yes",
             f"webrtcAddress: :{settings.mediamtx_webrtc_port}",
@@ -319,8 +368,6 @@ class MediaMTXSupervisor:
         ]
         if tls:
             lines += [
-                f"hlsServerCert: {crt}",
-                f"hlsServerKey: {key}",
                 f"webrtcServerCert: {crt}",
                 f"webrtcServerKey: {key}",
                 "",
@@ -373,11 +420,10 @@ class MediaMTXSupervisor:
                 # AAC republish — the slash-free path that actually gets recorded.
                 # MediaMTX spawns + auto-restarts the FFmpeg (runOnInit); it copies
                 # the video untouched (native quality, no encode, no second camera
-                # pull) and re-encodes only the G.711 audio to AAC, so clips are
-                # H.264+AAC, the combo every player and browser accepts.
+                # pull) and re-encodes only the G.711 audio to AAC.
                 if audio:
                     out = record_path_name(cam)        # slash-free <cam>-aac
-                    src = record_source_name(cam)      # the live path
+                    src = record_source_name(cam)      # the full-resolution path
                     lines += [
                         f"  {out}:",
                         f"    runOnInit: {aac_republish_cmd(src, out)}",

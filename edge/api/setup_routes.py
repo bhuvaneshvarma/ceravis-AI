@@ -105,9 +105,6 @@ def _checks(request: Request, hs_ssid: str, hs_on: bool) -> list[dict]:
     engines = {"person detection": settings.detection_model_path,
                "pose": settings.pose_model_path}
     missing = [n for n, p in engines.items() if not Path(p).is_file()]
-    extras = {"face identity": settings.face_recognizer_path,
-              "re-identification": settings.reid_model_path}
-    missing_extra = [n for n, p in extras.items() if not Path(p).is_file()]
     free_gb = None
     try:
         free_gb = shutil.disk_usage(settings.data_dir).free / 1e9
@@ -123,8 +120,6 @@ def _checks(request: Request, hs_ssid: str, hs_on: bool) -> list[dict]:
         _check("service", "CERAVIS service running", True, "required"),
         _check("models", "AI models built", not missing, "required",
                "missing: " + ", ".join(missing) if missing else ""),
-        _check("models_extra", "Face and re-identification models", not missing_extra,
-               "recommended", "missing: " + ", ".join(missing_extra) if missing_extra else ""),
         _check("media", "Video server (MediaMTX) running", is_up(), "required"),
         _check("pipeline", "Camera pipeline running",
                getattr(st, "camera_manager", None) is not None, "required"),

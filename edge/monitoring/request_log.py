@@ -35,6 +35,8 @@ class RequestLog:
 
     def record(self, method: str, path: str, status: int, duration_ms: float,
                origin: str, client: str | None, query_names: list[str]) -> None:
+        from recording.playback_sessions import hide_key
+        path = hide_key(path)                    # a playback session's key is never written
         if method in ("GET", "HEAD") and status < 400:
             with self._lock:
                 self._polling[f"{method} {path}"] += 1

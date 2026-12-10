@@ -35,7 +35,7 @@
 # ALLOW_MISSING_SECRETS=1 to install without them, e.g. on a test bench).
 #
 # Run:  sudo bash install.sh [--secrets FILE] [--admin-keys FILE] [--admin USER]
-#                            [--power-mode 25W|MAXN_SUPER|15W] [--keep-desktop]
+#                            [--power-mode 15W|25W|MAXN_SUPER] [--keep-desktop]
 #       sudo bash /opt/ceravis/current/setup/install.sh --secrets-only --secrets FILE
 #            (add or replace keys on an installed device; nothing else changes)
 #
@@ -50,7 +50,7 @@ set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"     # the release folder, real path
 SECRETS=""; ADMIN_KEYS=""; ADMIN="${SUDO_USER:-}"
-POWER="${POWER_MODE:-25W}"; HEADLESS=1; SECRETS_ONLY=0
+POWER="${POWER_MODE:-15W}"; HEADLESS=1; SECRETS_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --secrets) SECRETS="$2"; shift 2 ;;
@@ -88,7 +88,8 @@ echo "==== $(date -Is)  CERAVIS $VERSION from $SRC$([ "$SECRETS_ONLY" = 1 ] && e
 # Read as data, never executed: KEY=value lines, spaces around '=' allowed,
 # quotes stripped, CRLF and a last line without a newline tolerated. Only these
 # keys are taken. The summary names what was found — never a value.
-SECRET_KEYS=(CERAVIS_API_KEY FRP_SERVER_ADDR FRP_TOKEN REBOOT_PASSWORD HOTSPOT_PASSWORD)
+SECRET_KEYS=(CERAVIS_API_KEY FRP_SERVER_ADDR FRP_TOKEN REBOOT_PASSWORD HOTSPOT_PASSWORD
+             CAMERA_USERNAME CAMERA_PASSWORD TAPO_PASSWORD FMS_HMAC_SECRET CENTRAL_AGENT_CMD)
 read_secrets() {
     local line k v
     while IFS= read -r line || [ -n "$line" ]; do
@@ -137,7 +138,28 @@ fi
 
 # What step 7 does, on a full install and with --secrets-only alike: each key
 # into its own root-only file; the services that use one restarted with it.
+# The fleet's camera login, TP-Link password, FMS secret and central-agent
+# command: each into its own root-only file (the first four handed to the app
+# as credentials; the command run by setup/install_central_agent.sh).
+store_secret() {        # <file> <value>: 0 when the file changed
+    local f="$CERAVIS_CREDSTORE/$1"
+    [ -n "$2" ] || return 1
+    install -d -m 0700 "$CERAVIS_CREDSTORE"
+    [ -f "$f" ] && [ "$(cat "$f")" = "$2" ] && return 1
+    (umask 077 && printf '%s' "$2" > "$f.new" && mv -f "$f.new" "$f")
+}
 apply_secrets() {
+    local changed=0
+    store_secret camera_username "${CAMERA_USERNAME:-}" && changed=1
+    store_secret camera_password "${CAMERA_PASSWORD:-}" && changed=1
+    store_secret tapo_password   "${TAPO_PASSWORD:-}"   && changed=1
+    store_secret fms_hmac_secret "${FMS_HMAC_SECRET:-}" && changed=1
+    store_secret central_agent_cmd "${CENTRAL_AGENT_CMD:-}" || true
+    if [ "$changed" = 1 ] && [ -f /etc/systemd/system/ceravis.service ]; then
+        install_unit "$EDGE_DIR/infra/systemd/ceravis.service"
+        systemctl daemon-reload
+        systemctl try-restart ceravis || true
+    fi
     bash "$CERAVIS_ROOT/setup/install_api_key.sh"
     bash "$CERAVIS_ROOT/cloud/install_frpc.sh"
     if [ -n "${REBOOT_PASSWORD:-}" ]; then
@@ -210,6 +232,7 @@ if [ "$SECRETS_ONLY" = 1 ]; then
     stage "secrets" "keys into their root-only files"
     apply_secrets
     [ -z "$ADMIN_KEYS" ] || setup_ssh
+    [ -z "${CENTRAL_AGENT_CMD:-}" ] || bash "$SRC/setup/install_central_agent.sh" || true
     # A rebuilt tunnel config is keyed to this device's edge_id again by the
     # app itself at start (its boot-time self-heal).
     if [ -n "${FRP_SERVER_ADDR:-}" ]; then systemctl try-restart ceravis || true; fi
@@ -410,6 +433,27 @@ chown -R "$SVC:$SVC" "$DATA"
 bash "$CERAVIS_ROOT/setup/check_jetson.sh" || echo "  (the doctor flagged items above — the device still runs)"
 bash "$CERAVIS_ROOT/setup/record_versions.sh" >/dev/null \
     && echo "  versions: /etc/ceravis/versions.json" || warn "the versions file was not written"
+# The central FMS agent, once CERAVIS itself runs (never fatal here).
+bash "$CERAVIS_ROOT/setup/install_central_agent.sh" || true
+
+# Every service, as it stands now: one line each.
+echo
+echo "  ---- services ----"
+svc_line() {    # <label> <state> <ok-state>
+    printf '  %-28s %s\n' "$1" "$([ "$2" = "$3" ] && echo "OK ($2)" || echo "PROBLEM ($2)")"
+}
+svc_line "ceravis (the app)"        "$(systemctl is-active ceravis 2>/dev/null || true)" active
+svc_line "frpc (remote access)"     "$(systemctl is-active frpc 2>/dev/null || true)" active
+svc_line "edge_id hand-over"        "$(systemctl is-enabled ceravis-edge-id.path 2>/dev/null || true)" enabled
+svc_line "nightly reboot timer"     "$(systemctl is-active ceravis-reboot.timer 2>/dev/null || true)" active
+API=down
+for _ in $(seq 1 60); do
+    curl -fs --max-time 3 http://127.0.0.1:8000/api/v1/system/health >/dev/null 2>&1 && { API=answering; break; }
+    sleep 3
+done
+svc_line "app API (port 8000)"      "$API" answering
+svc_line "camera hotspot"           "$(nmcli -t -f GENERAL.STATE con show ceravis-hotspot 2>/dev/null | grep -q activated && echo active || echo inactive)" active
+printf '  %-28s %s\n' "central agent" "$(bash "$CERAVIS_ROOT/setup/install_central_agent.sh" --status | sed 's/^central agent: //')"
 
 NAME="$(device_name)"
 # The home-network address — the app's own answer (not the USB-C link, the

@@ -11,10 +11,8 @@ edge/
 ├─ EDGE_AI  — the vision pipeline (a person walks in → an alert leaves)
 │   ingestion/    RTSP reader off the MediaMTX localhost restream + frame buffer
 │   detection/    YOLO TRT detect + buffer + runner (active-camera gated)
-│   tracking/     clean-room BoT-SORT (Kalman + OSNet appearance) + buffers
+│   tracking/     clean-room BoT-SORT (Kalman on box movement) + buffers
 │   pose/         YOLO-Pose TRT + posture/fall classifier + runner
-│   reid/         OSNet TRT + FAISS hybrid gallery + occlusion-safe target lock
-│   enrollment/   per-recipient gallery management
 │   rules/        fall / posture / location rule engine
 │   events/       in-process bus + enricher + SQLite writer
 │   alerts/       cloud_alert_publisher (falls / no-motion → app server)
@@ -27,6 +25,8 @@ edge/
 │                 and the recorder writes — so the segment frp routes on and the
 │                 segment MediaMTX serves are identical, and the camera is dialled
 │                 exactly ONCE. This process never serves video itself.
+│                 viewers.py: who watched live (logs/viewers.jsonl);
+│                 mediamtx_log_plain.py: the video server's log in plain words.
 │                 (the cloud tunnel + TLS live in ../cloud/ — see cloud/README.md)
 │
 ├─ RECORDING  — the person-triggered playback archive

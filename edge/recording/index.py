@@ -83,7 +83,7 @@ _RUN_GAP_SECS = 1.0
 # slack added to the "did this segment run into the next one?" test, so a
 # keyframe-stretched segment is still read as contiguous instead of being
 # mistaken for a gap — which would put a DISCONTINUITY between every clip.
-# Sized for any sane IP-camera GOP; at the old 15s target it changes nothing.
+# Sized for any sane IP-camera GOP; at the 15 s target it changes nothing.
 _KEYFRAME_SLACK_SECS = 4.0
 
 
@@ -251,8 +251,24 @@ def _sequence(rec_path: str, segs: list[Segment], nominal: float) -> tuple[int, 
         return cur[segs[0].file.name]
 
 
-def playlist(rec_path: str, since: datetime, uri_prefix: str = "segment/",
-             uri_suffix: str = "") -> str:
+def peak_bandwidth(rec_path: str, since: datetime, newest: int = 30) -> int | None:
+    """The highest bitrate, in bits per second, among the newest stored
+    segments from `since` — what an HLS pointer playlist's BANDWIDTH states (RFC
+    8216 4.3.4.2: the peak; Apple requires it). None when there is no footage."""
+    segs = [s for s in segments(rec_path) if s.end > since][-newest:]
+    if not segs:
+        return None
+    peak = 0
+    for seg in segs:
+        try:
+            if seg.duration > 0:
+                peak = max(peak, int(seg.file.stat().st_size * 8 / seg.duration))
+        except OSError:
+            continue
+    return peak or 1_000_000
+
+
+def playlist(rec_path: str, since: datetime, uri_prefix: str = "segment/") -> str:
     """The one seekable HLS playlist over the STORED segments from `since`
     onward — the files themselves, never a copy. Empty string when there's no
     footage. Callers pass `since = now - retention` to get the WHOLE window as a
@@ -313,9 +329,9 @@ def playlist(rec_path: str, since: datetime, uri_prefix: str = "segment/",
         if i == 0 or new_run:
             lines.append(f"#EXT-X-PROGRAM-DATE-TIME:{seg.start.isoformat()}")
         lines.append(f"#EXTINF:{seg.duration:.3f},")
-        # uri_suffix carries the edge_id query onto every segment URI, so the
-        # player (hls.js AND native HLS) authenticates each segment fetch too.
-        lines.append(f"{uri_prefix}{seg.file.name}{uri_suffix}")
+        # Relative: the player resolves it against the playlist's own address,
+        # so it carries the playback session's key (in that path) by itself.
+        lines.append(f"{uri_prefix}{seg.file.name}")
     # No EXT-X-ENDLIST — see the docstring: the list must stay open so players
     # keep reloading it and pick up footage recorded from here on.
     return "\n".join(lines) + "\n"

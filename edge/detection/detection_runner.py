@@ -5,7 +5,9 @@ import threading
 import time
 from datetime import datetime
 
+from common import ai_switch
 from common.zone_resolver import ZoneResolver
+from config import scene_rules
 from config.settings import settings
 from detection.detection_buffer import DetectionBuffer
 from detection.yolo_detector import YOLODetector
@@ -31,6 +33,12 @@ class DetectionRunner:
       - Cameras due at the same moment share ONE GPU call (up to the engine's
         batch size) — fewer launches and copies than one call per camera
       - Record latency for the metrics dashboard
+
+    Two readers, two gates. The AI's chain (tracking, pose, the rules) reads
+    detection_buffer only while the AI runs; person-triggered recording reads
+    its own copy (presence_buffer) whenever recording may look for people —
+    also with the AI switched off by the operator, when the detector runs for
+    the recorder alone (common/ai_switch.py; owner, 2026-11-30).
     """
 
     def __init__(
@@ -38,15 +46,26 @@ class DetectionRunner:
         frame_buffer: FrameBuffer,
         detection_buffer: DetectionBuffer,
         metrics_registry=None,
+        gate=None,
+        presence_buffer: DetectionBuffer | None = None,
+        presence_gate=None,
     ) -> None:
         self._frame_buffer = frame_buffer
         self._detection_buffer = detection_buffer
-        # Drawn IGNORE regions (a TV, a monitor wall, a framed photo, a mirror):
-        # a "person" whose FOOT point lands in one is dropped HERE, at the source,
-        # so it never becomes a track, a recording, a visitor snapshot or any
-        # event — one mechanism protecting the whole chain. Opt-in (no ignore
-        # zone drawn = no effect); foot-point, so a real person standing in FRONT
-        # of a wall screen is untouched.
+        # May the AI watch right now (common/ai_switch.py)? The replay tool
+        # passes its own, always on: it runs without an account.
+        self._gate = gate or ai_switch.running
+        # The recorder's copy of every detection, and whether recording may
+        # look for people (a care recipient signed in, the AI on or off).
+        # None = no recorder (the replay tool).
+        self._presence = presence_buffer
+        self._presence_gate = presence_gate or ai_switch.recording
+        self._watching = True                      # this pass feeds the AI's chain
+        # Zones marked IGNORE (a TV, a monitor wall, a framed photo, a mirror):
+        # a "person" drawn inside one is dropped HERE, at the source, so it never
+        # becomes a track, a recording, a snapshot or any event — one mechanism
+        # protecting the whole chain. Opt-in (no ignored zone = no effect); a
+        # real person in FRONT of a screen or mirror is kept (ZoneResolver.excludes).
         self._zones = ZoneResolver()
         self._metrics = (
             metrics_registry.get_or_create("detection")
@@ -105,6 +124,16 @@ class DetectionRunner:
     # ---- loop --------------------------------------------------------
     def _run(self) -> None:
         while self._running:
+            self._watching = self._gate()
+            if not self._watching and not (self._presence is not None
+                                           and self._presence_gate()):
+                # Nobody signed in (common/ai_switch.py): nothing is analysed,
+                # so tracking, pose, the rules and person-triggered recording
+                # all go quiet. Cameras and live view are untouched. With the
+                # AI only switched off by the operator the loop goes on, for
+                # the recorder alone (_detect_group).
+                time.sleep(0.5)
+                continue
             try:
                 wait = self._process_all_frames()
             except Exception:
@@ -127,11 +156,9 @@ class DetectionRunner:
         if not frames:
             return 0.1
         # Detection runs on EVERY camera: it is the cheap "person present?" signal
-        # that (a) drives per-camera recording (RecordingController) and (b) lets
-        # the system (re)find the recipient on whichever camera they are on. So
-        # does tracking downstream; the GPU is saved instead by pose being
-        # target-only, ReID verifying only the locked track, and an EMPTY camera
-        # being checked at the idle rate.
+        # that (a) drives per-camera recording (RecordingController) and (b) feeds
+        # tracking, pose and the rules for everyone it finds. The GPU is saved by
+        # an EMPTY camera being checked at the idle rate.
         now = time.monotonic()
         size = max(1, self._detector.max_batch) if self._batching else 1
         # With room in the batch, a camera that is due within a few tens of ms
@@ -184,7 +211,10 @@ class DetectionRunner:
             if self._metrics:
                 self._metrics.record(per_frame)
             result = self._drop_excluded(result)
-            self._detection_buffer.update(result)
+            if self._presence is not None:
+                self._presence.update(result)      # recording: the AI on or off
+            if self._watching:
+                self._detection_buffer.update(result)   # the AI's chain
             self._frames_processed += 1
             self._detections_generated += len(result.detections)
             self._last_inference_time = clock.now()
@@ -197,13 +227,17 @@ class DetectionRunner:
         self._next_due[camera_id] = done + self._interval(camera_id, done)
 
     def _drop_excluded(self, result):
-        """Remove person boxes whose FOOT point falls in a drawn ignore zone —
-        the single, source-level place a TV/photo/mirror region is masked from
-        every downstream consumer. No zones drawn -> returns the result
-        unchanged (the common case, and a cheap cached lookup)."""
+        """The single, source-level filter every downstream consumer sees:
+        a box below this camera's person bar for its scene (the day or the
+        night rule set — config/scene_rules.py; the detector returns down to
+        the lower of the two) and a box inside a zone marked "Ignore" (a TV, a
+        photo, a mirror — ZoneResolver.excludes) are removed. No zones drawn
+        and the day bar -> returns the result unchanged (the common case)."""
+        bar = scene_rules.for_camera(result.camera_id).detection_confidence_threshold
         kept = [d for d in result.detections
-                if not self._zones.is_excluded(
-                    result.camera_id, (d.bbox.x1 + d.bbox.x2) / 2.0, d.bbox.y2)]
+                if d.confidence >= bar
+                and not self._zones.excludes(result.camera_id, d.bbox.x1, d.bbox.y1,
+                                             d.bbox.x2, d.bbox.y2)]
         if len(kept) != len(result.detections):
             result.detections = kept
         return result

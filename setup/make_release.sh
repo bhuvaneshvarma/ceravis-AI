@@ -59,12 +59,12 @@
 #                    allows (otherwise the ones already released stay — a new
 #                    upload on PyPI never slips an untested version into a release)
 #   --allow-dirty    build even with uncommitted changes (they are NOT included)
-#   --from REF       build REF (e.g. prod_ceravis1.1) exactly as committed — its
+#   --from REF       build REF (e.g. prod_ceravis2.0) exactly as committed — its
 #                    code AND its own release tooling — from a temporary read-only
 #                    checkout: no branch switch here, and a branch checked out in
 #                    another worktree is no obstacle
 #
-# Run:  bash setup/make_release.sh --from prod_ceravis1.1 [--usb E:/]
+# Run:  bash setup/make_release.sh --from prod_ceravis2.0 [--usb E:/]
 # =============================================================
 set -euo pipefail
 

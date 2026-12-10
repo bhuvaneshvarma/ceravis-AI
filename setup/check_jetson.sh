@@ -105,7 +105,7 @@ fi
 # ---- 6. Python runtime deps -------------------------------------
 echo "-- python runtime deps (pip)"
 for mod in fastapi uvicorn pydantic pydantic_settings websockets \
-           requests faiss scipy pycuda; do
+           requests scipy pycuda; do
     if "$PY" -c "import $mod" 2>/dev/null; then
         ok "$mod"
     else
@@ -153,7 +153,7 @@ if [ -n "${HOT:-}" ]; then
 fi
 OC=$(cat /sys/class/hwmon/hwmon*/oc*_event_cnt 2>/dev/null | awk '{s+=$1} END {print s+0}')
 if [ "${OC:-0}" -gt 0 ]; then
-    warn "$OC over-current events since boot" "the board slowed itself: check the 19 V adapter, or use the 25W mode"
+    warn "$OC over-current events since boot" "the board slowed itself: check the 19 V adapter; set the 15W mode: sudo bash setup/tune_os.sh"
 else
     ok "no over-current events since boot"
 fi

@@ -9,11 +9,11 @@ just drains confirmations:
   1. confirm_fall() returns True once per fall (one-shot) and enforces the
      per-track cooldown window.
   2. A confirmation fires even if the person has already gotten back up by
-     this 1 Hz tick — a fall the CR recovered from is still a fall.
+     this 1 Hz tick — a fall the person recovered from is still a fall.
+  3. A person lost from view while down (PostureTracker.check_vanished) is
+     marked at the start of each tick and drained the same way.
 
-Scans ALL tracked persons deliberately (not just the recipient): visitor
-falls are detected and logged locally; the cloud publisher's recipient
-gate decides what is forwarded.
+Scans EVERY tracked person on every camera: a fall by anyone is an alert.
 """
 
 import logging
@@ -33,6 +33,9 @@ class FallRule:
     def evaluate(self, ctx: RuleContext) -> list[Event]:
         events: list[Event] = []
         now = clock.now()
+        # A person the detector lost from view while down is marked first, so
+        # the loop below drains it like any other fall.
+        ctx.posture_tracker.check_vanished(now)
 
         for camera_id, per_track in ctx.postures.get_all().items():
             for track_id, rec in per_track.items():
@@ -40,20 +43,20 @@ class FallRule:
                     continue
                 if not ctx.posture_tracker.confirm_fall(camera_id, track_id):
                     continue
-                identity = ctx.identities.get(camera_id, track_id)
                 events.append(
                     Event(
                         event_id=str(uuid.uuid4()),
                         event_type="fall",
                         camera_id=camera_id,
                         room_name="",   # filled by EventEnricher (camera config)
-                        recipient_id=identity.recipient_id if identity else None,
                         timestamp=now.isoformat(),
                         track_id=track_id,   # lets the enricher resolve area + box
+                        below_standing=ctx.posture_tracker.fall_drop(camera_id, track_id),
                     )
                 )
                 logger.warning(
-                    "FALL camera=%s track=%s torso=%.0fdeg",
+                    "FALL camera=%s track=%s torso=%.0fdeg way=%s",
                     camera_id, track_id, rec.torso_angle_deg,
+                    ctx.posture_tracker.fall_way(camera_id, track_id) or "?",
                 )
         return events

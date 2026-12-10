@@ -4,9 +4,10 @@
 #
 #   1. boot WITHOUT the desktop   the CPU and GPU share 8 GB; the desktop
 #                                 holds ~0.5-1 GB for a screen nobody watches
-#   2. power mode                 POWER_MODE (default 25W — the bench saw
-#                                 over-current warnings above it; set
-#                                 POWER_MODE=MAXN_SUPER only after a clean
+#   2. power mode                 POWER_MODE (default 15W, owner 2026-11-29:
+#                                 the bench counted ~10,800 over-current
+#                                 events in 3 days at 25W — the board slowing
+#                                 itself; a higher mode only after a clean
 #                                 load test: no over-current, < 85 °C)
 #   3. fan profile "cool"         the fan reacts earlier, the board stays cooler
 #   4. hold the NVIDIA packages   an apt upgrade must never replace TensorRT
@@ -31,7 +32,7 @@
 # The desktop and power-mode changes take effect at the next boot.
 set -euo pipefail
 
-POWER_MODE="${POWER_MODE:-25W}"
+POWER_MODE="${POWER_MODE:-15W}"
 HEADLESS="${HEADLESS:-1}"
 
 echo "== [1/7] boot target =="

@@ -13,8 +13,8 @@ from config.settings import resolve_path
 # NB: we deliberately do NOT `import pycuda.autoinit`. autoinit creates a CUDA
 # context bound to the importing (main) thread; that context is not current on
 # any other thread, so using an engine from a background worker thread raises
-# "invalid device context - no currently active context". Detection, pose,
-# ReID and the enrollment worker each run in their own thread, so instead we
+# "invalid device context - no currently active context". Detection and pose
+# each run in their own thread, so instead we
 # retain the device's PRIMARY context (shareable across threads) and push/pop
 # it around every CUDA call — see `_cuda_context()` and the push/pop guards.
 try:
@@ -31,8 +31,8 @@ logger = logging.getLogger("detection")
 
 # Process-wide CUDA primary context, created once and shared by every engine
 # on every thread. Unlike a context made with Device.make_context(), the
-# primary context can be current on multiple threads at once, so detection,
-# pose and ReID can run concurrently on their own streams.
+# primary context can be current on multiple threads at once, so detection
+# and pose can run concurrently on their own streams.
 _CUDA_CTX = None
 _CUDA_CTX_LOCK = threading.Lock()
 
@@ -56,7 +56,7 @@ class TensorRTEngine:
       - Single execution context (no per-frame alloc)
       - Pinned host buffers (faster H2D / D2H)
       - Pre-allocated output reshape views
-      - Reusable for YOLO, Pose, OSNet ReID
+      - Reusable for YOLO detection and pose
       - Batches: an engine built with a dynamic batch dimension runs up to
         `max_batch` samples in one call (`infer` with a leading batch axis);
         buffers are sized for that batch once. A fixed-batch engine — or
@@ -101,8 +101,8 @@ class TensorRTEngine:
 
         # Deserialize, create the execution context, the stream and all device
         # buffers under an active CUDA context. push/pop keeps construction
-        # valid regardless of which thread builds the engine (the enrollment
-        # worker and ReID runner build theirs off the main thread).
+        # valid regardless of which thread builds the engine (a runner may
+        # build its own off the main thread).
         self._cuda_ctx = _cuda_context()
         self._cuda_ctx.push()
         try:

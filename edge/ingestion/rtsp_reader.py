@@ -460,7 +460,7 @@ class RTSPReader:
         reconnect_delay = settings.reconnect_delay_secs
         # target_fps <= 0 => UNCAPPED: drain the decoder at the camera's native
         # rate and publish every frame to the latest-frame buffer, so consumers
-        # (detection/pose/reid) always see the freshest frame and motion is
+        # (detection/pose) always see the freshest frame and motion is
         # smooth. Decimating capture below native never helps latency — both
         # backends already hand back only the newest frame (GStreamer appsink
         # drop / FFmpeg BUFFERSIZE=1) — it only makes movement choppy. A positive

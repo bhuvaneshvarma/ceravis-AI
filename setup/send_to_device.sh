@@ -34,7 +34,7 @@
 #   --start      start the install of the folder already on the device (after a
 #                connection that closed at step 3); shows it if it already runs
 #   --code [REF] TESTING: send only the committed code of REF (default
-#                prod_ceravis1.1) — a few MB — into ~/CERAVIS/patch on the
+#                prod_ceravis2.0) — a few MB — into ~/CERAVIS/patch on the
 #                device, with the newest folder installer, and install again.
 #                The release already there (models, packages) is reused, so a
 #                fix travels in seconds. The delivered folder, patch included,
@@ -46,7 +46,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PC="${CERAVIS_PC_DIR:-$HOME/.ceravis}"
 OUT="${CERAVIS_DIST:-$REPO/dist}/CERAVIS"
 MAX_TRIES=20
-TARGET=""; KEY=""; MODE=install; REF=prod_ceravis1.1
+TARGET=""; KEY=""; MODE=install; REF=prod_ceravis2.0
 while [ $# -gt 0 ]; do
     case "$1" in
         --key) KEY="$2"; shift 2 ;;

@@ -15,8 +15,8 @@ venv, just to export YOLO weights to ONNX.
 
 ## Stack
 
-FastAPI · TensorRT FP16 (YOLO detect + pose, OSNet ReID) · clean-room BoT-SORT
-(Kalman + appearance, torch-free) · FAISS · OpenCV+GStreamer (hardware decode
+FastAPI · TensorRT FP16 (YOLO detect + pose) · clean-room BoT-SORT (Kalman on
+box movement, torch-free) · OpenCV+GStreamer (hardware decode
 w/ software fallback) · SQLite (offline buffer) · HTTPS → CERAVIS app server
 (every call signed with the device's own key, no API key on the wire — see
 CLAUDE.md "Every app-server call is signed") · systemd.
@@ -41,15 +41,13 @@ edge/
   detection/      YOLO TRT (batched across cameras) + buffer + runner + engine wrapper
   tracking/       clean-room BoT-SORT (kalman/matching) + buffers + runner
   pose/           YOLO-Pose TRT + posture/fall classifier + runner
-  reid/           OSNet TRT + FAISS hybrid gallery + target-lock manager + runner
-  rules/          Fall / posture / spatial rule engine
+  rules/          Fall / stillness / posture / location / person-moving rules, for everyone
   events/         In-process bus + enricher + SQLite writer
   alerts/         cloud_alert_publisher (HTTPS app server)
   integration/    CERAVIS app-server client: signed sign-in, unassign and data calls
   storage/        SQLite wrapper + EventStore + cloud outbox
   bootstrap/      Pipeline assembly (build/start/stop) — keeps main.py thin
   monitoring/     Pipeline metrics + board health (temperature, power, over-current)
-  enrollment/     Per-recipient folder mgmt
   static/         /ui pages (welcome = first-run status, login, live, cameras, zones)
   VERSION         The release version — the one place it is written
   infra/env/jetson.env       Every tunable, documented; only overrides are active
@@ -64,8 +62,10 @@ setup/
   make_release.sh   Build the release folder dist/CERAVIS on the PC (or a USB stick)
   send_to_device.sh Send it to a device over the network and install — no monitor
   lib.sh            The layout + the one way to install units / sudoers
+  setup.sh          DEVELOPMENT: set up a git clone in place
   install_*.sh, export_*.sh, check_jetson.sh   the steps both use
-cloud/            The frp tunnel client
+tests/            python tests/run_all.py — every test, each in its own data folder
+cloud/            The frp tunnel client (+ the cloud server files, dev branch)
 ```
 
 ## Install a device (production)
@@ -101,6 +101,4 @@ Logs:        journalctl -u ceravis -f
 sudo bash /opt/ceravis/current/setup/update.sh ceravis-edge-<version>.tar.gz
 sudo bash /opt/ceravis/current/setup/update.sh --rollback      # back one version
 ```
-This is the PRODUCTION branch (prod_ceravis2.0). Development, tests, the test
-pages and the cloud-server files live on dev_ceravis2.0; the 1.1 code (ReID,
-face recognition, the fleet agent) on dev_ceravis1.1.
+A development clone (setup/setup.sh) updates with `bash setup/upgrade.sh`.

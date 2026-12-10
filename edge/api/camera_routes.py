@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from api import ptz_control
-from api.control_auth import canon, check_edge_id, field
+from api.control_auth import authorize, canon, field
 from common import clock
 from common.rtsp import normalize_rtsp_url
 from config.camera_config import CameraConfig
@@ -140,11 +140,29 @@ def _set_links(request: Request, camera: Camera) -> None:
     camera.hls_url = camera.hls_url or ""
 
 
+def _use_device_login(camera: Camera) -> None:
+    """A camera found by the scan and connected with the device's own camera
+    login (no login typed, none in its URL): the login goes back into its URLs
+    and its ONVIF record here, on the device — the browser never had it."""
+    from api.discovery_routes import device_login
+    from onvif.client import with_credentials
+    login = device_login()
+    if not (login and camera.onvif_xaddr and not camera.onvif_username
+            and "@" not in camera.rtsp_url):
+        return
+    user, password = login
+    camera.rtsp_url = with_credentials(camera.rtsp_url, user, password)
+    if camera.ai_rtsp_url and "@" not in camera.ai_rtsp_url:
+        camera.ai_rtsp_url = with_credentials(camera.ai_rtsp_url, user, password)
+    camera.onvif_username, camera.onvif_password = user, password
+
+
 @router.post("")
 def create_camera(camera: Camera, request: Request):
     if camera_config.get_by_id(camera.camera_id):
         raise HTTPException(
             409, f"This room already has a camera ({camera.camera_id}).")
+    _use_device_login(camera)
     _normalize_urls(camera)
     _enrich_device_info(camera)
     _set_links(request, camera)
@@ -210,7 +228,7 @@ def _duration_ms(body: dict) -> int:
 
 
 @router.post("/ptz")
-def ptz_by_label(body: dict):
+def ptz_by_label(body: dict, request: Request):
     """
     Pan/tilt ONE camera by its CameraName label — the cloud control call.
 
@@ -226,15 +244,16 @@ def ptz_by_label(body: dict):
                          first move of this override, and forget it. Idempotent:
                          a camera already home answers "unchanged".
 
-    zoom is not accepted (client-side digital zoom). Auth = the edgeId match
-    (api/control_auth): the request must carry THIS device's edge_id.
+    zoom is not accepted (client-side digital zoom). Auth = api/control_auth
+    authorize: THIS device's edge_id, and a `ptz` token for this camera —
+    always, whatever ACCESS_TOKENS says (or the device's own console sign-in).
     """
     body = body or {}
     req_id = str(field(body, "edgeId", "edge_id", default="")).strip()
     label = str(field(body, "cameraLabel", "camera_label", "cameraNumber",
                       default=""))
     try:
-        check_edge_id(req_id)
+        authorize(request.scope, "ptz", req_id, label)
     except HTTPException as exc:
         ptz_control.log(False, label, f"rejected: {exc.detail}", exc.status_code)
         raise
@@ -399,9 +418,10 @@ def camera_control(body: dict, request: Request):
     cloud-driven twin of PTZ and recording playback (the three old per-id
     endpoints folded into one). Body (camelCase or snake_case):
         { "edgeId": "<edge_id>", "cameraLabel": "KITCHEN", "action": "restart" }
-    action ∈ start | stop | restart. Auth = the edgeId match (api/control_auth):
-    the request must carry THIS device's edge_id — the SAME one rule PTZ and
-    playback use. Every hit (and rejection) lands on the sync console.
+    action ∈ start | stop | restart. Auth = api/control_auth authorize: THIS
+    device's edge_id and a `control` token for this camera — always, used once
+    (or the device's own console sign-in). Every hit (and rejection) lands on
+    the sync console.
     """
     body = body or {}
     req_id = str(field(body, "edgeId", "edge_id", default="")).strip()
@@ -409,7 +429,7 @@ def camera_control(body: dict, request: Request):
     label = str(field(body, "cameraLabel", "camera_label", "cameraNumber",
                       default=""))
     try:
-        check_edge_id(req_id)
+        authorize(request.scope, "control", req_id, label, once=True)
     except HTTPException as exc:
         call_log.record("camera-control", False, direction="in", status=exc.status_code,
                         label=f"{canon(label)} {action or '?'} rejected: {exc.detail}")

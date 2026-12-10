@@ -21,6 +21,9 @@ instant we report lines up with the time painted into the pixels:
                  within the retention window — the still equivalent of seeking
                  the playback timeline. Only exists where footage exists (we
                  record on person-detection), so an empty stretch has no still.
+                 Where a file's video stops short of the time the index gives
+                 it, the nearest real frame (at most _NEAREST_SECS away) is
+                 returned with ITS time, so deltaMs says how far it is.
 
 No parallel state is introduced: the live tier reuses the ingestion FrameBuffer
 and the shared common.rtsp one-shot grab; the recording tier reuses
@@ -31,7 +34,7 @@ builds the playlist, so a still and the timeline can never disagree.
 import logging
 import subprocess
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from common import clock
 from config.settings import settings
@@ -103,12 +106,14 @@ def live_snapshot(camera, frame_buffer, *, mediamtx_active: bool,
                 "live", int(w), int(h))
 
 
-def _segment_covering(camera, ts: datetime):
-    """The stored segment whose [start, end) contains `ts`, or None."""
-    for seg in recording_index.segments(record_path_name(camera)):
+def _covering(camera, ts: datetime):
+    """The stored segment whose [start, end) contains `ts`, and the one after
+    it — (None, None) when no footage covers `ts`."""
+    segs = recording_index.segments(record_path_name(camera))
+    for i, seg in enumerate(segs):
         if seg.start <= ts < seg.end:
-            return seg
-    return None
+            return seg, (segs[i + 1] if i + 1 < len(segs) else None)
+    return None, None
 
 
 def _jpeg_dims(jpeg: bytes) -> tuple[int, int]:
@@ -126,35 +131,81 @@ def _jpeg_dims(jpeg: bytes) -> tuple[int, int]:
     return 0, 0
 
 
-def archive_snapshot(camera, ts: datetime, quality: int = 80) -> Snap:
-    """A frame-accurate JPEG at a PAST instant, decoded from the stored segment
-    that covers it. Raises SnapshotError if no footage covers `ts` (an empty
-    stretch — nobody was present) or ffmpeg is unavailable.
+# The index times a file by the clock (until the next one starts, or its last
+# write); the video inside can stop short of that, jump while the camera drops,
+# or still be being written. For an instant in such a hole the nearest real
+# frame is returned, at most this far from it, with its own time.
+_NEAREST_SECS = 2.0
+NO_FOOTAGE = "no footage recorded at that instant"
+NO_PICTURE = "no picture recorded at that instant"
+NO_FFMPEG = "archive snapshots are not available on this device"
 
-    The returned Snap.time IS the requested `ts`: output-seek lands on the frame
-    at that instant, so the reported time and the requested time are the same —
-    the exact-match guarantee for a past moment."""
-    seg = _segment_covering(camera, ts)
-    if seg is None:
-        raise SnapshotError("no footage recorded at that instant")
-    offset = max(0.0, (ts - seg.start).total_seconds())
-    # Output-seek (-ss AFTER -i) is frame-accurate: it decodes the (short, 15s)
-    # segment to `offset` and emits exactly that frame, so the still lands on the
-    # requested instant, not the nearest prior keyframe. One MJPEG frame to
-    # stdout — no temp file, no re-encode of anything else.
-    q = max(2, min(31, round(31 - (int(quality) / 100.0) * 29)))  # 0-100 -> ffmpeg 31..2
+
+def _frame_at(path, offset: float, q: int) -> bytes:
+    """One JPEG `offset` seconds into the file; b"" when it holds no frame
+    there. ffmpeg's own words go to the device log, never to the caller."""
     cmd = [settings.ffmpeg_binary, "-v", "error", "-nostdin",
-           "-i", str(seg.file), "-ss", f"{offset:.3f}",
+           "-i", str(path), "-ss", f"{offset:.3f}",
            "-frames:v", "1", "-q:v", str(q), "-f", "mjpeg", "pipe:1"]
     try:
         out = subprocess.run(cmd, capture_output=True, timeout=20)
     except FileNotFoundError:
-        raise SnapshotError("ffmpeg not available for archive snapshots")
+        raise SnapshotError(NO_FFMPEG) from None
     except subprocess.SubprocessError as exc:
-        raise SnapshotError(f"ffmpeg failed: {exc}")
+        logger.warning("archive snapshot: ffmpeg failed on %s: %s", path.name, exc)
+        return b""
     if out.returncode != 0 or not out.stdout:
-        raise SnapshotError((out.stderr or b"ffmpeg produced no frame")
-                            .decode("utf-8", "replace").strip()[:200]
-                            or "ffmpeg produced no frame")
-    w, h = _jpeg_dims(out.stdout)
-    return Snap(out.stdout, ts, "recording", w, h)
+        logger.debug("archive snapshot: no frame %.3fs into %s (rc %s): %s", offset, path.name,
+                     out.returncode, (out.stderr or b"").decode("utf-8", "replace").strip()[-200:])
+        return b""
+    return out.stdout
+
+
+def _video_secs(path) -> float | None:
+    """How many seconds of media the file really holds (ffprobe), or None."""
+    try:
+        out = subprocess.run([settings.ffmpeg_binary.replace("ffmpeg", "ffprobe"), "-v", "error",
+                              "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                             capture_output=True, text=True, timeout=10)
+        return float(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def archive_snapshot(camera, ts: datetime, quality: int = 80) -> Snap:
+    """A frame-accurate JPEG at a PAST instant, decoded from the stored segment
+    that covers it. Raises SnapshotError — with a fixed sentence, never
+    ffmpeg's text — when no footage covers `ts` (NO_FOOTAGE: an empty stretch,
+    nobody was present), when no frame lies within _NEAREST_SECS of it
+    (NO_PICTURE), or when ffmpeg is unavailable (NO_FFMPEG).
+
+    Snap.time is the instant the frame represents: the requested `ts` when the
+    file holds a frame there (output-seek lands on it, not on the prior
+    keyframe); otherwise the time of the nearest real frame — this file's last,
+    or the next file's first."""
+    seg, after = _covering(camera, ts)
+    if seg is None:
+        raise SnapshotError(NO_FOOTAGE)
+    q = max(2, min(31, round(31 - (int(quality) / 100.0) * 29)))  # 0-100 -> ffmpeg 31..2
+    offset = max(0.0, (ts - seg.start).total_seconds())
+    # Output-seek (-ss AFTER -i) is frame-accurate: it decodes the (short)
+    # segment to `offset` and emits exactly that frame. One MJPEG frame to
+    # stdout — no temp file, no re-encode of anything else.
+    tries = [(seg.file, offset, ts)]
+    real = _video_secs(seg.file)
+    if real is not None and real - 0.2 < offset:          # past the video it holds
+        tries.append((seg.file, max(0.0, real - 0.2), seg.start + timedelta(seconds=max(0.0, real - 0.2))))
+    if after is not None:
+        tries.append((after.file, 0.0, after.start))
+    first, *nearest = tries
+    for path, off, at in [first, *sorted(nearest, key=lambda t: abs((t[2] - ts).total_seconds()))]:
+        if abs((at - ts).total_seconds()) > _NEAREST_SECS:
+            continue
+        jpeg = _frame_at(path, off, q)
+        if jpeg:
+            w, h = _jpeg_dims(jpeg)
+            return Snap(jpeg, at, "recording", w, h)
+    logger.info("archive snapshot: %s %s: no frame within %.0f s (file %s, %s s of video for %.2f s)",
+                getattr(camera, "camera_id", "?"), ts.isoformat(), _NEAREST_SECS,
+                seg.file.name, "?" if real is None else f"{real:.2f}", seg.duration)
+    raise SnapshotError(NO_PICTURE)

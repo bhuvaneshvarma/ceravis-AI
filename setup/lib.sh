@@ -51,7 +51,7 @@ EDGE_DIR="$CERAVIS_ROOT/edge"
 # The secret files the app reads as systemd credentials (pydantic secrets_dir:
 # the file name is the setting name). edge_id: the device's routing address,
 # stored by setup/sync_edge_id.sh.
-CREDENTIALS=(ceravis_api_key edge_id)
+CREDENTIALS=(ceravis_api_key edge_id camera_username camera_password tapo_password fms_hmac_secret)
 
 # The fleet agent this repository used to ship (enroll + heartbeat) is REMOVED
 # (owner, 2026-11-23; another agent comes from the devops team). A device that

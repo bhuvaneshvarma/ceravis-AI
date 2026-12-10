@@ -17,63 +17,6 @@
                   border-radius: 10px; margin-bottom: 10px; }
   .checklist div { display: flex; gap: 9px; align-items: center; padding: 5px 0;
                    font-size: 13px; }
-  .enroll-tabs { display: flex; gap: 6px; margin: 14px 0 12px; }
-  .etab { flex: 1; padding: 8px; border-radius: 8px; cursor: pointer;
-          background: var(--panel-2); border: 1px solid var(--line);
-          color: var(--muted); font-size: 12.5px; font-weight: 600; }
-  .etab.active { background: rgba(46,158,143,.1); border-color: var(--teal-dim);
-                 color: var(--teal-dim); }
-  .enroll-status { font-size: 12.5px; }
-  .ectx { font-size: 12.5px; color: var(--muted); background: rgba(59,130,196,.07);
-          border: 1px solid var(--line-soft); border-radius: 9px;
-          padding: 9px 12px; margin: 12px 0; }
-  .frame-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
-                gap: 6px; margin-top: 8px; }
-
-  .enroll-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; align-items: start; }
-  @media (max-width: 1000px) { .enroll-grid { grid-template-columns: 1fr; } }
-
-  #en-frames { max-height: 262px; overflow-y: auto; padding: 4px; border: 1px solid var(--line-soft);
-               border-radius: 10px; background: var(--panel-2); }
-  .en-live-stage video { max-height: 320px; }
-  .frame-grid img { width: 100%; aspect-ratio: 3/4; object-fit: cover;
-                    border-radius: 6px; border: 1px solid var(--line); }
-  .frame-cell { position: relative; }
-  .frame-cell .flabel { position: absolute; left: 3px; bottom: 3px; font-size: 9.5px;
-                        background: rgba(0,0,0,.72); color: #fff; padding: 1px 5px;
-                        border-radius: 5px; }
-  /* the cross on a picture, and the note that asks before deleting it */
-  .frame-cell .fdel { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px;
-                      padding: 0; border: 0; border-radius: 50%; cursor: pointer;
-                      background: rgba(15,23,42,.78); color: #fff; font-size: 14px;
-                      line-height: 20px; text-align: center; }
-  .frame-cell .fdel:hover, .frame-cell .fdel:focus-visible { background: #e11d48; }
-  .frame-cell.sel img { outline: 2px solid #e11d48; outline-offset: 1px; }
-  .frame-pop { position: fixed; z-index: 450; width: 216px; padding: 11px 12px 10px;
-               background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-               box-shadow: var(--shadow-lg); font-size: 12.5px; }
-  .frame-pop::before { content: ""; position: absolute; left: var(--ax, 50%); width: 10px;
-               height: 10px; background: var(--panel); border: 1px solid var(--line);
-               border-right: 0; border-bottom: 0; transform: translateX(-50%) rotate(45deg); }
-  .frame-pop.below::before { top: -6px; }
-  .frame-pop.above::before { bottom: -6px; transform: translateX(-50%) rotate(225deg); }
-  .frame-pop-t { font-weight: 700; color: var(--navy); }
-  .frame-pop-s { color: var(--muted); margin-top: 3px; line-height: 1.45; }
-  .frame-pop-a { display: flex; justify-content: flex-end; gap: 7px; margin-top: 10px; }
-  .en-live-stage { position: relative; background: #000; border-radius: 10px;
-                   overflow: hidden; margin-top: 8px; border: 1px solid var(--line); }
-  .en-live-stage video { width: 100%; display: block; min-height: 120px;
-                         aspect-ratio: 16/9; object-fit: contain; background: #000; }
-  .en-live-nosig { position: absolute; inset: 0; display: flex; align-items: center;
-                   justify-content: center; font-size: 12.5px; color: var(--muted); }
-  .btn-capture { background: #e11d48; border-color: #e11d48; color: #fff; }
-  .btn-capture:hover { background: #be123c; border-color: #be123c; }
-  .cov-head { font-size: 11.5px; margin-top: 10px; }
-  .cov-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-top: 6px; }
-  .cov-cell { padding: 7px 9px; border-radius: 8px; font-size: 11.5px; cursor: pointer;
-              border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
-  .cov-cell.on { border-color: var(--teal-dim); background: rgba(46,158,143,.1); color: var(--teal-dim); }
-  .cov-cell.next { border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal-dim) inset; }
   .rec-head { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
   .rec-avatar { width: 58px; height: 58px; border-radius: 14px; flex: 0 0 auto;
                 display: flex; align-items: center; justify-content: center;
@@ -147,7 +90,7 @@
   <div class="page-head">
     <h1>Device setup</h1>
     <div class="sub">Onboard this care recipient: recipient &rarr; cameras &rarr;
-      room zones &rarr; enrollment. Everything saves to the device as you go.</div>
+      room zones. Everything saves to the device as you go.</div>
     <div class="ph-actions">
       <button type="button" class="ph-remove" id="r-remove-btn" hidden
               aria-label="Remove care recipient"
@@ -166,7 +109,8 @@
     <div class="card accent-left accent-orange recipient-card">
       <h2>Care recipient</h2>
       <div class="hint mb">Your verified CERAVIS profile — registered as the care
-        recipient on this device. Face/body enrollment is the final step.</div>
+        recipient on this device. Falls and stillness are watched for everyone in
+        the home.</div>
       <div id="r-profile"></div>
     </div>
   </section>
@@ -176,93 +120,6 @@
 
   <!-- Room zones (shared zones-panel.js — same as the dedicated zones.html) -->
   <section id="step-4" hidden><div id="zone-root"></div></section>
-
-  <section id="step-5" hidden>
-    <div class="card enroll-card">
-      <h2>Face / body enrollment</h2>
-      <div class="hint mb">Pick a recipient below to enroll. Falls + posture work
-        without enrollment; enrollment adds <i>identity</i> (recipient vs others) and
-        needs the ReID engine — until it's built, media is stored and shows
-        <span class="pill pill-warn">pending_reid</span>, then embeds automatically.</div>
-      <table class="tbl"><tbody id="r-table-en"></tbody></table>
-
-      <div id="enroll-none" class="empty" style="padding:26px 20px">
-        <div class="empty-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></div>
-        <div class="empty-title">Pick a recipient above to enroll</div>
-        <div class="empty-sub">Add enrollment media — photos, a short video, or live capture —
-          so the system can recognize the recipient (media → embeddings → FAISS).</div>
-      </div>
-
-      <div id="enroll-panel" hidden>
-        <hr class="sep" />
-        <div class="row" style="justify-content:space-between">
-          <div>Enrolling: <b id="enroll-who">—</b></div>
-          <span class="pill pill-mute" id="enroll-state">—</span>
-        </div>
-        <div class="enroll-grid mt">
-          <div>
-            <div class="enroll-tabs">
-              <button class="etab active" data-tab="photos">A · Photos</button>
-              <button class="etab" data-tab="video">B · Video</button>
-              <button class="etab" data-tab="live">C · Live camera</button>
-            </div>
-
-            <div class="ectx" id="en-ctx"></div>
-
-            <div class="etab-body" data-body="photos">
-              <input type="file" id="en-photos" accept="image/*" multiple />
-              <button class="btn btn-ghost btn-sm mt" id="en-photos-go">Add photos</button>
-            </div>
-            <div class="etab-body" data-body="video" hidden>
-              <input type="file" id="en-video" accept="video/*" />
-              <button class="btn btn-ghost btn-sm mt" id="en-video-go">Add video</button>
-            </div>
-            <div class="etab-body" data-body="live" hidden>
-              <select id="en-cam"></select>
-              <div class="en-live-stage">
-                <video id="en-live-video"></video>
-                <div class="en-live-nosig" id="en-live-nosig">Connecting…</div>
-              </div>
-              <div class="row mt" style="gap:8px; align-items:center; flex-wrap:wrap">
-                <label class="f" style="margin:0">View</label>
-                <select id="en-view" style="width:auto">
-                  <option value="front">front</option><option value="back">back</option>
-                  <option value="left">left</option><option value="right">right</option>
-                </select>
-                <label class="f" style="margin:0">Posture</label>
-                <select id="en-posture" style="width:auto">
-                  <option value="standing">standing</option><option value="sitting">sitting</option>
-                  <option value="walking">walking</option><option value="turning">turning</option>
-                  <option value="bending">bending</option>
-                </select>
-                <button class="btn btn-sm btn-capture" id="en-capture">● Capture frame</button>
-                <span class="faint" id="en-capcount">0 captured</span>
-              </div>
-              <div id="en-grid"></div>
-              <button class="btn btn-ghost btn-sm mt" id="en-live-go">or auto-capture 4 s</button>
-            </div>
-
-            <div class="row mt" style="justify-content:space-between">
-              <button class="btn btn-primary" id="en-commit" disabled>Enroll &amp; save embeddings</button>
-              <span class="enroll-status" id="en-status"></span>
-            </div>
-          </div>
-          <div>
-            <div class="faint" style="font-size:11.5px;text-transform:uppercase;letter-spacing:1px">
-              Captured frames — review before enrolling</div>
-            <div class="frame-grid" id="en-frames">
-              <span class="faint" style="font-size:12.5px">No frames yet.</span>
-            </div>
-          </div>
-        </div>
-
-      <hr class="sep" />
-      <div class="row" style="justify-content:space-between; align-items:center">
-        <span class="faint" id="en-current">Pick a recipient above to enroll.</span>
-        <a class="btn btn-primary btn-sm" href="live.html">Finish — open Live Wall</a>
-      </div>
-    </div>
-  </section>
 
   <div class="wizard-actions">
     <button class="btn btn-ghost" id="w-back">&larr; Back</button>
@@ -278,10 +135,9 @@
 <script>
 
 const ACCOUNT = { verified: false, user: null };
-let pendingEnrollRid = null;
 
-const STEPS = ["Recipient", "Cameras", "Room zones", "Enrollment"];
-const SECTIONS = ["step-2", "step-3", "step-4", "step-5"];
+const STEPS = ["Recipient", "Cameras", "Room zones"];
+const SECTIONS = ["step-2", "step-3", "step-4"];
 let step = 1;
 let camPanel = null, zonePanel = null;
 
@@ -327,20 +183,20 @@ function show(n) {
   SECTIONS.forEach((id, i) =>
     document.getElementById(id).hidden = (i + 1) !== step);
   document.getElementById("w-back").style.visibility = step === 1 ? "hidden" : "visible";
-  document.getElementById("w-next").style.visibility = step === STEPS.length ? "hidden" : "visible";
+  document.getElementById("w-next").innerHTML =
+    step === STEPS.length ? "Finish &mdash; open Live Wall" : "Continue &rarr;";
   renderStepper();
-  if (step !== STEPS.length) stopEnrollPreview();
   if (camPanel && step !== 2) { camPanel.destroy(); camPanel = null; }
   if (zonePanel && step !== 3) { zonePanel.destroy(); zonePanel = null; }
   if (step === 1) initRecipient();
   if (step === 2 && !camPanel) camPanel = mountCameras(document.getElementById("cam-root"));
   if (step === 3 && !zonePanel) zonePanel = mountZones(document.getElementById("zone-root"));
-  if (step === 4) initEnroll();
 }
 document.getElementById("w-back").onclick = () => show(step - 1);
 document.getElementById("w-next").onclick = async () => {
   if (step === 2 && camPanel) await camPanel.syncCameras();   // saveCamera + top-right popup
   if (step === 3 && zonePanel) await zonePanel.finalize();
+  if (step === STEPS.length) { location.href = "live.html"; return; }
   show(step + 1);
 };
 
@@ -352,7 +208,6 @@ async function initRecipient() {
   const u = ACCOUNT.user;
   if (!u) {
     if (prof) prof.innerHTML = `<span class="faint">Sign in first.</span>`;
-    refreshRecipients();
     return;
   }
   const name = [u.firstName, u.lastName].filter(Boolean).join(" ") || u.email || "—";
@@ -376,7 +231,6 @@ async function initRecipient() {
     + profRow("Device ID", ACCOUNT.device_id || "—")
     + `</div>`;
   await ensureRecipient();
-  refreshRecipients();
 }
 
 // Remove the care recipient. A code sent to their email confirms it; the app
@@ -492,353 +346,7 @@ document.getElementById("r-remove-btn").onclick = () => {
 };
 
 async function ensureRecipient() {
-  try {
-    const r = await api("/api/v1/recipients", { method: "POST" });
-    pendingEnrollRid = pendingEnrollRid || (r && r.recipient_id) || null;
-  } catch (e) {  }
-}
-
-const ENROLL_PILL = {
-  ready: "pill-ok", processing: "pill-info", queued: "pill-info",
-  review: "pill-info", pending_reid: "pill-warn",
-  error: "pill-bad", none: "pill-mute",
-};
-async function refreshRecipients() {
-  const list = await api("/api/v1/recipients").catch(() => []);
-  const rows = (attr) => list.length === 0
-    ? `<tr><td class="faint">No recipients registered yet.</td></tr>`
-    : list.map(r => {
-        const st = (r.enrollment || {}).state || "none";
-        return `<tr>
-          <td><b>${r.full_name}</b><br><span class="faint">${r.recipient_id}</span></td>
-          <td><span class="pill ${ENROLL_PILL[st] || "pill-mute"}">${st}</span></td>
-          <td><button class="btn btn-ghost btn-sm" ${attr}="${r.recipient_id}">Enroll</button></td>
-        </tr>`;
-      }).join("");
-  const t1 = document.getElementById("r-table");
-  if (t1) t1.innerHTML = rows("data-enroll-nav");
-  const t2 = document.getElementById("r-table-en");
-  if (t2) t2.innerHTML = rows("data-enroll-sel");
-  document.querySelectorAll("[data-enroll-nav]").forEach(b =>
-    b.onclick = () => { pendingEnrollRid = b.dataset.enrollNav; show(4); });
-  document.querySelectorAll("[data-enroll-sel]").forEach(b =>
-    b.onclick = () => selectEnroll(b.dataset.enrollSel));
-}
-
-let enrollRid = null, enrollPoll = null, enrollPreview = null;
-const EN_MIN_FRAMES = 10;
-
-const ENROLL_VIEWS = ["front", "back", "left", "right"];
-const ENROLL_POSTURES = ["standing", "sitting"];
-function requiredCells() {
-  const cells = [];
-  ENROLL_VIEWS.forEach(v => ENROLL_POSTURES.forEach(p => cells.push(v + "/" + p)));
-  return cells;
-}
-function coverageCounts(m) {
-  const c = {};
-  (m.frames || []).forEach(f => { if (f.label) c[f.label] = (c[f.label] || 0) + 1; });
-  return c;
-}
-function coverage(m) {
-  const counts = coverageCounts(m);
-  const cells = requiredCells();
-  return { counts, cells, total: cells.length,
-           covered: cells.filter(c => (counts[c] || 0) > 0).length,
-           next: cells.find(c => (counts[c] || 0) === 0) };
-}
-function selectCell(cell) {                  // "front/sitting"
-  const [v, p] = cell.split("/");
-  document.getElementById("en-view").value = v;
-  document.getElementById("en-posture").value = p;
-}
-function renderGrid(m) {
-  const grid = document.getElementById("en-grid");
-  const { counts, cells, covered, total, next } = coverage(m);
-  grid.innerHTML =
-    `<div class="cov-head faint">Pose coverage ${covered}/${total}`
-    + (next ? ` — next: <b>${next.replace("/", " · ")}</b>`
-            : ` — all poses captured ✓`) + `</div>`
-    + `<div class="cov-grid">` + cells.map(c => {
-        const n = counts[c] || 0;
-        const cls = n > 0 ? "on" : (c === next ? "next" : "");
-        return `<div class="cov-cell ${cls}" data-cell="${c}">`
-             + `${c.replace("/", " · ")}${n > 0 ? ` (${n})` : ""}</div>`;
-      }).join("") + `</div>`;
-  grid.querySelectorAll("[data-cell]").forEach(el =>
-    el.onclick = () => selectCell(el.dataset.cell));
-  return { covered, total };
-}
-
-const ENROLL_CTX = {
-  photos: "Option A — upload 3–10 clear photos (different angles; standing & "
-        + "sitting if possible). They're stored, then you review the frames "
-        + "below before enrolling.",
-  video: "Option B — upload a 10–20 s clip walking around the room. Frames are "
-       + "sampled automatically; review them below, then enroll.",
-  live: "Option C — guided capture. Work through the checklist below: each side "
-      + "(front / back / left / right), both standing AND sitting. Pick the "
-      + "labels, click the red Capture button; Enroll unlocks once every pose "
-      + "is covered.",
-};
-
-async function selectEnroll(rid, name) {
-  enrollRid = rid;
-  stopEnrollPreview();
-  document.getElementById("enroll-none").hidden = true;
-  document.getElementById("enroll-panel").hidden = false;
-  document.getElementById("enroll-who").textContent = name || rid;
-  const cur = document.getElementById("en-current");
-  if (cur) cur.textContent = "Enrolling: " + (name || rid);
-  setCtx(document.querySelector(".etab.active")?.dataset.tab || "photos");
-  const cams = await api("/api/v1/cameras").catch(() => []);
-  document.getElementById("en-cam").innerHTML = cams.length
-    ? cams.map(c => `<option value="${c.camera_id}">${prettyLabel(c.camera_name)}</option>`).join("")
-    : `<option value="">— no cameras —</option>`;
-  document.getElementById("en-cam").onchange = () => {
-    if (document.querySelector(".etab.active")?.dataset.tab === "live") startEnrollPreview();
-  };
-  loadFrames();
-  pollEnroll();
-  if (enrollPoll) clearInterval(enrollPoll);
-  enrollPoll = setInterval(pollEnroll, 2500);
-}
-
-function setCtx(tab) { document.getElementById("en-ctx").textContent = ENROLL_CTX[tab]; }
-
-document.querySelectorAll(".etab").forEach(t => t.onclick = () => {
-  document.querySelectorAll(".etab").forEach(x => x.classList.remove("active"));
-  t.classList.add("active");
-  document.querySelectorAll(".etab-body").forEach(b =>
-    b.hidden = b.dataset.body !== t.dataset.tab);
-  setCtx(t.dataset.tab);
-  if (t.dataset.tab === "live") startEnrollPreview(); else stopEnrollPreview();
-  loadFrames();
-});
-
-function frameCell(f) {
-  const cell = document.createElement("div");
-  cell.className = "frame-cell";
-  const img = document.createElement("img");
-  img.src = f.url; img.alt = f.label || f.name;
-  cell.appendChild(img);
-  if (f.label) {
-    const tag = document.createElement("span");
-    tag.className = "flabel";
-    tag.textContent = f.label;
-    cell.appendChild(tag);
-  }
-  if (f.deletable) {
-    const del = document.createElement("button");
-    del.type = "button"; del.className = "fdel"; del.textContent = "×";
-    del.title = "Delete this picture";
-    del.setAttribute("aria-label", "Delete picture " + (f.label || f.name));
-    del.onclick = e => { e.stopPropagation(); askDeleteFrame(cell, f); };
-    cell.appendChild(del);
-  }
-  return cell;
-}
-function renderFrames(m) {
-  closeFramePop();
-  const grid = document.getElementById("en-frames");
-  if (m.count === 0)
-    grid.innerHTML = `<span class="faint" style="font-size:12.5px">No frames yet.</span>`;
-  else grid.replaceChildren(...m.frames.map(frameCell));
-  const cnt = document.getElementById("en-capcount");
-  if (cnt) cnt.textContent = `${m.count} captured`;
-  // Live tab: Enroll unlocks when the guided pose grid is fully covered.
-  // Photos/video keep the existing >= 1 gate.
-  const liveActive = document.querySelector(".etab.active")?.dataset.tab === "live";
-  if (liveActive) {
-    const cov = renderGrid(m);
-    document.getElementById("en-commit").disabled = cov.covered < cov.total;
-  } else {
-    document.getElementById("en-commit").disabled = m.count < 1;
-  }
-}
-
-// The note that hangs off ONE picture and asks before deleting it. It belongs
-// to that picture: it closes on Esc, a click elsewhere, a scroll or a resize.
-let framePop = null;
-function closeFramePop() {
-  if (!framePop) return;
-  framePop.pop.remove();
-  framePop.cell.classList.remove("sel");
-  framePop.off();
-  framePop = null;
-}
-function askDeleteFrame(cell, f) {
-  closeFramePop();
-  const pop = document.createElement("div");
-  pop.className = "frame-pop";
-  pop.setAttribute("role", "dialog");
-  pop.innerHTML = `<div class="frame-pop-t">Delete this picture?</div>
-    <div class="frame-pop-s"></div>
-    <div class="frame-pop-a">
-      <button type="button" class="btn btn-ghost btn-sm" data-a="keep">Keep</button>
-      <button type="button" class="btn btn-danger btn-sm" data-a="delete">Delete</button>
-    </div>`;
-  pop.querySelector(".frame-pop-s").textContent =
-    (f.label ? f.label.replace("/", " · ") : "Unlabelled frame")
-    + " — it is removed from the device and cannot be brought back.";
-  document.body.appendChild(pop);
-  cell.classList.add("sel");
-
-  // Under the picture when there is room, else above it; the arrow stays on it.
-  const r = cell.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
-  const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
-  const below = r.bottom + 10 + h <= window.innerHeight - 8;
-  pop.classList.add(below ? "below" : "above");
-  pop.style.left = left + "px";
-  pop.style.top = (below ? r.bottom + 10 : Math.max(8, r.top - 10 - h)) + "px";
-  pop.style.setProperty("--ax", Math.max(14, Math.min(w - 14, r.left + r.width / 2 - left)) + "px");
-
-  const onDown = e => { if (!pop.contains(e.target)) closeFramePop(); };
-  const onKey = e => { if (e.key === "Escape") closeFramePop(); };
-  document.addEventListener("mousedown", onDown, true);
-  document.addEventListener("keydown", onKey);
-  window.addEventListener("scroll", closeFramePop, true);
-  window.addEventListener("resize", closeFramePop);
-  framePop = { pop, cell, off() {
-    document.removeEventListener("mousedown", onDown, true);
-    document.removeEventListener("keydown", onKey);
-    window.removeEventListener("scroll", closeFramePop, true);
-    window.removeEventListener("resize", closeFramePop);
-  } };
-
-  pop.querySelector('[data-a="keep"]').onclick = closeFramePop;
-  pop.querySelector('[data-a="delete"]').onclick = async () => {
-    const rid = enrollRid;
-    closeFramePop();
-    try {
-      const m = await api(f.url, { method: "DELETE" });
-      if (rid === enrollRid) renderFrames(m);
-      toast("Picture deleted");
-      pollEnroll();
-    } catch (e) { toast(e.detail || "Could not delete the picture", "err"); loadFrames(); }
-  };
-  pop.querySelector('[data-a="keep"]').focus();
-}
-async function loadFrames() {
-  if (!enrollRid) return;
-  try { renderFrames(await api(`/api/v1/recipients/${enrollRid}/media`)); }
-  catch {}
-}
-
-function startEnrollPreview() {
-  stopEnrollPreview();
-  const cam = document.getElementById("en-cam").value;
-  const video = document.getElementById("en-live-video");
-  const nosig = document.getElementById("en-live-nosig");
-  if (!cam || !video) return;
-  enrollPreview = liveView(video, cam, {
-    onState: s => { if (nosig) {
-      nosig.style.display = s === "live" ? "none" : "flex";
-      nosig.textContent = s === "offline" ? "Camera offline"
-        : s === "stalled" ? "Signal stalled" : "Connecting…";
-    }},
-  });
-}
-function stopEnrollPreview() {
-  if (enrollPreview) { enrollPreview.stop(); enrollPreview = null; }
-}
-
-async function pollEnroll() {
-  if (!enrollRid) return;
-  try {
-    const [s, stats] = await Promise.all([
-      api(`/api/v1/recipients/${enrollRid}/enroll/status`),
-      api(`/api/v1/recipients/${enrollRid}/embeddings/stats`).catch(() => null),
-    ]);
-    document.getElementById("enroll-state").className =
-      "pill " + (ENROLL_PILL[s.state] || "pill-mute");
-    document.getElementById("enroll-state").textContent = s.state;
-
-    const adapt = stats ? ` · live-learned ${stats.adaptive}/${stats.adaptive_cap}` : "";
-    document.getElementById("en-status").innerHTML =
-      `${s.message || ""} <span class="faint">· emb ${s.embeddings || 0}`
-      + (s.references ? ` · ref ${s.references}` : "") + adapt + `</span>`;
-  } catch {}
-}
-
-document.getElementById("en-photos-go").onclick = async () => {
-  const files = document.getElementById("en-photos").files;
-  if (!files.length) return toast("Choose photos first", "err");
-  const fd = new FormData();
-  [...files].forEach(f => fd.append("files", f));
-  await fetch(`/api/v1/recipients/${enrollRid}/enroll/photos`, { method: "POST", body: fd })
-    .then(r => r.json()).then(() => toast("Photos added — review below"))
-    .catch(() => toast("Upload failed", "err"));
-  loadFrames();
-};
-document.getElementById("en-video-go").onclick = async () => {
-  const f = document.getElementById("en-video").files[0];
-  if (!f) return toast("Choose a video first", "err");
-  const fd = new FormData(); fd.append("file", f);
-  await fetch(`/api/v1/recipients/${enrollRid}/enroll/video`, { method: "POST", body: fd })
-    .then(() => toast("Video added — will sample on enroll"))
-    .catch(() => toast("Upload failed", "err"));
-  loadFrames();
-};
-document.getElementById("en-capture").onclick = async () => {
-  const cam = document.getElementById("en-cam").value;
-  if (!cam) return toast("No camera selected", "err");
-  const label = document.getElementById("en-view").value + "/" +
-                document.getElementById("en-posture").value;
-  try {
-    const m = await api(`/api/v1/recipients/${enrollRid}/enroll/capture`,
-      { method: "POST", body: JSON.stringify({ camera_id: cam, label }) });
-    toast(`Captured · ${label}`);
-    renderFrames(m);
-    const next = coverage(m).next;
-    if (next) selectCell(next);
-  } catch (e) { toast(e.detail || "Capture failed", "err"); }
-};
-document.getElementById("en-live-go").onclick = async () => {
-  const cam = document.getElementById("en-cam").value;
-  if (!cam) return toast("No camera selected", "err");
-  toast("Capturing… stand in view");
-  try {
-    await api(`/api/v1/recipients/${enrollRid}/enroll/live`,
-      { method: "POST", body: JSON.stringify({ camera_id: cam, seconds: 4 }) });
-    toast("Captured — review the frames below");
-  } catch (e) { toast(e.detail || "Capture failed", "err"); }
-  loadFrames();
-};
-document.getElementById("en-commit").onclick = async () => {
-  try {
-    await api(`/api/v1/recipients/${enrollRid}/enroll/commit`, { method: "POST" });
-    toast("Enrolling — generating embeddings…");
-    pollEnroll();
-  } catch (e) { toast(e.detail || "Enroll failed", "err"); }
-};
-
-async function initEnroll() {
-  refreshRecipients();
-  let rid = pendingEnrollRid;
-  if (!rid) {
-    const list = await api("/api/v1/recipients").catch(() => []);
-    rid = (list[0] || {}).recipient_id || null;
-  }
-  if (!rid) {
-    document.getElementById("enroll-none").hidden = false;
-    document.getElementById("enroll-panel").hidden = true;
-    const cur = document.getElementById("en-current");
-    if (cur) cur.textContent = "No recipient yet — add one in the Recipient step.";
-    return;
-  }
-
-  try {
-    const r = await api(`/api/v1/recipients/${rid}/postures/import`, { method: "POST" });
-    const got = r ? (r.imported || 0) + (r.skipped || 0) : 0;
-    toast(got
-      ? `${got} posture image(s) from your account (${r.imported || 0} new)`
-      : "No posture images found for this patient in the app");
-  } catch (e) { toast("Could not fetch posture images from the app", "err"); }
-  const list = await api("/api/v1/recipients").catch(() => []);
-  const rec = list.find(r => r.recipient_id === rid);
-  selectEnroll(rid, rec && rec.full_name);
-  pendingEnrollRid = null;
+  try { await api("/api/v1/recipients", { method: "POST" }); } catch (e) {  }
 }
 
 initSetup();

@@ -503,6 +503,49 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
   border: 1px solid var(--line-soft); border-radius: 9px; margin-bottom: 7px; cursor: pointer; }
 .zone-list-item.sel { border-color: var(--teal-dim); background: rgba(46,158,143,.07); }
 .zone-chip { width: 13px; height: 13px; border-radius: 4px; flex: 0 0 auto; }
+.zone-list-item { flex-wrap: wrap; }
+.zone-list-item input[type="text"] { min-width: 110px; }
+.zone-role { display: flex; align-items: flex-start; gap: 8px; margin-top: 7px;
+  font-size: 12px; line-height: 1.45; }
+.zone-role:empty { display: none; }
+.zone-role .pill, .zone-legend-row .pill { flex: 0 0 auto; }
+/* "Ignore this zone" — the installer's choice for each zone
+   (common/zone_roles.py), with the shared on/off switch below. */
+.zone-ignore { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: #fff; transition: border-color .15s, background .15s; }
+.zone-ignore.on { border-color: rgba(255,102,0,.45); background: rgba(255,102,0,.05); }
+.zone-ignore b { display: block; font-size: 13px; color: var(--navy); }
+.zone-ignore small { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.4;
+  color: var(--muted); }
+.zone-ignore.on small { color: var(--bad); }
+.zone-hint { margin-top: 5px; color: var(--warn); }
+.zone-ign-sw { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  font-size: 11.5px; font-weight: 600; color: var(--muted); cursor: pointer; }
+
+/* The on/off switch (orange when on) — the zones page's "Ignore this zone". A
+   native checkbox underneath, so a keyboard and a screen reader work it like
+   any other; only the track and the knob are drawn. */
+.cv-switch { position: relative; display: inline-flex; flex: 0 0 auto; width: 44px; height: 26px; }
+.cv-switch input { position: absolute; inset: 0; z-index: 1; margin: 0; opacity: 0; cursor: pointer; }
+.cv-switch-track { position: relative; width: 100%; height: 100%; border-radius: 999px;
+  background: #cfd6df; transition: background .2s ease; }
+.cv-switch-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px;
+  height: 20px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(15,23,42,.28); transition: transform .2s ease; }
+.cv-switch input:checked + .cv-switch-track { background: var(--orange); }
+.cv-switch input:checked + .cv-switch-track::after { transform: translateX(18px); }
+.cv-switch input:focus-visible + .cv-switch-track { box-shadow: 0 0 0 4px rgba(255,102,0,.22); }
+.cv-switch input:disabled { cursor: not-allowed; }
+.cv-switch input:disabled + .cv-switch-track { opacity: .45; }
+.cv-switch.sm { width: 36px; height: 21px; }
+.cv-switch.sm .cv-switch-track::after { top: 3px; left: 3px; width: 15px; height: 15px; }
+.cv-switch.sm input:checked + .cv-switch-track::after { transform: translateX(15px); }
+
+.zone-legend { margin-top: 14px; font-size: 12px; }
+.zone-legend summary { cursor: pointer; color: var(--teal-dim); font-weight: 600; }
+.zone-legend-row { display: flex; gap: 9px; align-items: flex-start; margin-top: 9px;
+  line-height: 1.45; }
 
 /* inline info dot with a native tooltip (e.g. PTZ hint on the cameras table) */
 .info-i { display: inline-flex; align-items: center; justify-content: center;

@@ -47,14 +47,13 @@ logger = logging.getLogger("alerts")
 # event_type -> the backend AlertType enum. Explicit so the wire value is a
 # deliberate contract, not an artifact of upper-casing the internal event name
 # (fall -> FALL, no_motion -> NO_MOTION). Anything unmapped falls back to upper().
-_ALERT_TYPE = {"fall": "FALL", "no_motion": "NO_MOTION"}
+_ALERT_TYPE = {"fall": "FALL", "no_motion": "NO_MOTION", "system_alert": "SYSTEM"}
 
-# The recipient gate exists to stop unidentified detections masquerading as the
-# care recipient — but a visitor snapshot has no recipient_id BY DEFINITION, so
-# without this exemption the gate silently drops every one of them with
-# 'not identified as the recipient'. Imported, never re-listed: two copies of
-# the same set drift the moment one is edited.
-from events.event_enricher import NON_RECIPIENT_TYPES as _NON_RECIPIENT_TYPES
+# How many people's open no_motion slots are remembered for linking their
+# follow-up snapshots. A slot lasts minutes, so a handful is plenty; the cap
+# keeps the map from growing with every new track id.
+_MAX_SLOTS = 32
+
 
 
 def _priority_of(etype: str, is_alert: bool) -> int:
@@ -92,11 +91,10 @@ class CloudAlertPublisher:
         self._snapshot_types = {s.strip().lower()         # snapshot ONLY (no alert)
                                 for s in settings.cloud_snapshot_event_types.split(",")
                                 if s.strip()}
-        self._recipient_only = bool(settings.cloud_alert_recipient_only)
         self._running = False
         self._thread: threading.Thread | None = None
         self._warned_no_account = False
-        # recipient_id -> the outbox JOB id of that recipient's current
+        # (camera_id, track_id) -> the outbox JOB id of that person's current
         # no_motion alert, so the follow-up no_motion_snapshot burst (fired
         # minute-by-minute over the rest of the slot) links back to the alert
         # that opened it. A job id, not an alertId, because offline the server
@@ -115,9 +113,8 @@ class CloudAlertPublisher:
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="cloud-alert-publisher")
         self._thread.start()
-        logger.info("Cloud on — alert+snap=%s snap-only=%s recipient_only=%s",
-                    sorted(self._event_types), sorted(self._snapshot_types),
-                    self._recipient_only)
+        logger.info("Cloud on — alert+snap=%s snap-only=%s",
+                    sorted(self._event_types), sorted(self._snapshot_types))
 
     def stop(self) -> None:
         self._running = False
@@ -132,55 +129,63 @@ class CloudAlertPublisher:
                 event = self._queue.get(timeout=0.5)
             except queue.Empty:
                 continue
-            etype = (event.event_type or "").lower()
-            is_alert = etype in self._event_types          # saveAlert + saveSnapshot
-            is_snap = etype in self._snapshot_types         # saveSnapshot only
-            if not (is_alert or is_snap):
-                continue
-            if (self._recipient_only and not event.recipient_id
-                    and etype not in _NON_RECIPIENT_TYPES):
-                # Visible on the sync console: the detection happened but the
-                # track wasn't identified as the recipient, so nothing is sent.
-                call_log.record(
-                    "event", False, label=describe(event),
-                    error="not sent — track not identified as the recipient "
-                          "(no ReID lock at event time)")
-                continue
-            if not (self._account.get().get("email") or "").strip():
-                if not self._warned_no_account:
-                    logger.warning("cloud send skipped — no verified account yet "
-                                   "(run setup account verification)")
-                    self._warned_no_account = True
-                call_log.record(
-                    "event", False, label=describe(event),
-                    error="not sent — no verified account (run setup step 1)")
-                continue
-            message = describe(event)
-            # The alert is raised FIRST and its media against it, so the server
-            # always sees the alert before the media that belongs to it (the
-            # photo carries the alertId the alert is given) — offline or on.
-            alert_job = None
-            priority = _priority_of(etype, is_alert)
-            if is_alert:
-                alert_job = self._sender.queue_alert(
-                    _ALERT_TYPE.get(etype, etype.upper()), message,
-                    priority=priority)
-                if etype == "no_motion" and event.recipient_id:
-                    self._slot_alert_job[event.recipient_id] = alert_job
-            elif etype == "no_motion_snapshot" and event.recipient_id:
-                # a follow-up snap in the no_motion slot -> the slot's alert job
-                alert_job = self._slot_alert_job.get(event.recipient_id)
-            # Snapshot goes with both alert and snapshot-only events (Phase B will
-            # populate snapshot_paths with the first/middle/last 3-frame nest).
-            # The media inherits the event's urgency, so a fall's still leaves
-            # with the fall rather than behind the ambient backlog.
-            self._queue_snapshots(event, alert_job, priority)
-            # A FALL also gets the moving footage: merge the recorded segments
-            # around the instant and send that clip through the SAME saveSnapshot,
-            # linked by the same alertId + annotation. Deferred (the post-roll
-            # must finish writing) and best-effort — it never blocks this event.
-            if is_alert and etype == "fall":
-                self._schedule_fall_clip(event, message, alert_job)
+            try:
+                self._publish(event)
+            except Exception:
+                # This thread is the only way an event reaches the carer: one
+                # bad event (a broken snapshot, a config read) must never end
+                # it (review AI-13). It is logged and the next one goes on.
+                logger.exception("cloud publish failed for %s %s — skipped",
+                                 getattr(event, "event_type", "?"),
+                                 getattr(event, "event_id", "?"))
+
+    def _publish(self, event) -> None:
+        """Queue one event's alert, snapshot and clip in the outbox."""
+        etype = (event.event_type or "").lower()
+        # A SYSTEM alert goes out only once the app server has the type
+        # (settings.system_alerts_to_cloud; CLAUDE.md, "Reminders").
+        is_alert = (etype in self._event_types          # saveAlert + saveSnapshot
+                    or (etype == "system_alert" and settings.system_alerts_to_cloud))
+        is_snap = etype in self._snapshot_types         # saveSnapshot only
+        if not (is_alert or is_snap):
+            return
+        if not (self._account.get().get("email") or "").strip():
+            if not self._warned_no_account:
+                logger.warning("cloud send skipped — no verified account yet "
+                               "(run setup account verification)")
+                self._warned_no_account = True
+            call_log.record(
+                "event", False, label=describe(event),
+                error="not sent — no verified account (run setup step 1)")
+            return
+        message = describe(event)
+        # The alert is raised FIRST and its media against it, so the server
+        # always sees the alert before the media that belongs to it (the
+        # photo carries the alertId the alert is given) — offline or on.
+        alert_job = None
+        priority = _priority_of(etype, is_alert)
+        if is_alert:
+            alert_job = self._sender.queue_alert(
+                _ALERT_TYPE.get(etype, etype.upper()), message,
+                priority=priority)
+            if etype == "no_motion":
+                self._slot_alert_job[(event.camera_id, event.track_id)] = alert_job
+                while len(self._slot_alert_job) > _MAX_SLOTS:   # oldest first
+                    self._slot_alert_job.pop(next(iter(self._slot_alert_job)))
+        elif etype == "no_motion_snapshot":
+            # a follow-up snap in the no_motion slot -> the slot's alert job
+            alert_job = self._slot_alert_job.get((event.camera_id, event.track_id))
+        # Snapshot goes with both alert and snapshot-only events (Phase B will
+        # populate snapshot_paths with the first/middle/last 3-frame nest).
+        # The media inherits the event's urgency, so a fall's still leaves
+        # with the fall rather than behind the ambient backlog.
+        self._queue_snapshots(event, alert_job, priority)
+        # A FALL also gets the moving footage: merge the recorded segments
+        # around the instant and send that clip through the SAME saveSnapshot,
+        # linked by the same alertId + annotation. Deferred (the post-roll
+        # must finish writing) and best-effort — it never blocks this event.
+        if is_alert and etype == "fall":
+            self._schedule_fall_clip(event, message, alert_job)
 
     def _queue_snapshots(self, event, alert_job=None,
                          priority: int = PRIORITY_AMBIENT) -> None:

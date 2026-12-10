@@ -6,6 +6,7 @@ import time
 import cv2
 import numpy as np
 
+from common import zone_roles
 from config.settings import settings
 from config.zone_config import ZoneConfig
 
@@ -56,24 +57,73 @@ class ZoneResolver:
         return cv2.pointPolygonTest(contour, (float(x), float(y)), False) >= 0
 
     def area_for(self, camera_id: str, x: float, y: float) -> str | None:
-        """Name of the first zone containing (x, y) on this camera, else None."""
+        """The place to name for a person whose feet are at (x, y): the first
+        zone containing it, in drawing order — a named area or a rest place
+        before a floor, which usually spans the room around them (on the bed
+        drawn over the bedroom floor is "Bed"). An ignored zone names nothing."""
+        floor = None
         for z in self._zones_for(camera_id):
-            if self._contains(z, x, y):
+            role = zone_roles.of(z)
+            if role == zone_roles.IGNORED or not self._contains(z, x, y):
+                continue
+            if role != zone_roles.FLOOR:
                 return z.get("zone_name")
-        return None
+            floor = floor or z.get("zone_name")
+        return floor
 
-    def is_excluded(self, camera_id: str, x: float, y: float) -> bool:
-        """True if (x, y) falls in an IGNORE zone — a drawn region the analytics
-        must never treat as a person (a TV, a monitor wall, a framed photo, a
-        mirror, a chair that will not stop false-firing). Matched by keyword in
-        the zone's name (settings.ignore_zone_keywords), reusing the ordinary
-        zone-drawing UI with no new schema."""
-        kws = [k.strip().lower() for k in settings.ignore_zone_keywords.split(",")
-               if k.strip()]
-        if not kws:
+    def is_rest(self, camera_id: str, x: float, y: float) -> bool:
+        """(x, y) is inside a rest place (a bed, a sofa — zone_roles.REST),
+        whatever other zone it is also in."""
+        return any(zone_roles.of(z) == zone_roles.REST
+                   and self._contains(z, x, y) for z in self._zones_for(camera_id))
+
+    def excludes(self, camera_id: str, x1: float, y1: float,
+                 x2: float, y2: float) -> bool:
+        """True if this person box lies inside an IGNORED zone — at least
+        settings.ignore_zone_min_inside of its area. The installer chose
+        "Ignore" for a TV, a mirror, a picture (zone_roles; a zone saved before
+        that choice existed is read from its name): a reflection or a figure on
+        a screen is drawn whole inside it. A real person in front of it is
+        nearer the camera — larger than the zone, or reaching below it with
+        their feet on the floor in front of the wall — and is kept."""
+        area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        if area <= 0.0:
             return False
-        for z in self._zones_for(camera_id):
-            name = (z.get("zone_name") or "").lower()
-            if any(k in name for k in kws) and self._contains(z, x, y):
-                return True
-        return False
+        # (less a rounding hair: a box wholly inside must count at 100 %)
+        need = settings.ignore_zone_min_inside * area * (1.0 - 1e-9)
+        return any(zone_roles.of(z) == zone_roles.IGNORED
+                   and _overlap(z.get("polygon") or [], x1, y1, x2, y2) >= need
+                   for z in self._zones_for(camera_id))
+
+
+def _overlap(poly, x1: float, y1: float, x2: float, y2: float) -> float:
+    """Area of a polygon (any shape, e.g. a concave zone) inside the rectangle
+    (x1, y1)-(x2, y2): the polygon clipped by each edge of the rectangle in turn
+    (Sutherland-Hodgman — the clip window must be convex, the polygon need
+    not be), then the shoelace area."""
+    pts = [(float(p[0]), float(p[1])) for p in poly]
+
+    def at_x(x):
+        return lambda a, b: (x, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]))
+
+    def at_y(y):
+        return lambda a, b: (a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]), y)
+
+    for keep, cut in ((lambda p: p[0] >= x1, at_x(x1)), (lambda p: p[0] <= x2, at_x(x2)),
+                      (lambda p: p[1] >= y1, at_y(y1)), (lambda p: p[1] <= y2, at_y(y2))):
+        if len(pts) < 3:
+            return 0.0
+        out = []
+        for i, cur in enumerate(pts):
+            prev = pts[i - 1]
+            if keep(cur):
+                if not keep(prev):
+                    out.append(cut(prev, cur))     # entering: the crossing point
+                out.append(cur)
+            elif keep(prev):
+                out.append(cut(prev, cur))         # leaving: the crossing point
+        pts = out
+    if len(pts) < 3:
+        return 0.0
+    return abs(sum(a[0] * b[1] - b[0] * a[1]
+                   for a, b in zip(pts, pts[1:] + pts[:1]))) / 2.0

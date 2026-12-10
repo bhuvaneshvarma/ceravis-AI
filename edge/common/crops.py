@@ -9,9 +9,9 @@ def crop_person(frame: np.ndarray, x1: float, y1: float, x2: float, y2: float,
     Crop a padded person region from a frame.
 
     Padding (a small margin around the detection box, ~pad_frac of box size)
-    keeps the limbs/feet that detectors often clip — important for both ReID
-    embeddings and pose. Only this crop is handed downstream; the surrounding
-    pixels are dropped, which is what keeps ReID/pose cheap.
+    keeps the limbs/feet that detectors often clip — important for pose. Only
+    this crop is handed downstream; the surrounding pixels are dropped, which
+    is what keeps a close look at one person cheap.
 
     Returns (crop, x_offset, y_offset) so keypoints found in crop space can be
     mapped back to full-frame coordinates: frame_x = crop_x + x_offset.
