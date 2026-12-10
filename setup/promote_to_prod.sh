@@ -22,7 +22,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEV="${DEV:-dev_ceravis2.0}"; PROD="${PROD:-prod_ceravis2.0}"
 PUSH=0
 [ "${1:-}" = "--push" ] && PUSH=1
-KEEP='^(setup/make_release\.sh|setup/send_to_device\.sh|setup/usb/)'
+KEEP='^(setup/make_release\.sh|setup/send_to_device\.sh|setup/collect_bench_models\.sh|setup/usb/)'
 
 cd "$REPO"
 # A branch checked out in another worktree (another session's) is never moved

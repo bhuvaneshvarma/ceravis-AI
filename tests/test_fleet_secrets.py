@@ -105,6 +105,12 @@ p1 = base64.urlsafe_b64encode(json.dumps(past).encode()).rstrip(b"=").decode()
 check("an expired FMS token is refused",
       refused(lambda: ca.verify_token(f"{p1}.{hmac.new(FMS_SECRET.encode(), p1.encode(), hashlib.sha256).hexdigest()}",
                                       "live", once=True)) == ca.EXPIRED)
+check("a central-fms token sealed with the DEVICE key is refused (its key is the FMS's only)",
+      refused(lambda: ca.verify_token(live_bearer(DEVICE_KEY, ME), "live", once=True))
+      == "signature does not match")
+check("a token sealed with the FMS secret but another sub is refused (not the FMS's)",
+      refused(lambda: ca.verify_token(live_bearer(FMS_SECRET, ME, sub="carer-7"), "live", once=True))
+      == "signature does not match")
 check("another secret's seal is refused",
       refused(lambda: ca.verify_token(live_bearer("not-the-secret", ME), "live", once=True)) is not None)
 # A token the DEVICE key sealed that names the FMS marker itself stays a
@@ -207,6 +213,56 @@ check("the install ends with every service's state", "---- services ----" in ins
       and "system/health" in install)
 check("the passphrase is asked on one small screen (whiptail), fed to openssl by stdin",
       "whiptail" in usb and "-pass stdin" in usb)
+
+# --------------------------------------------------------------------------
+print("\n5. the reference device's engines (collect -> ship -> reuse)")
+import contextlib, io, importlib.util, shutil                        # noqa: E401,E402
+spec = importlib.util.spec_from_file_location("export_models", ROOT / "setup" / "export_models.py")
+em = importlib.util.module_from_spec(spec); spec.loader.exec_module(em)
+bench, device = _TMP / "bench-models", _TMP / "device-models"
+em._tensorrt_version = lambda: "10.3.0.30"
+em._board = lambda: "nvidia,p3767-0005-super"
+_catalog = em.catalog
+def on(folder):
+    em._models_dir = lambda: folder
+    ms = _catalog()
+    for m in ms:                                   # the catalog's paths, re-rooted
+        rel_o = m.onnx.relative_to(m.onnx.parents[1]); m.onnx = folder / rel_o
+        if m.engine is not None:
+            m.engine = folder / m.engine.relative_to(m.engine.parents[1])
+    em.catalog = lambda: ms
+    return ms
+ms = on(bench)
+for m in ms:
+    m.onnx.parent.mkdir(parents=True, exist_ok=True); m.onnx.write_bytes(b"onnx-" + m.name.encode())
+    m.engine.write_bytes(b"engine-" + m.name.encode())
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    em.main(["--fingerprint"])
+lines = out.getvalue().splitlines()
+check("--fingerprint records a fingerprint for an engine that had none, rebuilds nothing",
+      all(em._fingerprint_path(m.engine).exists() for m in ms)
+      and all(m.engine.read_bytes().startswith(b"engine-") for m in ms))
+check("...and lists the folder and exactly the ONNX, engines and fingerprints to ship",
+      lines[0] == f"DIR {bench}" and sum(l.startswith("FILE ") for l in lines) == 3 * len(ms))
+ms2 = on(device)
+for m, src in zip(ms2, ms):                         # the release's ONNX = the bench's
+    m.onnx.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(src.onnx, m.onnx)
+em.Model._build = lambda self: (_ for _ in ()).throw(AssertionError("built"))
+with contextlib.redirect_stdout(io.StringIO()):
+    for m in ms2:
+        m.build_engine([_TMP / "nothing-here", bench])
+check("a device with the same ONNX, TensorRT and board copies the engines (first matching folder)",
+      all(m.engine.read_bytes().startswith(b"engine-") for m in ms2))
+built = []
+em.Model._build = lambda self: (built.append(self.name), self.engine.write_bytes(b"built"))
+em._board = lambda: "nvidia,p3767-0003"            # another board
+for m in ms2:
+    m.engine.unlink(); em._fingerprint_path(m.engine).unlink()
+with contextlib.redirect_stdout(io.StringIO()):
+    for m in ms2:
+        m.build_engine([bench])
+check("another board never takes them: it builds its own", built == [m.name for m in ms2])
 
 print()
 if FAILURES:

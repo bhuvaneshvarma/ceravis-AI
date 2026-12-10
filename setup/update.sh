@@ -158,8 +158,12 @@ build() {
     done
     # Engines are built for this device; the running release's engine is taken
     # only when its fingerprint proves it identical (same ONNX, TensorRT, board).
-    "$NEW/venv/bin/python" "$NEW/setup/export_models.py" --reuse-from "$CURRENT/models" \
+    # Then the engines the release carries (engines-src/), by the same proof.
+    local reuse=(--reuse-from "$CURRENT/models")
+    [ -d "$NEW/engines-src" ] && reuse+=(--reuse-from "$NEW/engines-src")
+    "$NEW/venv/bin/python" "$NEW/setup/export_models.py" "${reuse[@]}" \
         >>"$WORK/build.log" 2>&1 || return 1
+    rm -rf "$NEW/engines-src"
     lock_release "$NEW"
 }
 if ! build; then

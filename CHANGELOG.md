@@ -9,6 +9,13 @@ Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
 no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
 phase is listed here by its code as it lands.
 
+- **4G — the release carries the bench's engines.** `setup/collect_bench_models.sh`
+  fetches the ONNX and the TensorRT engines already built on the bench (their
+  fingerprints recorded there by `export_models.py --fingerprint`, every file
+  SHA-256-checked); `make_release.sh` ships them in `engines-src/`; install and
+  update copy one only when its fingerprint proves it identical (same ONNX,
+  TensorRT, board), else build as before. A central-fms token (sub
+  `central-fms`) is checked with the FMS secret only.
 - **4G — production 2.0: the fleet's secrets.** `ceravis-secrets.env` takes
   five more keys, each into its own root-only credential: `CAMERA_USERNAME` /
   `CAMERA_PASSWORD` (a Tapo camera the setup scan finds connects with them by
