@@ -3,6 +3,33 @@
 Read this first. It records decisions already made, so they are not argued
 again or undone.
 
+## Resume here — state on 2026-12-10 (keep current; another account starts from this)
+
+- **GitHub:** `dev_ceravis2.0` = `bench_ceravis2.0` (bench device runs it); `prod_ceravis2.0`
+  = dev minus dev-only files (`setup/promote_to_prod.sh`, DEV=origin/dev_ceravis2.0). Version 2.0.0.
+- **Release 2.0.0 built** from prod `c280438`: `dist/CERAVIS-2.0.0.tar` on the owner's PC (not in
+  git); its passphrase in `~/.ceravis/CERAVIS-2.0.0.passphrase` (typed exactly, hyphens included).
+  The owner uploads it to S3 and installs it on `prodtest` / `prodtest2` (USA). Install on a device:
+  `curl -fL -o CERAVIS.tar "<link>"` then `tar -xf CERAVIS.tar && sudo bash CERAVIS/install.sh`
+  (two steps; a pasted link must not end in %22).
+- **The release carries the bench's TensorRT engines** (`setup/collect_bench_models.sh` on the PC
+  before `make_release.sh`): a device copies one only when its fingerprint matches (ONNX, TensorRT
+  10.3, board Orin Nano Super); otherwise it builds its own offline.
+- **App server** in every package: `app.ceravishealth.in/ch`. Pilot on one device: a systemd drop-in
+  `/etc/systemd/system/ceravis.service.d/app-server.conf` with
+  `Environment=CERAVIS_API_BASE_URL=https://pilot.ceravishealth.in/ch`, then restart (switch before
+  the sign-in; pilot may need its own API key: `install_api_key.sh --replace`).
+- **Recordings are H.264 on every camera, never H.265** (owner 2026-12-10).
+- **Central FMS live token proven on the bench** (valid 204; reused / wrong secret / other device /
+  other camera 403). FMS snippet: `fms_live_token.py` (the owner holds it).
+- **`CENTRAL_AGENT_CMD` carries a ONE-TIME central key:** the first device installed uses it; every
+  other device needs a new key from devops in the secrets file before its package is built.
+- **Not on GitHub:** two older local commits of another session (1F swap tiers `f8fda6d`, 1G AI
+  reader `9a9e258`), left out of production by the owner; the owner's local `docs/` and memory.
+- **Open:** SYSTEM alert type (Java); verifying on prodtest(2): Tapo auto-connect, the whiptail
+  passphrase screen, the central agent run, engine reuse; `test_installer.py` "--from REF" fails only
+  in a checkout whose local `dev_ceravis2.0` is stale.
+
 ## Reminders for the owner (keep until the owner says to remove each)
 
 - **SYSTEM alerts are NOT sent to the app server yet.** A camera with no
