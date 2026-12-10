@@ -150,14 +150,27 @@ fi
 if [ ! -f "$HERE/ceravis-secrets.env" ] && [ -f "$HERE/ceravis-secrets.env.enc" ]; then
     say "the keys are encrypted — type the passphrase you were given"
     rm -f "$OPENED"
+    note=""
     for try in 1 2 3; do
+        # ONE small screen (whiptail, on any Ubuntu) asks for it; a plain
+        # prompt where there is none. Asked only here: the install that
+        # follows runs by itself.
+        if command -v whiptail >/dev/null 2>&1 && [ -t 0 ] && [ -t 1 ]; then
+            PASSPHRASE="$(whiptail --title "CERAVIS install" --passwordbox \
+                "${note}Type the install passphrase you were given (by phone)." 10 64 3>&1 1>&2 2>&3)" \
+                || { echo "cancelled — nothing was installed" >&2; exit 1; }
+        else
+            read -r -s -p "Passphrase: " PASSPHRASE || PASSPHRASE=""; echo
+        fi
         # A wrong passphrase can, rarely, decrypt to noise: the keys must be there.
-        (umask 077 && openssl enc -d "${CIPHER[@]}" -in "$HERE/ceravis-secrets.env.enc" \
-            -out "$OPENED" 2>/dev/null) \
+        (umask 077 && printf '%s\n' "$PASSPHRASE" | openssl enc -d "${CIPHER[@]}" -pass stdin \
+            -in "$HERE/ceravis-secrets.env.enc" -out "$OPENED" 2>/dev/null) \
             && grep -qaE '^[[:space:]]*CERAVIS_API_KEY[[:space:]]*=' "$OPENED" && break
         rm -f "$OPENED"
+        note="That passphrase did not open the keys - try again. "
         [ "$try" -lt 3 ] && say "that passphrase did not open them — try again"
     done
+    unset PASSPHRASE
     [ -s "$OPENED" ] || { echo "the keys could not be opened — nothing was installed" >&2; exit 1; }
     say "keys opened (kept in memory only)"
 fi

@@ -107,6 +107,11 @@ def check_edge_id(req_edge_id: str | None, scope: dict | None = None) -> None:
 # — keyed with the device key itself (its 64 characters as text). Both forms
 # end in the same checks below; only how the seal is made differs.
 #
+# The central FMS (owner, 2026-12-10) issues the same two-part token, sealed
+# with its own secret instead (settings.fms_hmac_secret, the FMS's
+# cs.hmac-secret, from the install's secrets), its sub naming the FMS
+# ("central-fms"): taken for LIVE only, every other check the same.
+#
 #   act   live | playback | timeline | snapshot | ptz | control | talk |
 #         talk-setup | status  (one, or a list)
 #   cam   optional: the one camera it opens ("*" or absent = any)
@@ -226,6 +231,7 @@ def mint(claims: dict) -> str:
     return f"{head}.{body}.{_b64url_text(sig)}"
 
 
+_FMS = "\x00fms"     # marks claims the FMS secret sealed; dropped from any the device key sealed
 _used: dict[str, float] = {}               # one-time tokens already used: jti -> exp
 _used_lock = threading.Lock()
 _NO_KEY = "this device has no key yet (no care recipient signed in)"
@@ -264,12 +270,18 @@ def _stream_claims(payload: str, seal: str) -> dict:
         raise TokenError("unreadable") from exc
     if not isinstance(claims, dict):
         raise TokenError("unreadable")
+    fms = settings.fms_hmac_secret
+    if fms and hmac.compare_digest(
+            hmac.new(fms.encode("utf-8"), signed, hashlib.sha256).hexdigest(), seal):
+        claims[_FMS] = True                                # sealed by the central FMS
+        return claims
     key = _edge_key()
     if not key:
         raise TokenError(_NO_KEY)
     expected = hmac.new(key.encode("utf-8"), signed, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, seal):
         raise TokenError("signature does not match")
+    claims.pop(_FMS, None)                                 # never claimed from inside
     return claims
 
 
@@ -287,6 +299,8 @@ def verify_token(token: str, action: str, camera: str | None = None, *,
     try:
         if claims.get("aud") != identity().name:
             raise TokenError("for another device")
+        if claims.get(_FMS) and action != "live":
+            raise TokenError(f"an FMS token is for live only, not {action}")
         acts = claims.get("act")
         if action not in ([acts] if isinstance(acts, str) else acts if isinstance(acts, list) else []):
             raise TokenError(f"not for {action}")

@@ -448,8 +448,13 @@ function mountCameras(root, opts = {}) {
         elm.onchange = () => {
           DISC.sel = DISC.cams[parseInt(elm.value, 10)];
           DISC.probed = null;
-          gid("d-creds").hidden = false;
           gid("d-probe-out").textContent = "";
+          // A Tapo camera the device signs in to by itself: no login asked,
+          // connected at once — only its room is left to pick.
+          gid("d-creds").hidden = false;
+          root.querySelector("#d-creds .grid-2").hidden = !!DISC.sel.auto;
+          gid("d-probe").hidden = !!DISC.sel.auto;
+          if (DISC.sel.auto) connect("", "");
         };
       });
     } catch (e) { out.innerHTML = `<span class="bad">✗ Scan failed — try again.</span>`; }
@@ -487,15 +492,21 @@ function mountCameras(root, opts = {}) {
   /* ---- wire the static controls ---- */
   gid("d-scan").onclick = () => runScan(false);
 
-  gid("d-probe").onclick = async () => {                 // "Connect & preview"
-    const out = gid("d-probe-out");
-    if (!DISC.sel) return;
+  gid("d-probe").onclick = () => {                       // "Connect & preview"
     const user = gid("d-user").value.trim();
     const pass = gid("d-pass").value;
+    if (!DISC.sel) return;
     if (!user || !pass) {
-      out.innerHTML = `<span class="warn">Enter the camera username and password.</span>`;
+      gid("d-probe-out").innerHTML = `<span class="warn">Enter the camera username and password.</span>`;
       return;
     }
+    connect(user, pass);
+  };
+
+  /* Empty user + pass: the device's own camera login (the scan marked the
+     camera "auto"); the reply's stream URLs then carry no login. */
+  async function connect(user, pass) {
+    const out = gid("d-probe-out");
     out.innerHTML = `<span class="muted">Connecting…</span>`;
     try {
       const r = await api("/api/v1/discovery/probe", {
@@ -517,7 +528,7 @@ function mountCameras(root, opts = {}) {
     } catch (e) {
       out.innerHTML = `<span class="bad">✗ ${friendlyProbeError(e)}</span>`;
     }
-  };
+  }
 
   gid("c-save").onclick = async () => {                  // "Save & start"
     const cam = {

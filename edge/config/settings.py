@@ -762,6 +762,17 @@ class Settings(BaseSettings):
     # device without the file has no key, and /system/status says so
     # (ceravis_api.api_key_problem, which also recognises the old revoked key).
     ceravis_api_key: str = ""
+    # The fleet's camera login and TP-Link (Tapo) account password, and the
+    # central FMS's live-token secret: SECRETS, from root-only credentials
+    # (ceravis-secrets.env at install: CAMERA_USERNAME, CAMERA_PASSWORD,
+    # TAPO_PASSWORD, FMS_HMAC_SECRET), never from jetson.env. Set, a camera the
+    # scan finds connects with the camera login by itself (api/discovery_routes),
+    # talk-back uses the Tapo password (talkback.credentials), and a live token
+    # sealed with the FMS secret is taken (api/control_auth). Empty: as before.
+    camera_username: str = ""
+    camera_password: str = ""
+    tapo_password: str = ""
+    fms_hmac_secret: str = ""
     # Replies to the data calls (saveCamera … saveSnapshot) must carry the app
     # server's signature. OFF until the app server signs them (2026-11-20 it
     # signs only sendOtp / verifyOtp / userDetails / unassignDevice): until then

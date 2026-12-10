@@ -187,8 +187,10 @@ async def lifespan(app: FastAPI):
     # speak starts with it (talkback.sessions). Best-effort — it must never
     # block the API.
     try:
+        from talkback import credentials as talk_credentials
         from talkback.lines import lines
         from talkback.sessions import hub
+        talk_credentials.use_device_password()
         lines.start()
         hub.start()
     except Exception:

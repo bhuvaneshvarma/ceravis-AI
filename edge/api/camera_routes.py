@@ -140,11 +140,29 @@ def _set_links(request: Request, camera: Camera) -> None:
     camera.hls_url = camera.hls_url or ""
 
 
+def _use_device_login(camera: Camera) -> None:
+    """A camera found by the scan and connected with the device's own camera
+    login (no login typed, none in its URL): the login goes back into its URLs
+    and its ONVIF record here, on the device — the browser never had it."""
+    from api.discovery_routes import device_login
+    from onvif.client import with_credentials
+    login = device_login()
+    if not (login and camera.onvif_xaddr and not camera.onvif_username
+            and "@" not in camera.rtsp_url):
+        return
+    user, password = login
+    camera.rtsp_url = with_credentials(camera.rtsp_url, user, password)
+    if camera.ai_rtsp_url and "@" not in camera.ai_rtsp_url:
+        camera.ai_rtsp_url = with_credentials(camera.ai_rtsp_url, user, password)
+    camera.onvif_username, camera.onvif_password = user, password
+
+
 @router.post("")
 def create_camera(camera: Camera, request: Request):
     if camera_config.get_by_id(camera.camera_id):
         raise HTTPException(
             409, f"This room already has a camera ({camera.camera_id}).")
+    _use_device_login(camera)
     _normalize_urls(camera)
     _enrich_device_info(camera)
     _set_links(request, camera)

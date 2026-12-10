@@ -391,6 +391,25 @@ Pages under `edge/static` need no restart at all (served from disk).
   required only when those numbers show every app sends tokens. The device's
   own signed-in console counts as signed in. Test: `tests/test_access_tokens.py`.
 
+## Production 2.0 — the fleet's secrets (4G, owner 2026-12-10)
+
+- `ceravis-secrets.env` (PC: `~/.ceravis/`) also takes `CAMERA_USERNAME`,
+  `CAMERA_PASSWORD`, `TAPO_PASSWORD`, `FMS_HMAC_SECRET`, `CENTRAL_AGENT_CMD`;
+  each goes into its own root-only credential. The first four reach the app as
+  settings of the same name; the command does not.
+- Setup step 2: a scanned Tapo camera ("auto") connects with the device's
+  login. Only its room is picked, and the login never reaches a browser
+  (`discovery_routes.device_login`, `camera_routes._use_device_login`). Talk-back
+  takes `TAPO_PASSWORD` as the home password at start; an operator's typed one wins.
+- The central FMS's live token: the two-part stream token sealed with
+  `FMS_HMAC_SECRET` (the FMS's cs.hmac-secret), `sub` "central-fms", opens LIVE
+  only. The FMS's Python snippet: `C:\Users\bhuva\OneDrive\Desktop\DOCS\fms_live_token.py`.
+- `setup/install_central_agent.sh` runs the FMS's install command once per
+  command, as root, at the end of the install (`--status`, `--force`).
+- The passphrase of an encrypted delivery is asked on one whiptail screen,
+  before the install starts. The install ends with every service's state.
+- `CLAUDE.md` is export-ignore: never in a release or on `prod_ceravis2.0`.
+
 ## Tests
 
 ```bash

@@ -21,6 +21,7 @@ instead of just "nothing found".
 """
 
 import logging
+from urllib.parse import urlparse, urlunparse
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -42,6 +43,37 @@ class ProbeRequest(BaseModel):
     password: str = ""
 
 
+def device_login() -> tuple[str, str] | None:
+    """The fleet's camera login (settings.camera_username / camera_password,
+    from the install's secrets), or None when the device has none."""
+    user, password = settings.camera_username.strip(), settings.camera_password
+    return (user, password) if user and password else None
+
+
+def _is_tapo(cam: dict) -> bool:
+    text = " ".join(str(cam.get(k) or "") for k in ("name", "hardware", "manufacturer")).lower()
+    return "tapo" in text or "tp-link" in text or "tplink" in text
+
+
+def _without_login(uri: str) -> str:
+    """An RTSP URI with its user:password taken out (the browser never sees the
+    device's camera login; create_camera puts it back)."""
+    if not uri or "@" not in uri:
+        return uri
+    p = urlparse(uri)
+    host = (p.hostname or "") + (f":{p.port}" if p.port else "")
+    return urlunparse(p._replace(netloc=host))
+
+
+def _strip_logins(node):
+    if isinstance(node, dict):
+        return {k: (_without_login(v) if k == "uri" and isinstance(v, str) else _strip_logins(v))
+                for k, v in node.items()}
+    if isinstance(node, list):
+        return [_strip_logins(v) for v in node]
+    return node
+
+
 @router.get("/scan")
 def scan(deep: bool = False):
     """Find ONVIF cameras. Multicast WS-Discovery first; falls back to a bounded
@@ -51,6 +83,11 @@ def scan(deep: bool = False):
         deep=deep,
         fallback=settings.onvif_unicast_fallback,
     )
+    # "auto": a Tapo camera the device signs in to with its own camera login —
+    # the setup screen asks only for its room.
+    own = device_login() is not None
+    for cam in cameras:
+        cam["auto"] = own and _is_tapo(cam)
     return {
         "cameras": cameras,
         "interfaces": net.local_ipv4s(),
@@ -61,10 +98,17 @@ def scan(deep: bool = False):
 
 @router.post("/probe")
 def probe_camera(req: ProbeRequest):
-    """Full interrogation of one discovered camera (proves the credentials)."""
+    """Full interrogation of one discovered camera (proves the credentials).
+    No username / password given and the device has its own camera login: that
+    login, and the reply's URIs come without it (device_login: true)."""
+    login = None if (req.username or req.password) else device_login()
+    user, password = login or (req.username, req.password)
     try:
-        result = probe(req.xaddr, req.username, req.password,
+        result = probe(req.xaddr, user, password,
                        preferred_height=settings.camera_preferred_height)
     except OnvifError as exc:
         raise HTTPException(400, str(exc))
+    if login:
+        result = _strip_logins(result)
+        result["device_login"] = True
     return result

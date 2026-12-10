@@ -33,3 +33,5 @@ VERSION   text eol=lf
 /cloud/README.md                 export-ignore
 /setup/usb/                      export-ignore
 /setup/promote_to_prod.sh        export-ignore
+/CLAUDE.md                        export-ignore
+/.claude/                        export-ignore

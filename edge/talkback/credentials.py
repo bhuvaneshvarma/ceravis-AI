@@ -110,7 +110,7 @@ def set_password(camera_id: str, password: str, source: str = "operator") -> Non
     logger.info("talkback credential stored for %s (%s)", camera_id, source)
 
 
-def set_home_password(password: str) -> list[str]:
+def set_home_password(password: str, source: str = "operator") -> list[str]:
     """Store THE home's TP-Link account password, for every camera.
 
     Clears the per-camera entries an operator typed, because they are the stale
@@ -119,7 +119,7 @@ def set_home_password(password: str) -> list[str]:
     bench cameras started refusing together. Entries the device found for
     itself (source "stream") are kept; they were proven, not typed.
     Returns the camera ids whose override was cleared."""
-    entry = _entry(password, "operator")
+    entry = _entry(password, source)
     with _lock:
         data = _read()
         cleared = [cid for cid, e in data.items()
@@ -131,6 +131,22 @@ def set_home_password(password: str) -> list[str]:
     guard.reset()                      # every camera may use it: clear them all
     logger.info("talkback home credential stored (cleared %d per-camera)", len(cleared))
     return cleared
+
+
+def use_device_password() -> bool:
+    """The device's own TP-Link password (settings.tapo_password, from the
+    install's secrets) becomes the home password — unless an operator typed one
+    on the setup screen, which stays. Called at start; True when it stored one."""
+    password = (settings.tapo_password or "").strip()
+    if not password:
+        return False
+    home = _read().get(HOME) or {}
+    if home and home.get("source", "operator") != "device":
+        return False                                   # an operator's choice wins
+    if home.get("sha256") == hashlib.sha256(password.encode("utf-8")).hexdigest().upper():
+        return False                                   # already this one
+    set_home_password(password, source="device")
+    return True
 
 
 def _lookup(data: dict, camera_id: str) -> tuple[dict, str]:

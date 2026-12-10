@@ -3,11 +3,25 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
-## 2.0.0 — in development (`dev_ceravis2.0`)
+## 2.0.0 — the first 2.0 release (`prod_ceravis2.0`, 2026-12-10)
 
 Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
 no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
 phase is listed here by its code as it lands.
+
+- **4G — production 2.0: the fleet's secrets.** `ceravis-secrets.env` takes
+  five more keys, each into its own root-only credential: `CAMERA_USERNAME` /
+  `CAMERA_PASSWORD` (a Tapo camera the setup scan finds connects with them by
+  itself — only its room is picked; the browser never receives the login),
+  `TAPO_PASSWORD` (talk-back's home TP-Link password at start, unless an
+  operator typed one), `FMS_HMAC_SECRET` (the central FMS's live-link token:
+  the two-part stream token sealed with it opens LIVE only, its `sub` naming
+  the FMS) and `CENTRAL_AGENT_CMD` (the FMS's install command, run once as root
+  at the end of the install by `setup/install_central_agent.sh`, never
+  printed). The encrypted keys' passphrase is asked on one small screen
+  (whiptail) before the install starts; the install ends with every service's
+  state. `CLAUDE.md` is development-only (left out of releases and
+  production). Test: `tests/test_fleet_secrets.py`.
 
 - **P0 — everyone is a person.** Tracking, pose and every rule run for
   everyone on every camera, always (1.1 switched them off until someone was
