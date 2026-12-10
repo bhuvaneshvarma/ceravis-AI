@@ -152,15 +152,14 @@ def ai_local_rtsp_url(camera) -> str:
 
 
 def record_source_name(camera) -> str:
-    """The path whose stream FEEDS recording: the camera's FULL-RESOLUTION stream
-    — the AI's own path (ai_path_name), which is the live path itself unless the
-    camera needs a second, bigger stream for the AI (the C260: 4K H.265 beside a
-    720p H.264 view). Recordings are kept at the camera's best (owner,
-    2026-11-30); H.265 plays on a PC (VLC, Windows with the HEVC extension),
-    not in most browsers. Both are streams MediaMTX already holds, so recording
-    costs the camera nothing. Only ever a loopback PULL source, so a slash here
-    is harmless."""
-    return ai_path_name(camera)
+    """The path whose stream FEEDS recording: the camera's LIVE path — always
+    H.264 (the wizard picks the live view among H.264 profiles only), so every
+    recording plays in every browser and player. Never H.265 (owner,
+    2026-12-10, replacing 2026-11-30's "best stream"): the C260 records its
+    720p H.264 view, not its 4K H.265; the AI keeps its own path (ai_path_name).
+    A stream MediaMTX already holds, so recording costs the camera nothing.
+    Only ever a loopback PULL source, so a slash here is harmless."""
+    return stream_path(camera.camera_id)
 
 
 def record_path_name(camera) -> str:

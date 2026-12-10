@@ -103,10 +103,10 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
   running for the recorder alone (owner, 2026-11-30 — b325127's "every camera
   records continuously" was a misreading, undone). With nobody signed in
   nothing is detected and nothing recorded;
-- recordings are each camera's BEST stream (`record_source_name` = the AI's
-  path): the living-room C260 in 4K H.265 (no H.264 above 720p exists on it;
-  plays on a PC — VLC, Windows with the HEVC extension), the lounge C220 in
-  1440p H.264 (owner, 2026-11-30);
+- recordings are each camera's LIVE path, always H.264, never H.265 (owner,
+  2026-12-10, replacing 11-30's "best stream"): the living-room C260 records its
+  720p H.264 view (its 4K H.265 feeds the AI only), the lounge C220 its 1440p
+  H.264 (`record_source_name` = `stream_path`);
 - a zone is ignored only when the installer switches on "Ignore this zone", and
   it drops only a person drawn inside it (`ignore_zone_min_inside`: 100%,
   the whole box; owner, 2026-11-30) — someone standing in front of a mirror or a TV is kept (owner,

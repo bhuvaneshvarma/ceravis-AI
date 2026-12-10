@@ -124,8 +124,8 @@ live_codec["OLD"] = "h264"
 check("a camera fixed at the camera end recovers with no restart",
       ctrl._recordable("OLD") is True)
 
-# The codec judged is the RECORDED stream's: the C260 is viewed in 720p H.264
-# and recorded from its 4K H.265 (the AI's own path); one camera, one stream.
+# The codec judged is the RECORDED stream's: the live H.264 path on every
+# camera (owner, 2026-12-10), the C260's 4K H.265 AI path never recorded.
 import livestream.mediamtx_client as _mtx                     # noqa: E402
 _probed, _negotiated = [], []
 _saved = _mtx.path_codec, _mtx.source_state
@@ -133,9 +133,9 @@ _mtx.path_codec = lambda cid: (_probed.append(cid), "h264")[1]
 _mtx.source_state = lambda name: (_negotiated.append(name), (True, "h265"))[1]
 two = _NS(camera_id="LIVING_ROOM", ai_rtsp_url="rtsp://cam/stream1")
 one = _NS(camera_id="LOUNGE", ai_rtsp_url="")
-check("two streams: the recorded 4K path's codec, not the live view's",
-      _mtx.record_source_codec(two) == "h265" and _negotiated == [_mtx.record_source_name(two)]
-      and not _probed)
+check("two streams: the recorded live view's probed codec (H.264), never the AI's",
+      _mtx.record_source_codec(two) == "h264" and _probed == ["LIVING_ROOM"] and not _negotiated)
+_probed.clear()
 check("one stream: the live path's probed codec",
       _mtx.record_source_codec(one) == "h264" and _probed == ["LOUNGE"])
 _mtx.path_codec, _mtx.source_state = _saved

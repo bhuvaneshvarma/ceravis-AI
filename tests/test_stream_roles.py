@@ -109,8 +109,8 @@ check("split camera: the AI reads its own slash-free path",
       mtx.ai_path_name(two) == "LIVING_ROOM-ai")
 check("but viewers still get the prefixed live path (frp routes on it)",
       mtx.stream_path(two.camera_id) == "abc123/LIVING_ROOM")
-check("recording takes the camera's BEST stream, the AI's (owner, 2026-11-30: 4K)",
-      mtx.record_source_name(two) == "LIVING_ROOM-ai")
+check("recording takes the live H.264 path, never the AI's H.265 (owner, 2026-12-10)",
+      mtx.record_source_name(two) == "abc123/LIVING_ROOM")
 check("and the live path when there is no bigger one",
       mtx.record_source_name(one) == "abc123/LOUNGE")
 check("the AI loopback URL points at the AI path",
