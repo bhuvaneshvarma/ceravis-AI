@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from functools import lru_cache
 from pathlib import Path
 
@@ -107,20 +108,41 @@ def account_recipient() -> dict | None:
             "is_primary_recipient": True}
 
 
+# What a 1.x enrollment folder held only to RECOGNISE the person — 2.0
+# recognises nobody, so none of it is kept (owner, 2026-12-11): the body / face
+# vectors with the crops they were made from (body/, face/) and the enrollment
+# job's state and frame tags. The person's own photos and videos stay.
+_RECOGNITION_ONLY = ("body", "face", "status.json", "labels.json")
+
+
 def migrate_legacy_account() -> None:
-    """Once, at service start on a device signed in by an older version, before
-    any component opens a file: account.json loses the app-server user id, and
-    the recipient's 1.1 enrollment folder, named after that id, becomes
-    RECIPIENT_ID (so the reset finds it)."""
+    """At service start, before any component opens a file, what an older
+    version left is brought to 2.0: account.json loses the app-server user id
+    and the recipient's 1.1 enrollment folder, named after that id, becomes
+    RECIPIENT_ID (so the reset finds it) — once; and every enrollment folder
+    loses what served recognition only (_RECOGNITION_ONLY), keeping the
+    photos and videos. Nothing left to do: nothing changes."""
     store = AccountConfig()
     acct = store.get()
-    old = acct.get("ceravisUserId")
-    if old is None:
-        return
     base = Path(store.store.base_path) / "recipients"
-    src, dst = base / str(old), base / RECIPIENT_ID
-    if src.is_dir() and not dst.exists():
-        src.rename(dst)
-    store.save({k: v for k, v in acct.items() if k not in _RETIRED_KEYS})
-    logger.info("account: the app-server user id is no longer kept on this device "
-                "(account.json and the enrollment folder updated)")
+    old = acct.get("ceravisUserId")
+    if old is not None:
+        src, dst = base / str(old), base / RECIPIENT_ID
+        if src.is_dir() and not dst.exists():
+            src.rename(dst)
+        store.save({k: v for k, v in acct.items() if k not in _RETIRED_KEYS})
+        logger.info("account: the app-server user id is no longer kept on this device "
+                    "(account.json and the enrollment folder updated)")
+    for folder in (base.iterdir() if base.is_dir() else ()):
+        if not folder.is_dir():
+            continue
+        dropped = [name for name in _RECOGNITION_ONLY if (folder / name).exists()]
+        for name in dropped:
+            path = folder / name
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        if dropped:
+            logger.info("enrollment %s: recognition data removed (%s) — 2.0 recognises "
+                        "nobody; the photos and videos are kept", folder.name, ", ".join(dropped))

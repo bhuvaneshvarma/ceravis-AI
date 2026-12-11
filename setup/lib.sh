@@ -78,16 +78,39 @@ remove_fleet_agent() {
     return 0
 }
 
+# The edge_id is SETTLED once the central server's agent has delivered it
+# (owner, 2026-12-11): setup/sync_edge_id.sh writes this marker the first time
+# an identity the agent wrote after its install started (install_central_agent.sh
+# touches CENTRAL_AGENT_STARTED just before it runs the agent) matches the
+# stored edge_id. From then on the edge_id never changes again — no update,
+# re-install or later identity replaces it — and its hand-over units are off.
+# Only seal.sh (a golden image: every copy gets its own) removes the marker.
+EDGE_ID_SETTLED="${CERAVIS_EDGE_ID_SETTLED:-/etc/ceravis/edge_id.settled}"
+CENTRAL_AGENT_STARTED="${CERAVIS_CENTRAL_AGENT_STARTED:-/etc/ceravis/.central-agent-started}"
+edge_id_settled() { [ -s "$EDGE_ID_SETTLED" ]; }
+
+# The hand-over units on (at boot + watching the agent's identity) until the
+# edge_id is settled; off for good from then on. Idempotent.
+edge_id_watch() {
+    if edge_id_settled; then
+        sudo systemctl disable --now ceravis-edge-id.path >/dev/null 2>&1 || true
+        sudo systemctl disable ceravis-edge-id.service >/dev/null 2>&1 || true
+    else
+        sudo systemctl enable ceravis-edge-id.service >/dev/null 2>&1 || true
+        sudo systemctl enable --now ceravis-edge-id.path >/dev/null 2>&1 || true
+    fi
+}
+
 # The edge_id hand-over (setup/sync_edge_id.sh): the root-only credential the
-# app reads, kept in step with ceravis.service at every boot (and with the old
-# agent's identity, where one exists). Installs and enables its units, then
-# stores what there is to store. Never clears a stored edge_id.
+# app reads, kept in step with ceravis.service at every boot (and with the
+# agent's identity, where one exists) until the edge_id is settled. Installs
+# its units, switches them on (off once settled), then stores what there is to
+# store. Never clears a stored edge_id.
 setup_edge_id() {
     install_unit "$EDGE_DIR/infra/systemd/ceravis-edge-id.service"
     install_unit "$EDGE_DIR/infra/systemd/ceravis-edge-id.path"
     sudo systemctl daemon-reload
-    sudo systemctl enable ceravis-edge-id.service >/dev/null 2>&1 || true
-    sudo systemctl enable --now ceravis-edge-id.path >/dev/null 2>&1 || true
+    edge_id_watch
     sudo bash "$CERAVIS_ROOT/setup/sync_edge_id.sh" --migrate         || echo "WARNING: the edge_id was not handed to the app - see the line above"
 }
 

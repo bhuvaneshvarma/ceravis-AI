@@ -67,7 +67,7 @@ for d in events recordings recordings_proof outbox recipients certs .cache; do
 done
 
 say "the edge_id (each copy gets its own) and what an old fleet agent left"
-rm -f "$CERAVIS_CREDSTORE/edge_id"
+rm -f "$CERAVIS_CREDSTORE/edge_id" "$EDGE_ID_SETTLED" "$CENTRAL_AGENT_STARTED"
 remove_fleet_agent
 rm -rf /var/lib/ceravis-fleet-agent 2>/dev/null || true
 # A bench's open testing consoles (UI_TESTING_OPEN, in a ceravis.service

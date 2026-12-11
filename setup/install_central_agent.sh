@@ -14,6 +14,9 @@
 # CERAVIS_EDGE_ID (its routing address) in its environment. It is never
 # printed: its output goes to the root-only log /var/log/ceravis-central-agent.log.
 # Done once per command: a changed CENTRAL_AGENT_CMD runs again by itself.
+# Just before it runs, /etc/ceravis/.central-agent-started is touched: the
+# identity the agent writes after that settles the edge_id for good
+# (setup/sync_edge_id.sh) — once settled, a later run changes nothing.
 # A failure is reported, never fatal to the CERAVIS install.
 # =============================================================
 set -euo pipefail
@@ -51,6 +54,8 @@ fi
 DEVICE_ID="$(device_name 2>/dev/null || true)"
 EDGE_ID="$(cat "$CERAVIS_CREDSTORE/edge_id" 2>/dev/null || true)"
 touch "$LOG" && chmod 0600 "$LOG"
+install -d -m 0755 "$(dirname "$CENTRAL_AGENT_STARTED")"
+touch "$CENTRAL_AGENT_STARTED"
 echo "==== $(date -Is) central agent install (device $DEVICE_ID)" >> "$LOG"
 echo "  central agent: running the FMS install command (log: $LOG)"
 rc=0
