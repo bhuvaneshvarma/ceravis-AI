@@ -62,6 +62,13 @@ for d in "${DEV_ONLY[@]}"; do
     git rm -rq --cached --ignore-unmatch -- "$d" >/dev/null
     rm -rf -- "$d"
 done
+# Production values (owner, 2026-12-11): dev and the bench keep test values;
+# production — and every release built from it — always has these.
+ENVF=edge/infra/env/jetson.env
+sed -i -E 's/^(UI_SESSION_IDLE_MINUTES=)[0-9]*/\115/' "$ENVF"
+tr -d '\r' < "$ENVF" | grep -qx 'UI_SESSION_IDLE_MINUTES=15' \
+    || { echo "$ENVF: UI_SESSION_IDLE_MINUTES=15 not set" >&2; exit 1; }
+git add -- "$ENVF"
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
     git commit -q --no-edit
 elif ! git diff --cached --quiet; then
