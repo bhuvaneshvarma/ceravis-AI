@@ -210,6 +210,11 @@ Pages under `edge/static` need no restart at all (served from disk).
   URLs and frpc). `--migrate` still carries an old home's app-server edge_id over
   once. The devops agent should deliver a new edge_id the same way (write the
   credential, or run `sync_edge_id.sh`).
+- **The central server's edge_id is final** (owner, 2026-12-11): the first
+  identity its agent writes after `install_central_agent.sh` starts it, once
+  stored, is SETTLED (`/etc/ceravis/edge_id.settled`) and the `ceravis-edge-id`
+  units are switched off for good (`lib.sh` `edge_id_watch`). No identity,
+  update or re-install changes it afterwards; only `seal.sh` removes the mark.
 - The agent, its installer, unit and tests, and the Java FMS's enroll and
   heartbeat protocols (`docs/fleet-enrollment-api.md`,
   `docs/fleet-heartbeat-api.md`) are kept on `dev_ceravis1.1` only (switched

@@ -208,15 +208,29 @@ from config import account_config as ac                            # noqa: E402
 
 put("account.json", json.dumps({"ceravisUserId": 160, "email": "care@example.com",
                                 "firstName": "Care", "edgeId": "CAr5old"}).encode())
+put("recipients/160/photos/front.jpg", b"p" * 64)
+put("recipients/160/videos/walk.mp4", b"v" * 64)
 put("recipients/160/body/embeddings.npy", b"n" * 64)
+put("recipients/160/body/crops/ref_00.jpg", b"c" * 64)
+put("recipients/160/face/embeddings.npy", b"f" * 64)
+put("recipients/160/status.json", b"{}")
+put("recipients/160/labels.json", b"{}")
+put("recipients/old/body/adaptive.npy", b"a" * 64)      # another, earlier folder
 ac.migrate_legacy_account()
 acct = json.loads((D / "account.json").read_text())
 check("account.json keeps the person, loses the user id (an old edgeId is left to its own migration)",
       "ceravisUserId" not in acct and acct["email"] == "care@example.com"
       and acct["edgeId"] == "CAr5old", str(acct))
-check("...the enrollment folder is renamed to the local recipient id, its data intact",
+mine = D / f"recipients/{ac.RECIPIENT_ID}"
+check("...the enrollment folder is renamed to the local recipient id, the photos and videos intact",
       not (D / "recipients/160").exists()
-      and (D / f"recipients/{ac.RECIPIENT_ID}/body/embeddings.npy").read_bytes() == b"n" * 64)
+      and (mine / "photos/front.jpg").read_bytes() == b"p" * 64
+      and (mine / "videos/walk.mp4").read_bytes() == b"v" * 64)
+check("...what served recognition only is gone: body/face vectors, crops, job state, frame tags",
+      sorted(p.name for p in mine.iterdir()) == ["photos", "videos"],
+      str(sorted(p.name for p in mine.iterdir())))
+check("...in every enrollment folder, not only the care recipient's",
+      not (D / "recipients/old/body").exists())
 check("...the recipient the device serves is that local id, with no user id",
       ac.account_recipient() == {"recipient_id": ac.RECIPIENT_ID, "full_name": "Care",
                                  "is_primary_recipient": True} and ac.signed_in())

@@ -449,7 +449,11 @@ svc_line() {    # <label> <state> <ok-state>
 }
 svc_line "ceravis (the app)"        "$(systemctl is-active ceravis 2>/dev/null || true)" active
 svc_line "frpc (remote access)"     "$(systemctl is-active frpc 2>/dev/null || true)" active
-svc_line "edge_id hand-over"        "$(systemctl is-enabled ceravis-edge-id.path 2>/dev/null || true)" enabled
+if edge_id_settled; then
+    printf '  %-28s %s\n' "edge_id" "OK (settled by the central server - permanent)"
+else
+    svc_line "edge_id hand-over"    "$(systemctl is-enabled ceravis-edge-id.path 2>/dev/null || true)" enabled
+fi
 svc_line "nightly reboot timer"     "$(systemctl is-active ceravis-reboot.timer 2>/dev/null || true)" active
 API=down
 for _ in $(seq 1 60); do

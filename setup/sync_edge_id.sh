@@ -24,6 +24,15 @@
 #   --store-only  write the file only; the caller re-writes the units and
 #                 restarts ceravis itself (setup/update.sh).
 #
+# SETTLED (owner, 2026-12-11): the edge_id the central server's agent delivers
+# is final. The first time an identity written after the agent's install began
+# (setup/install_central_agent.sh touches /etc/ceravis/.central-agent-started)
+# matches the stored edge_id, this writes /etc/ceravis/edge_id.settled and
+# switches its own units off (lib.sh edge_id_watch). From then on the stored
+# edge_id is never replaced — by a later identity, an update or a re-install —
+# and only the credential list of ceravis.service is still kept right. Only
+# seal.sh removes the marker.
+#
 # It also keeps ceravis.service loading exactly what exists: systemd refuses to
 # start a unit whose credential file is missing (a sealed image, a file removed
 # by hand). Idempotent: nothing changed, nothing restarts.
@@ -67,16 +76,21 @@ except (OSError, ValueError):
 # value it would refuse is never handed to the app either.
 routable() { [[ "$1" =~ ^[A-Za-z0-9_-]{3,128}$ ]]; }
 
-EID=""; FROM=""; STATUS=0
-if [ -s "$IDENTITY" ]; then
-    EID="$(json_value "$IDENTITY" edge_id)"; FROM="the fleet (FMS)"
+EID=""; FROM=""; STATUS=0; SETTLED=0
+if edge_id_settled; then
+    SETTLED=1
+    echo "edge_id: settled by the central server ($(head -c 25 "$EDGE_ID_SETTLED")) - kept, never changed"
+elif [ -s "$IDENTITY" ]; then
+    EID="$(json_value "$IDENTITY" edge_id)"; FROM="the central server (its agent's identity)"
 elif [ "$MIGRATE" = 1 ] && [ ! -s "$TARGET" ] && [ -s "$(data_dir)/account.json" ]; then
     EID="$(json_value "$(data_dir)/account.json" edgeId)"
     FROM="this home's app-server edge_id, kept until the FMS confirms it"
 fi
 
 CHANGED=0
-if [ -z "$FROM" ]; then
+if [ "$SETTLED" = 1 ]; then
+    :
+elif [ -z "$FROM" ]; then
     echo "edge_id: not enrolled with the fleet yet — nothing to hand over"
 elif [ -z "$EID" ] && [ ! -s "$IDENTITY" ]; then
     echo "edge_id: not enrolled with the fleet yet, and no earlier edge_id to keep"
@@ -89,6 +103,18 @@ elif [ "$(cat "$TARGET" 2>/dev/null || true)" != "$EID" ]; then
     (umask 077 && printf '%s' "$EID" > "$TARGET.new" && mv -f "$TARGET.new" "$TARGET")
     echo "edge_id: $EID ($FROM) stored in $TARGET (root only)"
     CHANGED=1
+fi
+
+# Settled: the central server's agent wrote this identity after its install
+# began, and it is what is stored now. Final from here on.
+if [ "$SETTLED" = 0 ] && [ "$STATUS" = 0 ] && [ -n "$EID" ] && [ -s "$IDENTITY" ] \
+        && [ -e "$CENTRAL_AGENT_STARTED" ] && [ "$IDENTITY" -nt "$CENTRAL_AGENT_STARTED" ] \
+        && [ "$(cat "$TARGET" 2>/dev/null || true)" = "$EID" ]; then
+    install -d -m 0755 "$(dirname "$EDGE_ID_SETTLED")"
+    printf '%s settled from the central server agent identity\n' "$(date -Is)" > "$EDGE_ID_SETTLED.new"
+    mv -f "$EDGE_ID_SETTLED.new" "$EDGE_ID_SETTLED"
+    edge_id_watch
+    echo "edge_id: settled by the central server - permanent now; the hand-over units are off"
 fi
 
 if [ "$STORE_ONLY" = 0 ]; then

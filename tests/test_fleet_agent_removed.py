@@ -13,7 +13,9 @@ Checked:
      identity the edge_id came from, says so once, and is silent and harmless
      on a second run or on a device that never had it;
   4. the edge_id hand-over stays (sync_edge_id.sh and its units, set up by
-     lib.sh setup_edge_id).
+     lib.sh setup_edge_id);
+  5. the edge_id the central server's agent delivers is final (owner,
+     2026-12-11), run for real: settled once, its units off, never replaced.
 
     python tests/test_fleet_agent_removed.py
 """
@@ -134,6 +136,97 @@ for script in ("setup/setup.sh", "setup/upgrade.sh", "setup/install.sh"):
     check(f"{script} sets up the edge_id hand-over", "setup_edge_id" in read(script))
 check("sync_edge_id.sh never clears a stored edge_id (no rm of the credential)",
       not re.search(r'rm[^\n]*"\$TARGET"', read("setup/sync_edge_id.sh")))
+
+print("\n5. the central server's edge_id is final: settled once, never changed again")
+check("install_central_agent.sh marks when the agent starts; update.sh and setup_edge_id "
+      "switch the hand-over through edge_id_watch; seal.sh removes both marks",
+      'touch "$CENTRAL_AGENT_STARTED"' in read("setup/install_central_agent.sh")
+      and "edge_id_watch" in read("setup/update.sh")
+      and "systemctl enable" not in read("setup/update.sh").split("edge_id_watch")[0][-400:]
+      and '"$EDGE_ID_SETTLED" "$CENTRAL_AGENT_STARTED"' in read("setup/seal.sh"))
+if BASH is None:
+    print("  skipped: needs bash")
+else:
+    with tempfile.TemporaryDirectory() as scratch:
+        tmp = pathlib.Path(scratch)
+        stubs, log = tmp / "stubs", tmp / "did.log"
+        cred, ident = tmp / "credstore", tmp / "agent/identity.json"
+        settled, started = tmp / "etc/edge_id.settled", tmp / "etc/.central-agent-started"
+        for d in (stubs, tmp / "units", tmp / "data", ident.parent):
+            d.mkdir(parents=True, exist_ok=True)
+
+        def bash_path(p: pathlib.Path) -> str:
+            s = p.as_posix()
+            return f"/{s[0].lower()}{s[2:]}" if os.name == "nt" and s[1:2] == ":" else s
+
+        # Root, its lock and root-owned files are the device's; here: stand-ins.
+        stub = {"sudo": '"$@"\n', "id": "echo 0\n", "flock": "exit 0\n",
+                "systemctl": f'echo "systemctl $*" >> "{log.as_posix()}"\n',
+                # only `install -d` is used: folders, without owner or mode
+                "install": ('while [ $# -gt 0 ]; do case "$1" in -o|-g|-m) shift 2 ;; -d) shift ;; '
+                            '*) mkdir -p "$1"; shift ;; esac; done\n')}
+        for name, body in stub.items():
+            (stubs / name).write_bytes(("#!/bin/sh\n" + body).encode())
+            (stubs / name).chmod(0o755)
+        env = (f'export PATH="{bash_path(stubs)}:$PATH" CERAVIS_LAYOUT_FILE=/nonexistent '
+               f'CERAVIS_CREDSTORE="{bash_path(cred)}" FMS_IDENTITY_FILE="{bash_path(ident)}" '
+               f'CERAVIS_SYNC_LOCK="{bash_path(tmp / "lock")}" CERAVIS_UNIT_DIR="{bash_path(tmp / "units")}" '
+               f'CERAVIS_EDGE_ID_SETTLED="{bash_path(settled)}" '
+               f'CERAVIS_CENTRAL_AGENT_STARTED="{bash_path(started)}" '
+               f'CERAVIS_DATA_DIR="{bash_path(tmp / "data")}" CERAVIS_PYTHON="{pathlib.Path(sys.executable).as_posix()}" '
+               f'USER=ceravis; ')
+
+        def sync(*args):
+            log.unlink(missing_ok=True)
+            r = subprocess.run([BASH, "-c", env + f'bash "{(ROOT / "setup/sync_edge_id.sh").as_posix()}" '
+                                + " ".join(args)], capture_output=True, text=True, timeout=60)
+            return r, (log.read_text() if log.exists() else "")
+
+        # File times only order the steps: fixed stamps, never the clock.
+        T0 = 1_800_000_000
+
+        def identity(eid: str, at: int):
+            ident.write_text('{"edge_id": "%s"}' % eid)
+            os.utime(ident, (at, at))
+
+        def stored() -> str:
+            f = cred / "edge_id"
+            return f.read_text() if f.exists() else ""
+
+        identity("oldFleetId1", T0 - 3600)                 # an older agent's identity
+        r, did = sync("--migrate")
+        check("before the central agent ran: the identity is handed over, NOT settled",
+              stored() == "oldFleetId1" and not settled.exists() and "disable" not in did,
+              r.stdout + r.stderr + did)
+        started.parent.mkdir(parents=True, exist_ok=True)
+        started.touch()
+        os.utime(started, (T0 - 60, T0 - 60))
+        identity("centralEdge42", T0)                   # the central agent writes its own
+        r, did = sync()
+        check("the central agent's identity: stored, settled, the hand-over units switched off",
+              stored() == "centralEdge42" and settled.exists()
+              and "disable --now ceravis-edge-id.path" in did
+              and "disable ceravis-edge-id.service" in did
+              and "try-restart ceravis" in did, r.stdout + r.stderr + did)
+        identity("anotherEdge77", T0 + 60)                  # any later identity
+        r, did = sync("--migrate")
+        check("once settled: a later identity changes nothing, and says so",
+              stored() == "centralEdge42" and "settled by the central server" in r.stdout
+              and "try-restart" not in did and r.returncode == 0, r.stdout + r.stderr + did)
+        log.unlink(missing_ok=True)
+        r = subprocess.run([BASH, "-c", env + f'. "{(ROOT / "setup/lib.sh").as_posix()}"; edge_id_watch'],
+                           capture_output=True, text=True, timeout=60)
+        did = log.read_text() if log.exists() else ""
+        check("edge_id_watch (install, update) keeps the units OFF once settled",
+              "enable" not in did.replace("disable", "") and "disable --now ceravis-edge-id.path" in did,
+              r.stdout + r.stderr + did)
+        settled.unlink()
+        log.unlink(missing_ok=True)
+        subprocess.run([BASH, "-c", env + f'. "{(ROOT / "setup/lib.sh").as_posix()}"; edge_id_watch'],
+                       capture_output=True, text=True, timeout=60)
+        did = log.read_text() if log.exists() else ""
+        check("...and ON while not settled (as before)",
+              "enable --now ceravis-edge-id.path" in did and "enable ceravis-edge-id.service" in did, did)
 
 print()
 if failures:

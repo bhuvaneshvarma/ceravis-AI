@@ -9,6 +9,20 @@ Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
 no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
 phase is listed here by its code as it lands.
 
+- **4G — the central server's edge_id is final.** The edge_id the central server's
+  agent delivers after the install (`setup/install_central_agent.sh` marks when
+  it starts) is SETTLED by `setup/sync_edge_id.sh`: `/etc/ceravis/edge_id.settled`
+  is written and the hand-over units (`ceravis-edge-id.path` / `.service`) are
+  switched off. From then on no identity, update or re-install changes it
+  (`lib.sh edge_id_watch`); only `seal.sh` removes the mark. A device whose
+  agent has not delivered one yet behaves as before.
+- **4G — an upgraded 1.x home keeps only the person.** At start, every enrollment
+  folder (`<data>/recipients/*`) loses what served recognition only — the
+  body / face vectors and their crops (`body/`, `face/`), the enrollment job's
+  state and frame tags — and keeps the care recipient's own photos and videos.
+  The account, cameras, zones, talk-back, events and recordings are untouched.
+  Test: `tests/test_recipient_reset.py`, `tests/test_fleet_agent_removed.py` (5).
+
 - **4G — the release carries the bench's engines.** `setup/collect_bench_models.sh`
   fetches the ONNX and the TensorRT engines already built on the bench (their
   fingerprints recorded there by `export_models.py --fingerprint`, every file

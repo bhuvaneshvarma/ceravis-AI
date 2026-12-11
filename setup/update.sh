@@ -190,9 +190,9 @@ remove_fleet_agent
 install_unit "$NEW/cloud/systemd/frpc.service"
 log "switching to $NEW_VERSION"
 switch_to "$NEW"
-# The edge_id hand-over (setup/sync_edge_id.sh): on at boot and on every change.
-systemctl enable ceravis-edge-id.service >/dev/null 2>&1 || true
-systemctl enable --now ceravis-edge-id.path >/dev/null 2>&1 || true
+# The edge_id hand-over (setup/sync_edge_id.sh): on at boot and on every change,
+# until the central server settled it — off for good from then on.
+edge_id_watch
 
 # ---- 6-7. check, keep or roll back -----------------------------------------------------------
 if healthy; then
