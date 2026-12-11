@@ -65,9 +65,15 @@ done
 # Production values (owner, 2026-12-11): dev and the bench keep test values;
 # production — and every release built from it — always has these.
 ENVF=edge/infra/env/jetson.env
-sed -i -E 's/^(UI_SESSION_IDLE_MINUTES=)[0-9]*/\115/' "$ENVF"
-tr -d '\r' < "$ENVF" | grep -qx 'UI_SESSION_IDLE_MINUTES=15' \
-    || { echo "$ENVF: UI_SESSION_IDLE_MINUTES=15 not set" >&2; exit 1; }
+PROD_VALUES=(
+    "UI_SESSION_IDLE_MINUTES=15"                              # sign out after 15 idle minutes
+    "CERAVIS_API_BASE_URL=https://pilot.ceravishealth.in/ch"  # the pilot app server, strictly
+)
+for kv in "${PROD_VALUES[@]}"; do
+    k="${kv%%=*}"
+    sed -i -E "s|^${k}=[^[:cntrl:]]*|${kv}|" "$ENVF"
+    tr -d '\r' < "$ENVF" | grep -qxF "$kv" || { echo "$ENVF: $kv not set" >&2; exit 1; }
+done
 git add -- "$ENVF"
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
     git commit -q --no-edit
