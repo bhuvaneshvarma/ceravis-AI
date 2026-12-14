@@ -15,10 +15,22 @@ BoT-SORT lost-track expiry is WALL TIME, and an empty frame is still a step.
      (their upper body) is that person.
   5. Such a track counts as a person for the rules only once a skeleton has
      been found in it — a chair or a coat never shows one.
+  6. A quick fall keeps the person's id (owner, 2026-12-14): a standing box
+     that becomes a lying one where the person stood is the same person —
+     sideways, toward the camera or away from it — but never when the lying
+     box could be one of two people, nor a box far from where they stood.
+  7. A box under the person bar (start_floor) only continues someone already
+     tracked: it never starts a track, held in place or not.
+  8. A person lost while DOWN (box well under their standing height) is
+     waited for tracker_down_lost_secs at that spot (11-29 F2: no box at all
+     for 3.5 s on the floor) — a person lost standing still only
+     tracker_lost_secs. A track held by an unsure box counts as a person only
+     while skeletons keep being found in it.
 
 Run:  PYTHONPATH=edge python tests/test_tracker_expiry.py
 """
 import sys
+from datetime import timedelta
 
 import numpy as np
 
@@ -195,6 +207,125 @@ posture.update("c", 2, PoseEstimation(track_id=2, camera_id="c", frame_id=1,
 after = sorted(s.track.track_id for s in ctx.people(now))
 check("not a person before its skeleton, a person after; others unaffected",
       before == [1] and after == [1, 2], f"{before} -> {after}")
+
+print("\n6. a quick fall keeps the person's id")
+STAND = [300.0, 400.0, 120.0, 360.0]                 # cx, cy, w, h: feet at y=580
+FALLS = {
+    "sideways": [420.0, 540.0, 340.0, 90.0],        # lying to the right, feet where they stood
+    "toward the camera": [300.0, 640.0, 160.0, 150.0],
+    "away from the camera": [300.0, 500.0, 140.0, 150.0],
+}
+
+
+def fall_ids(landing, others=(), scores=None, reach=True):
+    bt = BoTSORT(track_high_thresh=0.5, track_low_thresh=0.1, new_track_thresh=0.6,
+                 match_thresh=0.8, lost_secs=2.0, down_reach=reach)
+    for _ in range(10):
+        NOW[0] += 0.1
+        bt.update(np.array([STAND] + list(others), np.float32),
+                  np.array([0.9] * (1 + len(others)), np.float32))
+    stood = {t.track_id for t in bt.tracked_stracks}
+    seen_after = set()
+    boxes = [landing] + [o for o in others]
+    for _ in range(6):
+        NOW[0] += 0.1
+        out = bt.update(np.array(boxes, np.float32),
+                        np.array(scores or [0.9] * len(boxes), np.float32), start_floor=0.45)
+        seen_after |= {t.track_id for t in out}
+    return stood, seen_after, bt
+
+
+for way, landing in FALLS.items():
+    stood, after, _ = fall_ids(landing)
+    check(f"a fall {way}: the same id lies on the floor", after <= stood and len(after) == 1,
+          f"{stood} -> {after}")
+stood, after, _ = fall_ids(FALLS["sideways"], reach=False)
+check("without stage 3 the same fall was a new person (the bug)", not after & stood,
+      f"{stood} -> {after}")
+stood, after, _ = fall_ids(FALLS["sideways"], scores=[0.3])
+check("a lying box the detector is unsure of (0.3) still continues the person",
+      after <= stood and len(after) == 1, f"{stood} -> {after}")
+stood, after, bt = fall_ids([900.0, 560.0, 300.0, 90.0])
+check("a lying box far from where they stood is not them",
+      not (after & stood) or len(after) > 1, f"{stood} -> {after}")
+NEXT = [440.0, 400.0, 120.0, 360.0]                  # a second person standing beside
+bt = BoTSORT(track_high_thresh=0.5, track_low_thresh=0.1, new_track_thresh=0.6,
+             match_thresh=0.8, lost_secs=2.0)
+for _ in range(10):
+    NOW[0] += 0.1
+    bt.update(np.array([STAND, NEXT], np.float32), np.array([0.9, 0.9], np.float32))
+stood = {t.track_id for t in bt.tracked_stracks}
+after = set()
+for _ in range(6):                                   # both missed; one body on the floor between
+    NOW[0] += 0.1
+    after |= {t.track_id for t in bt.update(np.array([[370.0, 540.0, 300.0, 90.0]], np.float32),
+                                            np.array([0.9], np.float32), start_floor=0.45)}
+check("a body on the floor within reach of two people is given to neither",
+      len(stood) == 2 and not (after & stood), f"{stood} -> {after}")
+
+
+print("\n7. a box under the person bar continues a person, never starts one")
+bt = tracker()
+ids = set()
+for _ in range(40):                                 # 4 s of a chair at 0.3, held in place
+    NOW[0] += 0.1
+    ids |= {t.track_id for t in bt.update(BOX, np.array([0.3], np.float32), start_floor=0.45)}
+check("an unsure box held still for 4 s never becomes a person", not ids, f"{ids}")
+bt = tracker()
+for _ in range(10):
+    NOW[0] += 0.1
+    first = {t.track_id for t in bt.update(BOX, SCORE, start_floor=0.45)}
+kept = set()
+for _ in range(10):
+    NOW[0] += 0.1
+    kept |= {t.track_id for t in bt.update(BOX, np.array([0.25], np.float32), start_floor=0.45)}
+check("the same person scoring 0.25 for a second keeps their id", kept == first,
+      f"{first} -> {kept}")
+
+print("\n8. lost while down: waited for longer at that spot")
+
+
+def lost_then_back(boxes_before, gap, back):
+    bt = BoTSORT(track_high_thresh=0.5, track_low_thresh=0.1, new_track_thresh=0.6,
+                 match_thresh=0.8, lost_secs=2.0, down_lost_secs=6.0)
+    for b in boxes_before:
+        NOW[0] += 0.1
+        bt.update(np.array([b], np.float32), np.array([0.9], np.float32))
+    before = {t.track_id for t in bt.tracked_stracks}
+    empty(bt, gap)
+    ids = set()
+    for _ in range(5):
+        NOW[0] += 0.1
+        ids |= {t.track_id for t in bt.update(np.array([back], np.float32),
+                                              np.array([0.4], np.float32), start_floor=0.45)}
+    return before, ids
+
+
+DOWN = [300.0, 540.0, 260.0, 90.0]                    # on the floor where they stood
+fell = [STAND] * 20 + [[300.0, 470.0, 160.0, 220.0], DOWN, DOWN]
+before, ids = lost_then_back(fell, 3.5, DOWN)
+check("on the floor, unseen 3.5 s, found again unsure: the same person", ids == before,
+      f"{before} -> {ids}")
+before, ids = lost_then_back(fell, 7.0, DOWN)
+check("unseen longer than tracker_down_lost_secs: not held for ever", not (ids & before),
+      f"{before} -> {ids}")
+before, ids = lost_then_back([STAND] * 20, 3.5, STAND)
+check("lost STANDING for 3.5 s: tracker_lost_secs as before (a new person may come)",
+      not (ids & before), f"{before} -> {ids}")
+
+held = Track(track_id=3, camera_id="c", frame_id=1, timestamp=now, bbox=box, confidence=0.3,
+             unsure=True)
+tracks.update(TrackResult(camera_id="c", frame_id=2, timestamp=now, tracks=[held]))
+no_sk = [s.track.track_id for s in ctx.people(now)]
+posture.update("c", 3, PoseEstimation(track_id=3, camera_id="c", frame_id=2,
+                                      timestamp=now, keypoints=kps))
+with_sk = [s.track.track_id for s in ctx.people(now)]
+later = now + timedelta(seconds=ctx.UNSURE_SKELETON_SECS + 1)
+held2 = held.model_copy(update={"timestamp": later})
+tracks.update(TrackResult(camera_id="c", frame_id=3, timestamp=later, tracks=[held2]))
+stale = [s.track.track_id for s in ctx.people(later)]
+check("an unsure track: a person while skeletons are found in it, not once they stop",
+      no_sk == [] and with_sk == [3] and stale == [], f"{no_sk} / {with_sk} / {stale}")
 
 if failures:
     print(f"\n{len(failures)} FAILED: " + "; ".join(failures))

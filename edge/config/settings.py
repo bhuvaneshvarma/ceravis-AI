@@ -436,6 +436,22 @@ class Settings(BaseSettings):
     # room indefinitely and be inherited by the next person at that spot.
     tracker_lost_secs: float = 2.0
     tracker_match_thresh: float = 0.8
+    # A person who goes down keeps their id (owner, 2026-12-14: in a quick
+    # fall the person was lost and came back as a new one, read as standing).
+    # tracker_continue_low: boxes under the camera's person bar, down to
+    # tracker_low_thresh, may CONTINUE a person already tracked — a body
+    # mid-fall or lying scores low — never start one (ByteTrack's low stage;
+    # the bar used to throw them away first). tracker_down_reach: a box no
+    # overlap could claim — a standing box became a lying one — is that
+    # person when it lies where they just stood and nobody else can own it
+    # (BoTSORT._went_down).
+    # tracker_down_lost_secs: a person lost while DOWN (their box well under
+    # their standing height) is waited for this long at that spot, not
+    # tracker_lost_secs: lying low, they often show no box at all for
+    # seconds (11-29 F2: 3.5 s) and must come back as themselves.
+    tracker_continue_low: bool = True
+    tracker_down_reach: bool = True
+    tracker_down_lost_secs: float = 6.0
 
     # ---- Night vision (ingestion/illumination.py) -------------------
     # When a room goes dark the camera streams INFRARED: monochrome, and its

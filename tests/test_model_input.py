@@ -109,7 +109,7 @@ rows = np.zeros((1, 300, 57), np.float32)
 # one person at the frame centre in model space: x 300..340, y 280..360
 rows[0, 0, :6] = [300, 280, 340, 360, 0.9, 0]
 rows[0, 0, 6:] = 1.0                                # its keypoints, ignored here
-rows[0, 1, :6] = [10, 10, 20, 20, 0.2, 0]           # below the threshold
+rows[0, 1, :6] = [10, 10, 20, 20, 0.05, 0]          # below the detector's floor (tracker_low_thresh)
 FakeEngine.rows = rows
 det = yolo_detector.YOLODetector()
 res = det.detect(frame, "LOUNGE", 1, NOW)

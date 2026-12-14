@@ -1237,6 +1237,12 @@ class PostureTracker:
         """A skeleton has been filed under this track (in the last STALE_SECS)."""
         return (camera_id, track_id) in self._state
 
+    def posed_within(self, camera_id: str, track_id: int, now: datetime, secs: float) -> bool:
+        """A skeleton has been filed under this track within `secs` of `now`."""
+        st = self._state.get((camera_id, track_id))
+        return bool(st is not None and st.last_centroids
+                    and (now - st.last_centroids[-1][0]).total_seconds() <= secs)
+
     # Helpers for FallRule
     def fall_drop(self, camera_id: str, track_id: int) -> float | None:
         """How far below their standing hip height this person's hips were when

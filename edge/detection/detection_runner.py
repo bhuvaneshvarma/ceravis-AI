@@ -232,12 +232,23 @@ class DetectionRunner:
         night rule set — config/scene_rules.py; the detector returns down to
         the lower of the two) and a box inside a zone marked "Ignore" (a TV, a
         photo, a mirror — ZoneResolver.excludes) are removed. No zones drawn
-        and the day bar -> returns the result unchanged (the common case)."""
+        and the day bar -> returns the result unchanged (the common case).
+
+        The boxes under the bar (down to tracker_low_thresh, outside ignored
+        zones) go to `weak`: the tracker may continue a person with them —
+        the body mid-fall or lying the detector is unsure of — and nothing
+        else ever reads them (BoTSORT.update's start_floor)."""
         bar = scene_rules.for_camera(result.camera_id).detection_confidence_threshold
-        kept = [d for d in result.detections
-                if d.confidence >= bar
-                and not self._zones.excludes(result.camera_id, d.bbox.x1, d.bbox.y1,
-                                             d.bbox.x2, d.bbox.y2)]
+        kept, weak = [], []
+        for d in result.detections:
+            if self._zones.excludes(result.camera_id, d.bbox.x1, d.bbox.y1,
+                                    d.bbox.x2, d.bbox.y2):
+                continue
+            if d.confidence >= bar:
+                kept.append(d)
+            elif settings.tracker_continue_low and d.confidence >= settings.tracker_low_thresh:
+                weak.append(d)
         if len(kept) != len(result.detections):
             result.detections = kept
+        result.weak = weak
         return result

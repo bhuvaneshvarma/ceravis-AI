@@ -24,6 +24,12 @@ class Track(BaseModel):
     # skeleton has been found in it (RuleContext.is_person): a chair or a coat
     # that scores the same never shows one.
     weak_born: bool = False
+    # Held right now by a box under the camera's person bar (the tracker's
+    # low stage: a body mid-fall or lying the detector is unsure of). It
+    # counts as a person only while skeletons keep being found in it
+    # (RuleContext.is_person): a person stays one, a chair the box slid onto
+    # never becomes one.
+    unsure: bool = False
 
 
 class TrackResult(BaseModel):

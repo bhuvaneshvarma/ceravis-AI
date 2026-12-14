@@ -42,10 +42,19 @@ class RuleContext:
         return {cam: res for cam, res in self.tracks.get_all().items()
                 if is_fresh(res.timestamp, now, max_age_secs)}
 
+    # A track held by a box under the person bar (Track.unsure) is a person
+    # only with a skeleton found in it this recently.
+    UNSURE_SKELETON_SECS = 5.0
+
     def is_person(self, camera_id: str, track: Track) -> bool:
         """A track is a person — except one born from a weak box (a person
         first seen lying, see Track.weak_born) in which no skeleton has been
-        found yet: until then it may be a chair or a coat."""
+        found yet: until then it may be a chair or a coat; and one held right
+        now by a box under the person bar (Track.unsure) with no skeleton
+        found in it for UNSURE_SKELETON_SECS."""
+        if track.unsure:
+            return self.posture_tracker.posed_within(
+                camera_id, track.track_id, track.timestamp, self.UNSURE_SKELETON_SECS)
         return not track.weak_born or self.posture_tracker.seen(camera_id, track.track_id)
 
     def people(self, now: datetime,

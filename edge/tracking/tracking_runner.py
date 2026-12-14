@@ -6,6 +6,7 @@ import time
 
 import numpy as np
 
+from config import scene_rules
 from config.settings import settings
 from detection.detection_buffer import DetectionBuffer
 from detection.detection_schema import BoundingBox, DetectionClass
@@ -74,6 +75,8 @@ class TrackingRunner:
                 match_thresh=settings.tracker_match_thresh,
                 lost_secs=settings.tracker_lost_secs,
                 persist_frames=settings.tracker_persist_frames,
+                down_reach=settings.tracker_down_reach,
+                down_lost_secs=settings.tracker_down_lost_secs,
             )
         return self._trackers[camera_id]
 
@@ -95,7 +98,7 @@ class TrackingRunner:
                 continue
             self._last_seen_frame[camera_id] = det_result.frame_id
 
-            persons = [d for d in det_result.detections
+            persons = [d for d in det_result.detections + det_result.weak
                        if d.class_name == DetectionClass.PERSON]
             if not persons:
                 # Still a tracker step: every track goes LOST and expires on
@@ -113,7 +116,10 @@ class TrackingRunner:
                 [[(d.bbox.x1 + d.bbox.x2) / 2.0, (d.bbox.y1 + d.bbox.y2) / 2.0,
                   d.bbox.width, d.bbox.height] for d in persons], dtype=np.float32)
             scores = np.array([d.confidence for d in persons], dtype=np.float32)
-            stracks = self._tracker(camera_id).update(dets_xywh, scores)
+            # A box under the camera's person bar (det_result.weak) only
+            # continues someone already tracked here — never starts a track.
+            bar = scene_rules.for_camera(camera_id).detection_confidence_threshold
+            stracks = self._tracker(camera_id).update(dets_xywh, scores, start_floor=bar)
 
             out: list[Track] = []
             for st in stracks:
@@ -123,7 +129,8 @@ class TrackingRunner:
                     frame_id=det_result.frame_id, timestamp=det_result.timestamp,
                     bbox=BoundingBox(x1=float(x1), y1=float(y1),
                                      x2=float(x2), y2=float(y2)),
-                    confidence=float(st.score), weak_born=st.weak_born))
+                    confidence=float(st.score), weak_born=st.weak_born,
+                    unsure=st.score < bar))
             self._tracks.update(TrackResult(
                 camera_id=camera_id, frame_id=det_result.frame_id,
                 timestamp=det_result.timestamp, tracks=out))
