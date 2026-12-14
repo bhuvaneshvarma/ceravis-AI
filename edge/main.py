@@ -402,6 +402,10 @@ async def _log_requests(request, call_next):
 # whether the request came through the tunnel (api/auth).
 app.add_middleware(SessionGate)
 app.middleware("http")(_log_requests)
+# Browser security headers on every answer, refusals included; inside the prefix
+# strip, so it knows a request came through the tunnel (api/security_headers).
+from api.security_headers import SecurityHeaders  # noqa: E402
+app.add_middleware(SecurityHeaders, fleet_key=FLEET_EDGE_KEY)
 # Added LAST so it wraps everything — the per-edge prefix must be stripped (for
 # http AND websocket) before any routing or the other middleware run.
 app.add_middleware(_FleetEdgePrefix)

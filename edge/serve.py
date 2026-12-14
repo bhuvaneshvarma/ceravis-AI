@@ -100,6 +100,8 @@ def _config(app, **kw) -> uvicorn.Config:
     if "timeout_graceful_shutdown" in inspect.signature(uvicorn.Config).parameters:
         kw.setdefault("timeout_graceful_shutdown",
                       int(os.environ.get("UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN") or 10))
+    # No `server: uvicorn` label on any answer (api/security_headers).
+    kw.setdefault("server_header", False)
     return uvicorn.Config(app, proxy_headers=True, forwarded_allow_ips="127.0.0.1", **kw)
 
 

@@ -9,6 +9,18 @@ Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
 no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
 phase is listed here by its code as it lands.
 
+- **3D — the tunnel's secret stays private; browsers are told how to treat the
+  device** (owner, 2026-12-14). `/etc/frp/frpc.toml` (it holds the fleet tunnel
+  token) is root-owned and readable by frpc's own group only (0640): frpc.service
+  sets it before every start, the edge_id helper on every run, `upgrade.sh`
+  brings the unit and helper to a clone. Every answer of the device's web app
+  carries `X-Frame-Options: DENY` + `Content-Security-Policy: frame-ancestors
+  'none'` (no site may frame a device page — the app never does),
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` (a link
+  with `?access_token=` is never passed on); through the tunnel also
+  `Strict-Transport-Security: max-age=31536000` (never on the LAN, where the
+  certificate is the device's own); no `server: uvicorn` label. Test:
+  `tests/test_security_headers.py`, `tests/test_installer.py`.
 - **3B — the console is the device's to guard, page by page** (owner, 2026-12-14).
   A page opens only for a signed-in browser: the device itself redirects any
   other request to the sign-in page (the same `/<edge_id>` prefix through the
