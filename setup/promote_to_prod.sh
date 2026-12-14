@@ -45,6 +45,13 @@ trap 'git -C "$REPO" worktree remove --force "$WT" >/dev/null 2>&1 || true; git 
 git worktree add -q "$WT" "$PROD"
 cd "$WT"
 git merge --no-edit --no-ff "$DEV" >/dev/null 2>&1 || true
+# jetson.env: production's values (below) differ from dev's by design, so a
+# change of dev's next to them conflicts every time — dev's file is taken, and
+# production's values are set on it again below.
+ENVF=edge/infra/env/jetson.env
+if git status --porcelain -- "$ENVF" | grep -q '^UU '; then
+    git checkout -q --theirs -- "$ENVF" && git add -- "$ENVF"
+fi
 # Conflicts on dev-only paths are expected (production deleted them); any
 # other conflict is real and stops here.
 REAL=()
@@ -64,7 +71,6 @@ for d in "${DEV_ONLY[@]}"; do
 done
 # Production values (owner, 2026-12-11): dev and the bench keep test values;
 # production — and every release built from it — always has these.
-ENVF=edge/infra/env/jetson.env
 PROD_VALUES=(
     "UI_SESSION_IDLE_MINUTES=15"                              # sign out after 15 idle minutes
     "CERAVIS_API_BASE_URL=https://pilot.ceravishealth.in/ch"  # the pilot app server, strictly
