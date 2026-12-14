@@ -19,6 +19,10 @@ branches are explained in `CLAUDE.md` ("Branches").
   with the signed API; `--at latest` takes footage already recorded.
   Tests: `tests/test_signed_calls.py`, `tests/test_outbox.py`.
   A release needs pilot to serve `saveSnapshotVideo` first.
+- **1F — a clip's answer is awaited 45 s** (owner, 2026-12-14;
+  `CERAVIS_API_CLIP_TIMEOUT_SECS`), every other call still 20 s: the app server
+  took 13.5 s to answer a clip on the bench and twice more than 20 s, while the
+  network moves the 5 MB clip in under 1 s (proof in the owner's DOCS folder).
 
 ## 1.2.0.1 — edge 2.0.1 (`prod_ceravis2.0`, 2026-12-14)
 

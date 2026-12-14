@@ -104,6 +104,7 @@ class AppServer:
         self.assigned = True                   # the device's patient is PATIENT
         self.no_video_call = False             # a server not updated yet (pilot, 2026-12-14)
         self.refuse_video = False              # saveSnapshotVideo answered with code 0
+        self.slow: dict = {}                   # path -> seconds before answering
         # The live app server's data calls, 2026-11-28: an UNSIGNED request
         # carrying the right API key in X-API-Key is taken too (a wrong one: 401).
         self.legacy = False
@@ -114,6 +115,7 @@ class AppServer:
         seen = {"path": path, "method": method, "api_key": headers.get("X-API-Key"),
                 "idem": headers.get("Idempotency-Key"), "sig": sig, "ts": ts}
         self.seen.append(seen)
+        time.sleep(self.slow.get(path, 0))
         if self.no_video_call and path == "saveSnapshotVideo":
             # Spring's answer for a path it does not serve, as the live server
             # sends it: HTTP 200, code 7, before any signature check, unsigned.
@@ -222,6 +224,9 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 SERVER = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+# A client that stopped waiting (the timeout checks) closes the socket before
+# the answer: expected there, not a failure to print.
+SERVER.handle_error = lambda *_: None
 threading.Thread(target=SERVER.serve_forever, daemon=True).start()
 settings.ceravis_api_base_url = f"http://127.0.0.1:{SERVER.server_address[1]}/ch"
 settings.ceravis_api_key = API_KEY
@@ -347,6 +352,21 @@ exc = raises(lambda: ceravis_api.save_snapshot_video("Fall", "CAM_01", video=b"v
 APP.refuse_video = False
 check("a clip the server refuses (HTTP 200, code 0): NOT delivered — an error, as a 400",
       exc is not None and exc.status == 400 and "Alert not found" in str(exc), str(exc))
+check("a clip's answer is awaited 45 s (ceravis_api_clip_timeout_secs), every other call 20 s",
+      settings.ceravis_api_clip_timeout_secs == 45.0 and settings.ceravis_api_timeout_secs == 20.0)
+# Scaled down: the usual budget 0.5 s, a clip's 3 s, a server answering in 1.2 s.
+usual, clip_budget = settings.ceravis_api_timeout_secs, settings.ceravis_api_clip_timeout_secs
+settings.ceravis_api_timeout_secs, settings.ceravis_api_clip_timeout_secs = 0.5, 3.0
+APP.slow = {"saveSnapshot": 1.2, "saveSnapshotVideo": 1.2}
+slow_clip = raises(lambda: ceravis_api.save_snapshot_video("Fall", "CAM_01", video=b"v", alert_id=9004))
+slow_still = raises(lambda: ceravis_api.save_snapshot("Fall", "CAM_01", image=b"\xff\xd8", alert_id=9004))
+APP.slow = {}
+settings.ceravis_api_timeout_secs, settings.ceravis_api_clip_timeout_secs = usual, clip_budget
+check("...a slow server: the clip waits for its answer and is delivered",
+      slow_clip is None, str(slow_clip))
+check("...the same delay on any other call is a timeout (no answer: status None, kept)",
+      slow_still is not None and slow_still.status is None and "timed out" in str(slow_still).lower(),
+      str(slow_still)[:120])
 
 # --------------------------------------------------------------------------
 print("\n4. one Idempotency-Key across retries, each retry signed anew")

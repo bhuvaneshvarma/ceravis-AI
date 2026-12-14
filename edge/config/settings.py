@@ -798,6 +798,11 @@ class Settings(BaseSettings):
     # 2026-09-23, so an 8 s read abandoned a FALL alert the server was still
     # committing — a retry, an 18 s delay and a possible duplicate.
     ceravis_api_timeout_secs: float = 20.0
+    # The READ timeout of a fall clip's upload (saveSnapshotVideo, 5-8 MB). 45 s
+    # (owner, 2026-12-14): on the bench the app server answered a clip in
+    # 13.5 s, and a clip sent right after its still twice outlasted 20 s; each
+    # timeout sends the whole clip again.
+    ceravis_api_clip_timeout_secs: float = 45.0
     # Externally-reachable base for the live links sent to the app server. In the
     # fleet model this is the shared domain fronted by the cloud Caddy, e.g.
     # https://edge.ceravishealth.in — TLS and the /<edge_id> path routing are

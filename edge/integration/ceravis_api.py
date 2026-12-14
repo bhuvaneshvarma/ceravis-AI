@@ -75,12 +75,13 @@ def _session() -> requests.Session:
     return s
 
 
-def _timeout() -> tuple[float, float]:
+def _timeout(read: float | None = None) -> tuple[float, float]:
     """(connect, read). Splitting them matters: an UNREACHABLE server should
     fail in a couple of seconds, not sit on the read budget — the difference
     between a fast failure that frees the sender and a stalled one that blocks
-    whatever is queued behind it."""
-    read = float(settings.ceravis_api_timeout_secs)
+    whatever is queued behind it. `read`: a call's own read budget (a clip's),
+    else ceravis_api_timeout_secs."""
+    read = float(settings.ceravis_api_timeout_secs if read is None else read)
     return (min(3.05, read), read)
 
 # ---------------------------------------------------------------------------
@@ -460,14 +461,15 @@ def _signed_call(method: str, path: str, key: str, *, name: str, body: bytes = b
                  payload: bytes | None = None, form: dict | None = None,
                  files: dict | None = None, headers: dict | None = None,
                  kind: str | None = None, label: str = "", log_request=None,
-                 api_key: bool = False):
+                 api_key: bool = False, read_timeout: float | None = None):
     """Send one signed call to {base}/v1/ai/<path>: `body` as sent (JSON bytes —
     or the multipart `form` and `files`), signed over `payload` (the body itself
     unless given). A call refused because this device's clock is off is signed
     again, once, with the server's time. Returns (reply, latency_ms, trusted) —
     `trusted` = the reply carries the server's signature over its exact bytes.
     `api_key` (the stop-gap): `key` is the API key, sent in "X-API-Key" with no
-    timestamp and no signature; such a reply is never `trusted`.
+    timestamp and no signature; such a reply is never `trusted`. `read_timeout`:
+    this call's read budget (default ceravis_api_timeout_secs).
     Raises CeravisApiError when the server cannot be reached."""
     url = settings.ceravis_api_base_url.rstrip("/") + "/v1/ai/" + path
     signed = body if payload is None else payload
@@ -482,7 +484,7 @@ def _signed_call(method: str, path: str, key: str, *, name: str, body: bytes = b
         sent_at, t0 = time.time(), time.perf_counter()
         try:
             resp = send(url, data=form if files else body, files=files, headers=h,
-                        timeout=_timeout())
+                        timeout=_timeout(read_timeout))
         except requests.RequestException as exc:
             lat = (time.perf_counter() - t0) * 1000
             logger.warning("%s: cannot reach %s — %s", name, url, exc)
@@ -563,7 +565,7 @@ def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
                form: dict | None = None, files: dict | None = None,
                headers: dict | None = None, kind: str | None = None, label: str = "",
                absent=None, logged: dict | None = None, report=None,
-               confirmed: bool = False):
+               confirmed: bool = False, read_timeout: float | None = None):
     """One signed data call — every call but the sign-in ones. The JSON body (or
     the multipart form) names this device first (deviceId); the request is
     signed with the device key; the reply is used only when the server's
@@ -572,7 +574,7 @@ def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
     none), or `absent` for a 404 when given. Raises CeravisApiError on any
     failure. `logged` / `report(result)` add fields to the call-log line.
     `confirmed`: a 2xx counts only when its envelope says done — a `code` other
-    than 1 is a refusal (_envelope_refusal).
+    than 1 is a refusal (_envelope_refusal). `read_timeout`: as _signed_call.
     While the CERAVIS_API_DATA_CALLS_API_KEY stop-gap is on it carries the API
     key instead, unsigned, and its reply is used as an unsigned one."""
     by_api_key = settings.ceravis_api_data_calls_api_key
@@ -589,7 +591,7 @@ def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
     resp, lat, trusted = _signed_call(method, path, key, name=name, body=raw, payload=payload,
                                       form=form, files=files, headers=headers, kind=kind,
                                       label=label, log_request=log_request,
-                                      api_key=by_api_key)
+                                      api_key=by_api_key, read_timeout=read_timeout)
     status = resp.status_code
     if (not trusted and status < 400 and not settings.ceravis_api_require_signed_replies
             and (by_api_key or resp.headers.get(HDR_SIGNATURE) is None)):
@@ -1129,18 +1131,20 @@ def save_snapshot_video(text: str, camera_number: str, *, video: bytes,
     still went with saveSnapshot. Signed over the same manifest, its image line
     empty. Only a reply that says done (code 1) delivers it: a server without
     this call answers HTTP 200 {"code": 7, "message": "No static resource …"},
-    and a clip must never be taken as delivered on that (see _send_data).
+    and a clip must never be taken as delivered on that (see _send_data). Its
+    answer is awaited ceravis_api_clip_timeout_secs (45 s), not the usual 20 s.
     """
     if not video:
         raise CeravisApiError("saveSnapshotVideo: nothing to send (no video)")
     return _send_media("saveSnapshotVideo", "video", ("incident.mp4", video, "video/mp4"),
                        text, camera_number, alert_id, category, idempotency_key,
-                       confirmed=True)
+                       confirmed=True, read_timeout=settings.ceravis_api_clip_timeout_secs)
 
 
 def _send_media(path: str, part: str, file: tuple, text: str, camera_number: str,
                 alert_id: int | None, category: str | None,
-                idempotency_key: str | None, *, confirmed: bool = False):
+                idempotency_key: str | None, *, confirmed: bool = False,
+                read_timeout: float | None = None):
     """One multipart upload: the snapshot form fields and ONE file part
     (`part`). Signed over the manifest (_snapshot_manifest)."""
     # Multipart form fields must be strings — the encoder rejects a raw int, and
@@ -1154,6 +1158,7 @@ def _send_media(path: str, part: str, file: tuple, text: str, camera_number: str
                 part, len(file[1]))
     return _send_data("POST", path, name=path, label=text, form=form, files={part: file},
                       headers=_idempotency(idempotency_key), confirmed=confirmed,
+                      read_timeout=read_timeout,
                       logged={"alert_id": alert_id},
                       report=lambda result: {"link": call_log.find_link(result)})
 
