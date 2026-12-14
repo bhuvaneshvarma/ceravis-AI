@@ -23,6 +23,13 @@ settings.posture_event_dwell_secs, so a brief flip (a pause between steps)
 followed by a return is never announced at all. That confirmation is
 PostureChanges, the ONE such check: PersonMotionRule (several people) uses it
 too.
+
+Someone else in view for a moment (a passer-by, a carer, one false box)
+PAUSES the narration; it never erases the one person's history. Found alone
+again where they were, the change they made meanwhile is announced; found
+elsewhere, or after posture_event_gap_secs, the history starts fresh
+(2026-12-14: a second person for a single tick wiped the history, and the
+next sit-down was only remembered, never announced).
 """
 
 import time
@@ -43,7 +50,15 @@ class PostureChanges:
     A new posture counts only once it has HELD for
     settings.posture_event_dwell_secs, so a brief flip (a pause between steps)
     followed by a return is nothing. A first sighting is remembered, never a
-    change, and UNKNOWN (unreadable) is never one."""
+    change, and UNKNOWN (unreadable) is never one.
+
+    The rules read a posture once per tick, so a posture first read at one
+    tick began up to a tick earlier: it has held the dwell once it is read on
+    dwell / tick ticks running (3 ticks for 3 s). Counted from the first READ
+    alone it needed a 4th tick, and a 3-second walk or stand was never
+    announced (2026-12-14 replay: 8 of 38 held changes lost that way)."""
+
+    TICK_SECS = 1.0     # the rule engine's tick (RuleEngine.TICK_HZ = 1)
 
     def __init__(self) -> None:
         self._state: dict = {}      # key -> the last confirmed posture
@@ -64,7 +79,7 @@ class PostureChanges:
         if cand is None or cand[0] != posture:
             self._pending[key] = (posture, mono)
             return None
-        if mono - cand[1] < settings.posture_event_dwell_secs:
+        if mono - cand[1] + self.TICK_SECS < settings.posture_event_dwell_secs:
             return None
         self._pending.pop(key, None)
         self._state[key] = posture
@@ -91,6 +106,7 @@ class PostureRule:
         self._changes = PostureChanges()
         self._alone_at = float("-inf")          # monotonic, last seen alone
         self._spot: tuple | None = None         # (camera, foot x, foot y, box h) then
+        self._crowded = False                   # others were seen since then
 
     def evaluate(self, ctx: RuleContext) -> list[Event]:
         events: list[Event] = []
@@ -98,26 +114,27 @@ class PostureRule:
         mono = time.monotonic()
 
         people = ctx.people(now)
-        if len(people) > 1:
-            # Several people: forget the history, so the next lone sighting
-            # starts fresh instead of comparing two people's postures.
-            self._changes.clear()
-            return []
-        if not people:
-            # Nobody for a moment: the one person sitting down behind a desk is
-            # lost for a few seconds and found again, already seated, under a
-            # new track (office, 2026-11-29: two sits never announced). Their
-            # history waits posture_event_gap_secs for them; after that the next
-            # sighting starts fresh.
+        if len(people) != 1:
+            # Several people: whose posture changed cannot be told apart, so
+            # nothing is narrated. Nobody: the one person sitting down behind a
+            # desk is lost for a few seconds and found again, already seated,
+            # under a new track (office, 2026-11-29: two sits never announced).
+            # Either way the one person's history WAITS posture_event_gap_secs
+            # for them; after that the next lone sighting starts fresh.
+            self._crowded = self._crowded or len(people) > 1
             if mono - self._alone_at > settings.posture_event_gap_secs:
                 self._changes.clear()
             return []
         s = people[0]
-        if mono - self._alone_at > self._GAP_SECS and not self._same_spot(s):
+        if ((self._crowded or mono - self._alone_at > self._GAP_SECS)
+                and not self._same_spot(s)):
             # Found again ELSEWHERE after a gap: they stood up, walked and maybe
             # sat on the way, unseen — the history is stale (office, 11-29:
             # seated at one desk, lost 9 s, sat at another — never announced).
+            # Alone again after others were seen, and not where the one person
+            # was: this may be the other person — never compare the two.
             self._changes.clear()
+        self._crowded = False
         self._alone_at = mono
         self._spot = self._where(s)
         camera_id, track_id = s.camera_id, s.track.track_id

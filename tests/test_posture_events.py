@@ -12,7 +12,10 @@ Covered:
   a posture that holds is announced once, with the right event type;
   sit/stand transitions still fire after the hold;
   memory is bounded to the one person seen, whatever the tracker's id;
-  with several people seen nothing is narrated, and the history is forgotten.
+  a posture read on 3 one-second ticks running has held 3 s (2026-12-14);
+  with several people seen nothing is narrated; the one person's history
+  waits for them (a passer-by pauses it, never erases it — 2026-12-14), and
+  is forgotten when someone else is left, elsewhere, or after the gap.
 
 Pure python; no TensorRT. Runs on the dev box:
 
@@ -153,19 +156,53 @@ for _ in range(8):
 check("walking -> sitting is a sit-down; sitting -> walking a stand-up",
       out == ["walking_started", "sitting_down", "standing_up"])
 
-print("\n5. several people: nothing narrated, history forgotten")
-see(ctx, rule, Posture.STANDING)                            # one person again
-ctx.others = [NS(camera_id="KITCHEN", track=NS(track_id=7), posture=Posture.SITTING)]
+print("\n5. a posture read on 3 one-second ticks running has held 3 s")
+ctx2, rule2 = Ctx(), PostureRule()
+for _ in range(4):
+    see(ctx2, rule2, Posture.STANDING, advance=1.0)
+out = []
+for _ in range(3):                                          # a 3-second walk
+    out += see(ctx2, rule2, Posture.WALKING, advance=1.0)
+check("a 3-second walk is announced on its 3rd tick", out == ["walking_started"])
+out = []
+for _ in range(2):
+    out += see(ctx2, rule2, Posture.STANDING, advance=1.0)
+out += see(ctx2, rule2, Posture.WALKING, advance=1.0)
+check("2 ticks are not 3 s: nothing", out == [])
+
+print("\n6. several people: nothing narrated; the one person's history waits")
 out = []
 for _ in range(8):
+    out += see(ctx, rule, Posture.STANDING)                 # one person, standing
+ctx.others = [NS(camera_id="KITCHEN", track=NS(track_id=7), posture=Posture.SITTING)]
+for _ in range(6):
     out += see(ctx, rule, Posture.SITTING)                  # sits while another is seen
 check("two people seen: their sitting down is not narrated", out == [])
-check("…and nothing is remembered", rule._changes._state == {} and rule._changes._pending == {})
+check("…but the history is kept", bool(rule._changes._state))
 ctx.others = []
 out = []
 for _ in range(8):
-    out += see(ctx, rule, Posture.STANDING)
-check("alone again: the first posture is only remembered, not announced", out == [])
+    out += see(ctx, rule, Posture.SITTING)                  # alone again, same spot
+check("alone again where they were: the sit-down is announced, once", out == ["sitting_down"])
+
+ctx.others = [NS(camera_id="KITCHEN", track=NS(track_id=7), posture=Posture.SITTING)]
+see(ctx, rule, Posture.SITTING)
+ctx.others = []
+out = []
+for _ in range(8):                                          # the one left is elsewhere
+    out += see(ctx, rule, Posture.STANDING, x=900.0)
+check("alone again ELSEWHERE: the other person is never compared", out == [])
+
+ctx.others = [NS(camera_id="KITCHEN", track=NS(track_id=7), posture=Posture.SITTING)]
+for _ in range(30):                                         # 15 s with others
+    see(ctx, rule, Posture.SITTING, x=900.0)
+check("others for longer than the gap: the history is forgotten",
+      rule._changes._state == {} and rule._changes._pending == {})
+ctx.others = []
+out = []
+for _ in range(8):
+    out += see(ctx, rule, Posture.STANDING, x=900.0)
+check("alone again after that: the first posture is only remembered", out == [])
 
 print()
 if FAILURES:

@@ -68,13 +68,12 @@ class EventEnricher:
             foot_x = (bbox[0] + bbox[2]) / 2.0
             foot_y = bbox[3]
             area = self._zones.area_for(event.camera_id, foot_x, foot_y)
-            rest = self._zones.is_rest(event.camera_id, foot_x, foot_y)
+            rest = (event.event_type == "fall" and self._zones.lies_at_rest(
+                event.camera_id, foot_x, foot_y, event.below_standing))
             event.zone_name = area
 
         # Zone-aware fall: lying ON a bed / sofa is not a fall; the floor is.
-        if (event.event_type == "fall" and rest
-                and event.below_standing is not None
-                and event.below_standing < settings.rest_lying_max_drop):
+        if rest:
             event.event_type = "lying_down"
 
         severity, title = _ALERT_MAP.get(

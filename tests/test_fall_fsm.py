@@ -497,6 +497,53 @@ def test_a_fall_through_bed_height_alerts_once():
     print("[landing] PASS")
 
 
+def _rule_alerts(zone):
+    """Through FallRule (with the enricher): stood, lay down on a bed (bed
+    height), then went on down to the floor. The events that go out."""
+    from types import SimpleNamespace as NS
+    from common.zone_resolver import ZoneResolver
+    from events.event_enricher import EventEnricher
+    from rules.fall_rule import FallRule
+    drawn = [] if zone is None else [{"camera_id": "c", "zone_name": zone,
+                                      "polygon": [[0, 0], [999, 0], [999, 999], [0, 999]]}]
+    zones = ZoneResolver(NS(get_for_camera=lambda cam: drawn))
+    tr = PostureTracker()
+    recs = {}
+    track = NS(track_id=40, bbox=NS(x1=100, y1=300, x2=450, y2=500))
+    ctx = NS(posture_tracker=tr,
+             postures=NS(get_all=lambda: {"c": recs}),
+             tracks=NS(get=lambda cam: NS(tracks=[track])),
+             frames=NS(get=lambda cam: None),
+             fresh_tracks=lambda now: {}, is_person=lambda cam, t: True)
+    rule = FallRule(zone_resolver=zones)
+    enricher = EventEnricher(camera_config=NS(get_by_id=lambda cam: None),
+                             zone_resolver=zones)
+    out, t = [], clock.now()
+    for coords, n in ((STANDING, 10), (ON_BED, 10), (FLOOR, 30)):
+        for k in range(n):
+            tr.update("c", 40, PoseEstimation(track_id=40, camera_id="c", frame_id=k,
+                                              timestamp=t, keypoints=_kp(coords)),
+                      floor_query=no_zone)
+            recs[40] = NS(timestamp=t, torso_angle_deg=90.0)
+            out += [enricher.enrich(e, ctx).event_type for e in rule.evaluate(ctx)]
+            t = t + timedelta(seconds=0.1)
+    return out
+
+
+def test_one_fall_one_alert_through_the_rule():
+    # The machine alerts twice when a body first read at bed height then lies
+    # at floor height. With no rest place there, the first was already a fall:
+    # the second is the SAME fall and is not sent (bench 2026-12-09 and 12-14:
+    # one fall, two alerts 1 s apart). On a bed, lying down then rolling out
+    # is two alerts: "lying down", then the fall.
+    none = _rule_alerts(None)
+    bed = _rule_alerts("Bed")
+    print(f"[one-alert] no rest zone={none} bed={bed}")
+    assert none == ["fall"], "one fall, one alert"
+    assert bed == ["lying_down", "fall"], "lying on the bed, then rolled out: both"
+    print("[one-alert] PASS")
+
+
 # ---- lost from view while down (bench 2026-11-29: no box while on the floor) --
 def _vanish_fires(tr, cam, tid, at):
     """The fall rule's tick at `at`: mark the lost-while-down, then drain."""
@@ -656,6 +703,7 @@ if __name__ == "__main__":
     test_height_a_body_lies_at()
     test_rolling_out_of_bed_alerts_again()
     test_a_fall_through_bed_height_alerts_once()
+    test_one_fall_one_alert_through_the_rule()
     test_lost_with_the_head_below_the_hips_is_a_fall()
     test_found_down_where_someone_was_lost_is_a_fall()
     test_lost_then_found_down_is_one_alert()
