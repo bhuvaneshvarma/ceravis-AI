@@ -26,8 +26,8 @@
   @keyframes lg-drift { from { transform: scale(1.03); } to { transform: scale(1.06); } }
   .login-card {
     position: relative; z-index: 1;
-    width: 100%; max-width: 1000px; min-height: 520px;
-    display: grid; grid-template-columns: 52% 48%;
+    width: 100%; max-width: 1060px; min-height: 500px;
+    display: grid; grid-template-columns: 50% 50%;
     background: #fff; border-radius: 40px; overflow: hidden;
     border: 1px solid rgba(255,255,255,.4);
     box-shadow: 0 40px 100px -15px rgba(0,0,0,.4);
@@ -35,21 +35,31 @@
   }
   @keyframes lg-rise { from { opacity: 0; transform: translateY(15px) scale(.96); }
                        to   { opacity: 1; transform: none; } }
-  /* The brand column: the Edge AI picture, edge to edge, with the real Ceravis
-     wordmark set in its top-left corner (crisp at any size). */
+  /* The brand column: the Edge AI picture across its full width (it carries the
+     Ceravis wordmark), then the headline beneath it, on the picture's own tint. */
   .login-brand {
-    position: relative; overflow: hidden; min-height: 520px;
-    background: #f4f7f9 url("login-edge-ai.webp") center / cover no-repeat;
-    border-right: 1px solid #eef2f6;
+    display: flex; flex-direction: column; overflow: hidden;
+    background: #eef8f9; border-right: 1px solid #e3eef0;
   }
-  .login-brand::after { content: ""; position: absolute; inset: 0; pointer-events: none;
-    background: linear-gradient(180deg, rgba(248,250,252,.55) 0%, rgba(248,250,252,0) 22%),
-                linear-gradient(0deg, rgba(248,250,252,.35) 0%, rgba(248,250,252,0) 18%); }
-  .login-mark { position: absolute; z-index: 1; top: clamp(22px, 3.2vw, 34px); left: clamp(22px, 3vw, 32px);
-    display: flex; align-items: center; gap: 14px; }
-  .login-mark img { height: 46px; width: auto; display: block; }
-  .login-mark .sep { width: 1px; height: 34px; background: linear-gradient(#35989d33, #35989d99, #35989d33); }
-  .login-mark .tag { font-size: 13px; font-weight: 800; letter-spacing: 2.4px; color: #12324a; }
+  .login-hero-pic { display: block; width: 100%; height: auto; aspect-ratio: 1300 / 1136;
+    -webkit-mask-image: linear-gradient(180deg, #000 90%, transparent 100%);
+            mask-image: linear-gradient(180deg, #000 90%, transparent 100%); }
+  .login-brand-mid { padding: 4px clamp(28px, 3vw, 40px) clamp(28px, 3vw, 34px); }
+  .login-brand-mid::before { content: ""; display: block; width: 34px; height: 3px; border-radius: 3px;
+    margin-bottom: 14px; background: linear-gradient(90deg, var(--teal), #e8762c); }
+  .login-brand-title { margin: 0 0 10px; font-size: clamp(22px, 2vw, 26px);
+                       font-weight: 800; color: #1e293b; line-height: 1.24; letter-spacing: -.3px; }
+  .login-brand-title .rei { color: var(--teal); }
+  .login-brand-title .ltr { display: inline-block; white-space: pre;
+                            animation: lg-shimmer 4.4s ease-in-out infinite;
+                            animation-delay: var(--d, 0s); }
+  @keyframes lg-shimmer {
+    0%, 100% { opacity: .88; transform: translateY(0); }
+    45%      { opacity: 1;   transform: translateY(-2.5px); }
+    72%      { opacity: 1;   transform: translateY(0); }
+  }
+  .login-brand-sub { margin: 0; color: var(--muted); font-size: 13px;
+                     line-height: 1.65; max-width: 400px; color: #52657a; position: relative; z-index: 1; }
   .login-form { padding: clamp(34px, 3.4vw, 48px); display: flex; flex-direction: column; justify-content: center; }
   .login-h1 { margin: 0 0 6px; font-size: 30px; font-weight: 900; color: var(--navy);
               letter-spacing: -.6px; }
@@ -102,11 +112,14 @@
 
 <div class="login-wrap" id="login-gate">
   <div class="login-card">
-    <div class="login-brand" role="img"
-         aria-label="The CERAVIS Edge AI device, linked to the cloud, cameras and care">
-      <div class="login-mark">
-        <img src="ceravis-logo.png" alt="Ceravis Health" />
-        <span class="sep"></span><span class="tag">EDGE AI</span>
+    <div class="login-brand">
+      <img class="login-hero-pic" src="login-edge-ai.webp"
+           alt="The CERAVIS Edge AI device, linked to the cloud, cameras and care" />
+      <div class="login-brand-mid">
+        <h2 class="login-brand-title" id="lg-title"
+            data-l1="Healthcare Management," data-l2="Reimagined."></h2>
+        <p class="login-brand-sub">Providing seamless care coordination and intelligent
+          health monitoring for every care recipient.</p>
       </div>
     </div>
     <div class="login-form">
@@ -188,6 +201,21 @@ function lgMsg(el, kind, text) {
   s.className = kind;
   s.textContent = text;
   el.appendChild(s);
+}
+
+function buildTitleAnim() {
+  const t = document.getElementById("lg-title");
+  if (!t || t.dataset.built) return;
+  t.dataset.built = "1";
+  const add = (text, base, teal) => [...text].forEach((ch, i) => {
+    const s = document.createElement("span");
+    s.className = teal ? "ltr rei" : "ltr"; s.textContent = ch;
+    s.style.setProperty("--d", (base + i * 0.04).toFixed(2) + "s");
+    t.appendChild(s);
+  });
+  add(t.dataset.l1 || "", 0, false);
+  t.appendChild(document.createElement("br"));
+  add(t.dataset.l2 || "", 0.8, true);
 }
 
 const LG_HINTS = [
@@ -351,6 +379,7 @@ async function initLogin() {
   try { why = sessionStorage.getItem("cv-signout-reason") || "";
         sessionStorage.removeItem("cv-signout-reason"); } catch (_) {}
   if (why) lgMsg(document.getElementById("lg-email-msg"), "warn", why);
+  buildTitleAnim();
   startInputCycle();
   api("/api/v1/account").then(a => {
     if (a && a.user && a.user.email)
