@@ -275,15 +275,6 @@ class CameraManager:
             )
 
         return status
-    
-    def get_camera_status(
-        self,
-        camera_id: str
-    ):
-
-        status = self.get_status()
-
-        return status.get(camera_id)
 
     # =====================================================
     # Frame Access
@@ -300,12 +291,3 @@ class CameraManager:
         return self._frame_buffer.get(
             camera_id
         )
-
-    def get_all_frames(
-        self,
-    ) -> dict[str, FrameData]:
-        """
-        Get latest frames for all cameras.
-        """
-
-        return self._frame_buffer.get_all_latest()

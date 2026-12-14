@@ -78,34 +78,74 @@ remove_fleet_agent() {
     return 0
 }
 
-# The edge_id is SETTLED once the central server's agent has delivered it
-# (owner, 2026-12-11): setup/sync_edge_id.sh writes this marker the first time
-# an identity the agent wrote after its install started (install_central_agent.sh
-# touches CENTRAL_AGENT_STARTED just before it runs the agent) matches the
-# stored edge_id. From then on the edge_id never changes again — no update,
-# re-install or later identity replaces it — and its hand-over units are off.
-# Only seal.sh (a golden image: every copy gets its own) removes the marker.
+# The central server's agent may change the edge_id at any time (owner,
+# 2026-12-14): its identity always wins, and the hand-over units stay on. The
+# marks 2.0.0 left to make its first edge_id final are removed.
 EDGE_ID_SETTLED="${CERAVIS_EDGE_ID_SETTLED:-/etc/ceravis/edge_id.settled}"
 CENTRAL_AGENT_STARTED="${CERAVIS_CENTRAL_AGENT_STARTED:-/etc/ceravis/.central-agent-started}"
-edge_id_settled() { [ -s "$EDGE_ID_SETTLED" ]; }
 
-# The hand-over units on (at boot + watching the agent's identity) until the
-# edge_id is settled; off for good from then on. Idempotent.
+# The hand-over units on: at boot, and whenever the agent's identity changes.
+# Idempotent.
 edge_id_watch() {
-    if edge_id_settled; then
-        sudo systemctl disable --now ceravis-edge-id.path >/dev/null 2>&1 || true
-        sudo systemctl disable ceravis-edge-id.service >/dev/null 2>&1 || true
-    else
-        sudo systemctl enable ceravis-edge-id.service >/dev/null 2>&1 || true
-        sudo systemctl enable --now ceravis-edge-id.path >/dev/null 2>&1 || true
-    fi
+    sudo rm -f "$EDGE_ID_SETTLED" "$CENTRAL_AGENT_STARTED"
+    sudo systemctl enable ceravis-edge-id.service >/dev/null 2>&1 || true
+    sudo systemctl enable --now ceravis-edge-id.path >/dev/null 2>&1 || true
+}
+
+# A production device keeps ONE release on disk (owner, 2026-12-14): once the
+# release in use is healthy, every other one goes — its code, its virtualenv and
+# its AI models (a 1.x release's ReID and face models with it) — and so do the
+# leftovers of earlier runs. Nothing is removed unless /opt/ceravis/current is
+# the release named here.   prune_releases <release dir in use>
+prune_releases() {
+    local keep dir rels="${CERAVIS_RELEASES_DIR:-/opt/ceravis/releases}"
+    keep="$(readlink -f "$1" 2>/dev/null || true)"
+    [ -n "$keep" ] && [ -d "$keep" ] \
+        && [ "$(readlink -f "$(dirname "$rels")/current" 2>/dev/null || true)" = "$keep" ] \
+        || { echo "  older releases kept: $1 is not the release in use"; return 0; }
+    for dir in "$rels"/* "$rels"/.[!.]*; do
+        [ -e "$dir" ] || continue
+        [ "$(readlink -f "$dir")" = "$keep" ] && continue
+        sudo rm -rf --one-file-system "$dir"
+        echo "  removed the older release $(basename "$dir") (code, software, AI models)"
+    done
+    sudo rm -rf "$(dirname "$rels")/current.new" /tmp/ceravis-export-venv 2>/dev/null || true
+}
+
+# Every release talks to the pilot app server (owner, 2026-12-14): a ceravis
+# drop-in that points it elsewhere loses that line (one left with no setting
+# goes); the release's own jetson.env decides. A dev clone never runs this.
+release_app_server() {
+    local d="${CERAVIS_UNIT_DIR:-/etc/systemd/system}/ceravis.service.d" f changed=0
+    for f in "$d"/*.conf; do
+        [ -f "$f" ] && grep -q 'CERAVIS_API_BASE_URL' "$f" || continue
+        sudo sed -i '/CERAVIS_API_BASE_URL/d' "$f"
+        grep -qE '^[[:space:]]*[A-Za-z]+[[:space:]]*=' "$f" || sudo rm -f "$f"
+        echo "  app server: $(basename "$f") no longer overrides it - the release's own is used"
+        changed=1
+    done
+    [ "$changed" = 0 ] || sudo systemctl daemon-reload
+}
+
+# The release in use is healthy: the app answers /health "ok" with its media
+# server up, within <seconds> (default 240).
+release_healthy() {
+    local until=$((SECONDS + ${1:-240})) body
+    while [ "$SECONDS" -lt "$until" ]; do
+        if body="$(curl -fs --max-time 5 http://127.0.0.1:8000/health 2>/dev/null)" \
+           && echo "$body" | grep -q '"status": *"ok"' \
+           && echo "$body" | grep -q '"media_backbone": *true'; then
+            return 0
+        fi
+        sleep 5
+    done
+    return 1
 }
 
 # The edge_id hand-over (setup/sync_edge_id.sh): the root-only credential the
 # app reads, kept in step with ceravis.service at every boot (and with the
-# agent's identity, where one exists) until the edge_id is settled. Installs
-# its units, switches them on (off once settled), then stores what there is to
-# store. Never clears a stored edge_id.
+# agent's identity, where one exists). Installs its units, switches them on,
+# then stores what there is to store. Never clears a stored edge_id.
 setup_edge_id() {
     install_unit "$EDGE_DIR/infra/systemd/ceravis-edge-id.service"
     install_unit "$EDGE_DIR/infra/systemd/ceravis-edge-id.path"

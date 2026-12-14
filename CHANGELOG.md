@@ -3,6 +3,37 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
+## 1.2.0.1 — edge 2.0.1 (`prod_ceravis2.0`, 2026-12-14)
+
+The version names the overall CERAVIS Health application release (`1`) and
+the edge's status (`2.0.1`) (owner, 2026-12-14). It holds every 2.0.0 entry
+below that landed after 2026-12-10 (1C, 1E, 3B, 3D) and:
+
+- **1F — swap on every device**: NVIDIA's zram first, then a 16 GB file on the
+  NVMe (smaller on a short disk, never under 10 GB; 20 GB stays free for
+  recordings), resized when it was made at another size, left as it is when
+  memory is too tight to take its pages back. `setup/tune_swap.sh` (step 8 of
+  tune_os; also after install and update). Test: `tests/test_tune_swap.py`.
+- **One release on disk**: once the new release is healthy, install and update
+  remove every other release — its code, virtualenv and AI models (a 1.x
+  release's ReID and face models with it) — and earlier runs' leftovers; the
+  swap then grows into the freed space. Not healthy: nothing is removed. An
+  engine already on the device is reused when its fingerprint matches, never
+  built or stored twice. `lib.sh prune_releases`, `release_healthy`.
+- **Pilot everywhere**: install and update take a `ceravis.service.d` drop-in's
+  `CERAVIS_API_BASE_URL` line out (a drop-in left empty goes): the release's
+  own app server (pilot) is used. `lib.sh release_app_server`.
+  Test: `tests/test_release_cleanup.py`.
+- **The central agent may change the edge_id at any time**: the 12-11 "final"
+  edge_id lock is removed; every identity the agent writes is handed over.
+  The agent is never installed twice: a device with `ceravis-agent` is skipped
+  and marked done; the agent's install gets `HOME=/root` (the install has none).
+- **Packages without SSH keys**: `make_release.sh --no-ssh-keys`.
+- Unused code removed: `DetectionBuffer.clear_all`, `FrameBuffer.is_stale /
+  clear_all / get_all_latest`, `CameraManager.get_camera_status /
+  get_all_frames`, `StreamRegistry.get_active_ids`, `OnvifClient.system_datetime`,
+  `posture_classifier._angle_from_vertical`.
+
 ## 2.0.0 — the first 2.0 release (`prod_ceravis2.0`, 2026-12-10)
 
 Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
@@ -380,7 +411,7 @@ phase is listed here by its code as it lands.
   ships (zram, 3.8 GB) and nothing behind it: once that filled, the kernel
   killed a process. `setup/tune_swap.sh` (step 8 of `tune_os.sh`, and run alone
   on a device already installed) keeps NVIDIA's zram as it is and enabled
-  (priority 5), and adds a 4 GB swap file on the NVMe at priority 1, which is
+  (priority 5), and adds a swap file on the NVMe (16 GB since 1.2.0.1) at priority 1, which is
   used only once zram is full. A spike (an engine build, an upgrade beside the
   running AI, a leak) then slows the device instead of killing a service. The
   file is never made on an SD card, an eMMC or a spinning disk, never beside

@@ -306,6 +306,15 @@ if shutil.which("git"):
                "CERAVIS/authorized_keys"} <= names, str(sorted(names)))
         check("…and no key readable anywhere in it", "CERAVIS/ceravis-secrets.env" not in names
               and b"never-in-the-folder" not in packed.read_bytes())
+        keyless = release("--package", "--no-ssh-keys")
+        with tarfile.open(packed) as tf:
+            names_k = {n.rstrip("/") for n in tf.getnames()}
+        check("--no-ssh-keys: the same package without the SSH keys (SSH on the device untouched)",
+              keyless.returncode == 0 and "CERAVIS/authorized_keys" not in names_k
+              and "CERAVIS/ceravis-secrets.env.enc" in names_k, str(sorted(names_k)))
+        r = release("--package")             # the keyed build again, for the checks below
+        with tarfile.open(packed) as tf:
+            enc = tf.extractfile("CERAVIS/ceravis-secrets.env.enc").read()
         phrase = (pc / f"CERAVIS-{version}.passphrase").read_text().strip()
         check("the passphrase: 16 characters nobody mishears, in groups of 4",
               re.fullmatch(r"([A-HJ-NP-Z2-9]{4}-){3}[A-HJ-NP-Z2-9]{4}", phrase) is not None, phrase)

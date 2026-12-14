@@ -5,7 +5,6 @@ from threading import RLock
 
 import numpy as np
 
-from common import clock
 from ingestion.frame_data import FrameData
 
 
@@ -56,23 +55,6 @@ class FrameBuffer:
         with self._lock:
             return dict(self._latest_frames)
 
-    def is_stale(
-        self,
-        camera_id: str,
-        max_age_secs: float = 5.0,
-    ) -> bool:
-        frame = self.get(camera_id)
-        if frame is None:
-            return True
-        # frame.timestamp is tz-aware (common.clock); aware-minus-aware is offset-
-        # correct even if a caller ever stamped one in UTC.
-        age = (clock.now() - frame.timestamp).total_seconds()
-        return age > max_age_secs
-
     def clear(self, camera_id: str) -> None:
         with self._lock:
             self._latest_frames.pop(camera_id, None)
-
-    def clear_all(self) -> None:
-        with self._lock:
-            self._latest_frames.clear()

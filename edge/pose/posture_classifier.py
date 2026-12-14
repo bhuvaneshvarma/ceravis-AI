@@ -132,17 +132,6 @@ def _angle_deg(a: tuple[float, float], b: tuple[float, float],
     return math.degrees(math.acos(cos))
 
 
-def _angle_from_vertical(top: tuple[float, float],
-                         bottom: tuple[float, float]) -> float:
-    """Angle the line (top -> bottom) makes with the image-vertical axis."""
-    dx = bottom[0] - top[0]
-    dy = bottom[1] - top[1]
-    if dx == 0 and dy == 0:
-        return 0.0
-    # Image y grows downward; vertical = (0, 1)
-    return abs(math.degrees(math.atan2(abs(dx), abs(dy))))
-
-
 def _torso_angle(kps, shoulder, hip, span: float) -> float:
     """The torso's angle from UPRIGHT: 0 = shoulders straight above the hips,
     90 = horizontal, up to 180 = inverted (shoulders below the hips).

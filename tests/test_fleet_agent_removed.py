@@ -14,8 +14,8 @@ Checked:
      on a second run or on a device that never had it;
   4. the edge_id hand-over stays (sync_edge_id.sh and its units, set up by
      lib.sh setup_edge_id);
-  5. the edge_id the central server's agent delivers is final (owner,
-     2026-12-11), run for real: settled once, its units off, never replaced.
+  5. the central server's agent may change the edge_id at any time (owner,
+     2026-12-14), run for real: the agent's identity always wins, the units stay on.
 
     python tests/test_fleet_agent_removed.py
 """
@@ -137,13 +137,14 @@ for script in ("setup/setup.sh", "setup/upgrade.sh", "setup/install.sh"):
 check("sync_edge_id.sh never clears a stored edge_id (no rm of the credential)",
       not re.search(r'rm[^\n]*"\$TARGET"', read("setup/sync_edge_id.sh")))
 
-print("\n5. the central server's edge_id is final: settled once, never changed again")
-check("install_central_agent.sh marks when the agent starts; update.sh and setup_edge_id "
-      "switch the hand-over through edge_id_watch; seal.sh removes both marks",
-      'touch "$CENTRAL_AGENT_STARTED"' in read("setup/install_central_agent.sh")
+print("\n5. the central server's agent may change the edge_id at any time (owner, 2026-12-14)")
+check("no 'final' edge_id any more: nothing writes the settle mark; update.sh and setup_edge_id "
+      "switch the hand-over on through edge_id_watch; the agent is never installed twice",
+      "CENTRAL_AGENT_STARTED" not in read("setup/install_central_agent.sh")
+      and "edge_id_settled" not in read("setup/sync_edge_id.sh") + read("setup/install.sh")
       and "edge_id_watch" in read("setup/update.sh")
-      and "systemctl enable" not in read("setup/update.sh").split("edge_id_watch")[0][-400:]
-      and '"$EDGE_ID_SETTLED" "$CENTRAL_AGENT_STARTED"' in read("setup/seal.sh"))
+      and "agent_present" in read("setup/install_central_agent.sh")
+      and 'HOME="${HOME:-/root}"' in read("setup/install_central_agent.sh"))
 if BASH is None:
     print("  skipped: needs bash")
 else:
@@ -195,38 +196,32 @@ else:
 
         identity("oldFleetId1", T0 - 3600)                 # an older agent's identity
         r, did = sync("--migrate")
-        check("before the central agent ran: the identity is handed over, NOT settled",
-              stored() == "oldFleetId1" and not settled.exists() and "disable" not in did,
-              r.stdout + r.stderr + did)
-        started.parent.mkdir(parents=True, exist_ok=True)
-        started.touch()
-        os.utime(started, (T0 - 60, T0 - 60))
-        identity("centralEdge42", T0)                   # the central agent writes its own
+        check("an identity is handed over; the hand-over units are never switched off",
+              stored() == "oldFleetId1" and "disable" not in did, r.stdout + r.stderr + did)
+        identity("centralEdge42", T0)                       # the central agent writes its own
         r, did = sync()
-        check("the central agent's identity: stored, settled, the hand-over units switched off",
-              stored() == "centralEdge42" and settled.exists()
-              and "disable --now ceravis-edge-id.path" in did
-              and "disable ceravis-edge-id.service" in did
-              and "try-restart ceravis" in did, r.stdout + r.stderr + did)
-        identity("anotherEdge77", T0 + 60)                  # any later identity
+        check("the central agent's identity replaces it, ceravis restarted to use it",
+              stored() == "centralEdge42" and "disable" not in did
+              and "try-restart ceravis" in did and not settled.exists(), r.stdout + r.stderr + did)
+        identity("anotherEdge77", T0 + 60)                  # the agent changes it later
         r, did = sync("--migrate")
-        check("once settled: a later identity changes nothing, and says so",
-              stored() == "centralEdge42" and "settled by the central server" in r.stdout
-              and "try-restart" not in did and r.returncode == 0, r.stdout + r.stderr + did)
+        check("a later change by the agent is taken too, every time",
+              stored() == "anotherEdge77" and "try-restart ceravis" in did and r.returncode == 0,
+              r.stdout + r.stderr + did)
+        r, did = sync()
+        check("...the same identity again: nothing changes, nothing restarts",
+              stored() == "anotherEdge77" and "try-restart" not in did, r.stdout + r.stderr + did)
+        settled.parent.mkdir(parents=True, exist_ok=True)
+        settled.write_text("2026-12-11 settled\n")            # left by 2.0.0
+        started.touch()
         log.unlink(missing_ok=True)
         r = subprocess.run([BASH, "-c", env + f'. "{(ROOT / "setup/lib.sh").as_posix()}"; edge_id_watch'],
                            capture_output=True, text=True, timeout=60)
         did = log.read_text() if log.exists() else ""
-        check("edge_id_watch (install, update) keeps the units OFF once settled",
-              "enable" not in did.replace("disable", "") and "disable --now ceravis-edge-id.path" in did,
-              r.stdout + r.stderr + did)
-        settled.unlink()
-        log.unlink(missing_ok=True)
-        subprocess.run([BASH, "-c", env + f'. "{(ROOT / "setup/lib.sh").as_posix()}"; edge_id_watch'],
-                       capture_output=True, text=True, timeout=60)
-        did = log.read_text() if log.exists() else ""
-        check("...and ON while not settled (as before)",
-              "enable --now ceravis-edge-id.path" in did and "enable ceravis-edge-id.service" in did, did)
+        check("edge_id_watch (install, update): 2.0.0's 'final' marks removed, the units ON",
+              not settled.exists() and not started.exists()
+              and "enable --now ceravis-edge-id.path" in did and "enable ceravis-edge-id.service" in did
+              and "disable" not in did, r.stdout + r.stderr + did)
 
 print()
 if failures:

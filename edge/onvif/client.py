@@ -19,7 +19,6 @@ profile 2+ are SUB streams (smaller). CERAVIS policy (per product decision):
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from urllib.parse import quote, urlparse, urlunparse
 from xml.etree import ElementTree
 
@@ -184,34 +183,6 @@ class OnvifCamera:
             self.xaddr,
             '<SystemReboot xmlns="http://www.onvif.org/ver10/device/wsdl"/>')
         return body.findtext(".//Message") or ""
-
-    def system_datetime(self) -> datetime:
-        """The camera's OWN clock, via GetSystemDateAndTime (ONVIF's one
-        unauthenticated call — the same one discovery uses for liveness).
-        Returns an aware UTC datetime parsed from <UTCDateTime>.
-
-        This is the clock the camera burns into the video as its OSD timestamp.
-        Comparing it to the edge clock (common.clock) tells us whether a
-        snapshot's reported time — which we stamp from the EDGE clock — will line
-        up with the time painted into the pixels. Raises OnvifError if the camera
-        doesn't report a usable UTC time."""
-        body = self._call(
-            self.xaddr,
-            '<GetSystemDateAndTime xmlns="http://www.onvif.org/ver10/device/wsdl"/>')
-        utc = body.find(".//UTCDateTime")
-        if utc is None:
-            raise OnvifError("camera did not report UTCDateTime")
-        d, t = utc.find("Date"), utc.find("Time")
-
-        def _int(el, tag) -> int:
-            return int((el.findtext(tag) if el is not None else 0) or 0)
-
-        try:
-            return datetime(_int(d, "Year"), _int(d, "Month"), _int(d, "Day"),
-                            _int(t, "Hour"), _int(t, "Minute"), _int(t, "Second"),
-                            tzinfo=timezone.utc)
-        except ValueError as exc:
-            raise OnvifError(f"camera reported an invalid datetime: {exc}")
 
     # ---- imaging (read-only) --------------------------------------------
     def ir_cut_filter(self) -> str | None:

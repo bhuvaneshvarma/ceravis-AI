@@ -3,32 +3,39 @@
 Read this first. It records decisions already made, so they are not argued
 again or undone.
 
-## Resume here — state on 2026-12-10 (keep current; another account starts from this)
+## Resume here — release 1.2.0.1 (2026-12-14; keep current)
 
+- **Version scheme (owner, 2026-12-14):** `1.2.0.1` — the leading `1` is the overall CERAVIS
+  Health application release, `2.0.1` the edge's own status. `edge/VERSION` holds the whole
+  string; every version is new (`update.sh` refuses the one already running).
 - **GitHub:** `dev_ceravis2.0` = `bench_ceravis2.0` (bench device runs it); `prod_ceravis2.0`
-  = dev minus dev-only files (`setup/promote_to_prod.sh`, DEV=origin/dev_ceravis2.0). Version 2.0.0.
-- **Release 2.0.0 built** from prod `c280438`: `dist/CERAVIS-2.0.0.tar` on the owner's PC (not in
-  git); its passphrase in `~/.ceravis/CERAVIS-2.0.0.passphrase` (typed exactly, hyphens included).
-  The owner uploads it to S3 and installs it on `prodtest` / `prodtest2` (USA). Install on a device:
-  `curl -fL -o CERAVIS.tar "<link>"` then `tar -xf CERAVIS.tar && sudo bash CERAVIS/install.sh`
-  (two steps; a pasted link must not end in %22).
-- **The release carries the bench's TensorRT engines** (`setup/collect_bench_models.sh` on the PC
-  before `make_release.sh`): a device copies one only when its fingerprint matches (ONNX, TensorRT
-  10.3, board Orin Nano Super); otherwise it builds its own offline.
-- **App server** in every package: `app.ceravishealth.in/ch`. Pilot on one device: a systemd drop-in
-  `/etc/systemd/system/ceravis.service.d/app-server.conf` with
-  `Environment=CERAVIS_API_BASE_URL=https://pilot.ceravishealth.in/ch`, then restart (switch before
-  the sign-in; pilot may need its own API key: `install_api_key.sh --replace`).
+  = dev minus dev-only files (`setup/promote_to_prod.sh`, which also sets pilot + 15-minute
+  sign-out on prod at every promotion).
+- **Package:** `bash setup/make_release.sh --from prod_ceravis2.0 --package --no-ssh-keys` →
+  `dist/CERAVIS-<version>.tar` (+ `.sha256`) on the owner's PC; passphrase in
+  `~/.ceravis/CERAVIS-<version>.passphrase` (by phone, never with the link). Hosted on Dropbox
+  (`dl=1` / `dl.dropboxusercontent.com`), never Google Drive. On a device, new or installed (1.x
+  or 2.x): `curl -fL -o CERAVIS.tar "<link>"`, check `sha256sum`, then
+  `tar -xf CERAVIS.tar && sudo bash CERAVIS/install.sh`.
+- **App server:** every release and device = pilot (`https://pilot.ceravishealth.in/ch`); only the
+  bench (a clone) uses app. install/update remove a `ceravis.service.d` drop-in line that points
+  elsewhere (`lib.sh release_app_server`).
+- **One release on disk:** once the new release is healthy, install/update remove every other
+  release — code, virtualenv, AI models (a 1.x release's ReID/face models too) — `lib.sh
+  prune_releases`; not healthy = nothing removed. Engines already on the device are reused by
+  fingerprint, never built twice.
+- **Swap on every device:** NVIDIA's zram + a 16 GB file on the NVMe (less on a short disk, never
+  under 10 GB, 20 GB kept free) — `setup/tune_swap.sh`, run by tune_os, install and update.
+- **Central agent:** never installed twice — a device with `ceravis-agent` is skipped
+  (`install_central_agent.sh`). `CENTRAL_AGENT_CMD` carries a ONE-TIME central key: a device that
+  has no agent yet needs a fresh key from devops in the secrets file before its package is built.
+- **edge_id:** the central agent may change it at any time (owner, 2026-12-14 — the 12-11 "final"
+  lock is gone): its identity always wins; no update or install changes it on its own.
+- **SSH:** packages ship no keys (`--no-ssh-keys`): SSH on each device stays as it is. Planned:
+  team keys issued from the AWS VM (owner's DOCS plan), not one person's key.
 - **Recordings are H.264 on every camera, never H.265** (owner 2026-12-10).
-- **Central FMS live token proven on the bench** (valid 204; reused / wrong secret / other device /
-  other camera 403). FMS snippet: `fms_live_token.py` (the owner holds it).
-- **`CENTRAL_AGENT_CMD` carries a ONE-TIME central key:** the first device installed uses it; every
-  other device needs a new key from devops in the secrets file before its package is built.
-- **Not on GitHub:** two older local commits of another session (1F swap tiers `f8fda6d`, 1G AI
-  reader `9a9e258`), left out of production by the owner; the owner's local `docs/` and memory.
-- **Open:** verifying on prodtest(2): Tapo auto-connect, the whiptail
-  passphrase screen, the central agent run, engine reuse; `test_installer.py` "--from REF" fails only
-  in a checkout whose local `dev_ceravis2.0` is stale.
+- **Kept local, not on GitHub:** the 1G AI-reader commit `9a9e258` (branch
+  `backup/local-1F-1G-2026-12-02`), left out by the owner.
 
 ## System problems stay on the device (owner, 2026-12-14)
 
@@ -232,11 +239,10 @@ Pages under `edge/static` need no restart at all (served from disk).
   URLs and frpc). `--migrate` still carries an old home's app-server edge_id over
   once. The devops agent should deliver a new edge_id the same way (write the
   credential, or run `sync_edge_id.sh`).
-- **The central server's edge_id is final** (owner, 2026-12-11): the first
-  identity its agent writes after `install_central_agent.sh` starts it, once
-  stored, is SETTLED (`/etc/ceravis/edge_id.settled`) and the `ceravis-edge-id`
-  units are switched off for good (`lib.sh` `edge_id_watch`). No identity,
-  update or re-install changes it afterwards; only `seal.sh` removes the mark.
+- **The central server's agent may change the edge_id at any time** (owner,
+  2026-12-14; replaces the 12-11 "final" rule): every new identity it writes is
+  handed over by the `ceravis-edge-id` units, which stay on (`lib.sh`
+  `edge_id_watch` also removes 2.0.0's `edge_id.settled` mark).
 - The agent, its installer, unit and tests, and the Java FMS's enroll and
   heartbeat protocols (`docs/fleet-enrollment-api.md`,
   `docs/fleet-heartbeat-api.md`) are kept on `dev_ceravis1.1` only (switched

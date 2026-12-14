@@ -209,6 +209,49 @@ check("the central agent's command is NOT handed to the app",
 check("the central agent runs once per command, never printed, at the install's end",
       "install_central_agent.sh" in install and "fingerprint" in agent
       and 'bash -c "$(cat "$CMD_FILE")"' in agent and "echo \"$(cat" not in agent)
+# Run for real (stand-ins for root and systemctl): never installed twice.
+import shutil as _sh, subprocess as _sp                               # noqa: E401,E402
+_bash = _sh.which("bash")
+if _bash is None:
+    print("  skipped: needs bash")
+else:
+    def _bp(p: Path) -> str:
+        t = p.as_posix()
+        return f"/{t[0].lower()}{t[2:]}" if os.name == "nt" and t[1:2] == ":" else t
+    _ag = _TMP / "agent"
+    (_ag / "stubs").mkdir(parents=True, exist_ok=True)
+    (_ag / "cred").mkdir(exist_ok=True)
+    for _n, _body in {"id": "echo 0\n",
+                      "systemctl": 'case "$1" in list-unit-files) [ "$AGENT" = 1 ] && '
+                                   'echo "ceravis-agent.service enabled enabled" ;; '
+                                   'is-active) echo active ;; esac; exit 0\n'}.items():
+        (_ag / "stubs" / _n).write_bytes(("#!/bin/sh\n" + _body).encode())
+        (_ag / "stubs" / _n).chmod(0o755)
+    (_ag / "cred" / "central_agent_cmd").write_text(f'touch "{_bp(_ag / "ran")}"; echo "home=$HOME"')
+
+    def _agent_run(agent: int, *args: str):
+        env = {**os.environ, "AGENT": str(agent), "CERAVIS_LAYOUT_FILE": "/nonexistent",
+               "CERAVIS_CREDSTORE": _bp(_ag / "cred"), "CERAVIS_PYTHON": Path(sys.executable).as_posix(),
+               "CENTRAL_AGENT_DONE": _bp(_ag / "done"), "CENTRAL_AGENT_LOG": _bp(_ag / "agent.log")}
+        env.pop("HOME", None)
+        return _sp.run([_bash, "-c", f'export PATH="{_bp(_ag / "stubs")}:$PATH"; '
+                        f'env -u HOME bash "{(ROOT / "setup/install_central_agent.sh").as_posix()}" {" ".join(args)}'],
+                       capture_output=True, text=True, timeout=60, env=env)
+    r = _agent_run(1)
+    check("the agent already installed (ceravis-agent): NOT installed again, marked done",
+          r.returncode == 0 and not (_ag / "ran").exists() and "not installed again" in r.stdout
+          and (_ag / "done").exists(), r.stdout + r.stderr)
+    r = _agent_run(1, "--status")
+    check("...--status says installed", "central agent: installed" in r.stdout, r.stdout)
+    (_ag / "done").unlink()
+    r = _agent_run(0)
+    check("no agent yet: the command runs once, with HOME set (the install has none)",
+          r.returncode == 0 and (_ag / "ran").exists()
+          and "home=/root" in (_ag / "agent.log").read_text(), r.stdout + r.stderr)
+    (_ag / "ran").unlink()
+    r = _agent_run(0)
+    check("...and never a second time", r.returncode == 0 and not (_ag / "ran").exists()
+          and "already installed" in r.stdout, r.stdout + r.stderr)
 check("the install ends with every service's state", "---- services ----" in install
       and "system/health" in install)
 check("the passphrase is asked on one small screen (whiptail), fed to openssl by stdin",
