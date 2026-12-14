@@ -75,9 +75,12 @@ findmnt() { case "$*" in *FSTYPE*) echo "${FS:-ext4}" ;; *) echo "${SRC:-/dev/nv
 lsblk() { echo "${PK:-nvme0n1}"; }
 df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n%s 244000000 60000000 %s 26%% /\n' \
            "${SRC:-/dev/nvme0n1p1}" "${AVAIL_KB:-170000000}"; }
-fallocate() { echo "fallocate $*" >> "$LOG"; truncate -s "$2" "$3"; }
+# The file's size is recorded beside it, not written (a 16 GB stand-in on a
+# file system without sparse files would be 16 GB of disk): stat reads it back.
+fallocate() { echo "fallocate $*" >> "$LOG"; : > "$3"; echo $(( ${2%M} * 1024 * 1024 )) > "$3.size"; }
 dd() { echo "dd $*" >> "$LOG"; local a of=""; for a in "$@"; do case "$a" in of=*) of="${a#of=}" ;; esac; done
-       truncate -s "${SWAP_FILE_MB}M" "$of"; }
+       : > "$of"; echo $(( SWAP_FILE_MB * 1024 * 1024 )) > "$of.size"; }
+stat() { if [ "$1" = -c ] && [ -f "$3.size" ]; then cat "$3.size"; else command stat "$@"; fi; }
 mkswap() { echo "mkswap $*" >> "$LOG"; }
 swapon() { echo "swapon $*" >> "$LOG"
            if [ "${SWAPON_FAILS:-0}" = 1 ]; then SWAPON_FAILS=0; return 1; fi
@@ -126,6 +129,11 @@ class Box:
 
     def clear_calls(self) -> None:
         (self.dir / "calls.log").write_text("")
+
+    def size(self) -> int:
+        """The stand-in swap file's size, as the stubs recorded it."""
+        f = self.dir / "swapfile.size"
+        return int(f.read_text()) if f.exists() else -1
 
     @property
     def swapfile(self) -> Path:
@@ -225,17 +233,17 @@ try:
     b = box()
     r = b.run(AVAIL_KB=200 * gb, **size)
     check("plenty of room: 16 GB",
-          r.returncode == 0 and b.swapfile.stat().st_size == 16384 * 1024 * 1024, r.stdout[-300:])
+          r.returncode == 0 and b.size() == 16384 * 1024 * 1024, r.stdout[-300:])
     r = b.run(AVAIL_KB=200 * gb, **size)
     check("…run again: on already, not made a second time", "on already:" in r.stdout, r.stdout[-300:])
     b = box()
     r = b.run(AVAIL_KB=32 * gb + 500, **size)
     check("a short disk: whole GB that fit with 20 GB left (12 GB)",
           "the disk is short: 12288 MB" in r.stdout
-          and b.swapfile.stat().st_size == 12288 * 1024 * 1024, r.stdout[-300:])
+          and b.size() == 12288 * 1024 * 1024, r.stdout[-300:])
     r = b.run(AVAIL_KB=20 * gb + 500, **size)
     check("…its own space counts as free next time: kept at 12 GB, not shrunk",
-          "on already: " in r.stdout and b.swapfile.stat().st_size == 12288 * 1024 * 1024, r.stdout[-300:])
+          "on already: " in r.stdout and b.size() == 12288 * 1024 * 1024, r.stdout[-300:])
     b = box()
     r = b.run(AVAIL_KB=25 * gb, **size)
     check("under the 10 GB floor: not made, zram alone",
@@ -246,10 +254,10 @@ try:
     r = b.run(AVAIL_KB=200 * gb, SWAPOFF_FAILS=1, **size)
     check("an older 4 GB file in use and memory too tight: kept, the run still succeeds",
           r.returncode == 0 and "kept as it is for now" in r.stdout
-          and b.swapfile.stat().st_size == 4096 * 1024 * 1024, r.stdout[-300:])
+          and b.size() == 4096 * 1024 * 1024, r.stdout[-300:])
     r = b.run(AVAIL_KB=200 * gb, **size)
     check("…the next run grows it to 16 GB",
-          r.returncode == 0 and b.swapfile.stat().st_size == 16384 * 1024 * 1024, r.stdout[-300:])
+          r.returncode == 0 and b.size() == 16384 * 1024 * 1024, r.stdout[-300:])
     b = box()
     r = b.run(FS="btrfs")
     check("a file system other than ext4: not made",
