@@ -19,9 +19,9 @@ The three calls of a fall, in production's order and with production's code
 The annotation comes from production's one wording builder (alerts/
 alert_format.describe); the clip is production's merge of the recorded segments
 around the fall (recording/incident_clip, as alerts/cloud_alert_publisher), and
-it is sent only after production's wait: the post-roll + one segment + 2 s past
-the fall. The clip goes ONLY by saveSnapshotVideo — the still and the alert do
-not travel again. Every call is signed with this device's key and written to
+it is sent at production's moment: as soon as the footage up to 15 s after
+the fall is on disk. The clip goes ONLY by saveSnapshotVideo — the still and
+the alert do not travel again. Every call is signed with this device's key and written to
 the wire log and the sync console (marked TEST). Nothing here touches the
 running service.
 
@@ -71,7 +71,7 @@ from integration.ceravis_api import (                                   # noqa: 
 )
 from livestream.mediamtx_client import record_path_name                 # noqa: E402
 from recording import index as recording_index                          # noqa: E402
-from recording.incident_clip import build_incident_clip                 # noqa: E402
+from recording.incident_clip import build_incident_clip, wait_for_footage  # noqa: E402
 from recording.snapshot import SnapshotError, archive_snapshot, live_snapshot  # noqa: E402
 from schemas.event import Event                                         # noqa: E402
 
@@ -218,16 +218,18 @@ def main() -> int:
     if args.no_clip:
         _say("saveSnapshotVideo", "SKIP", "--no-clip")
         return 0 if ok else 1
-    # Production's moment, also for --clip: the server sees the clip when it
-    # would see a real one.
-    ready = at + timedelta(seconds=settings.fall_clip_post_secs
-                           + settings.record_segment_secs + 2.0)
-    wait = (ready - clock.now()).total_seconds()
-    if wait > 0:
-        _say("saveSnapshotVideo", "…", f"waiting {wait:.0f} s for the footage after the fall")
-        time.sleep(wait)
-    clip = args.clip.read_bytes() if args.clip else build_incident_clip(
-        record_path_name(cam), at, settings.fall_clip_pre_secs, settings.fall_clip_post_secs)
+    # Production's moment, also for --clip: as soon as the footage up to
+    # 15 s after the fall is recorded.
+    _say("saveSnapshotVideo", "…", f"waiting for the footage up to "
+                                   f"{settings.fall_clip_post_secs:.0f} s after the fall")
+    if args.clip:
+        ready = at + timedelta(seconds=settings.fall_clip_post_secs + 1.5)
+        time.sleep(max(0.0, (ready - clock.now()).total_seconds()))
+        clip = args.clip.read_bytes()
+    else:
+        wait_for_footage(record_path_name(cam), at, settings.fall_clip_post_secs)
+        clip = build_incident_clip(record_path_name(cam), at, settings.fall_clip_pre_secs,
+                                   settings.fall_clip_post_secs)
     if not clip:
         _say("saveSnapshotVideo", "SKIP", "no footage around the fall (nobody recorded then?) "
                                           "— try --at latest, or --clip FILE")

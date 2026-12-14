@@ -36,7 +36,7 @@ from integration import call_log
 from integration.ceravis_api import is_configured, room_to_enum
 from integration.outbox_sender import OutboxSender
 from livestream.mediamtx_client import record_path_name
-from recording.incident_clip import build_incident_clip
+from recording.incident_clip import build_incident_clip, wait_for_footage
 from common import clock
 from storage.outbox_store import (PRIORITY_ALERT, PRIORITY_AMBIENT,
                                   PRIORITY_FALL)
@@ -251,9 +251,9 @@ class CloudAlertPublisher:
         The clip is built from LOCAL recordings, so it is produced normally
         during an outage — the footage never depended on the internet. Only its
         upload waits in the queue."""
-        # The segment covering at+post is still being written when the alert
-        # fires; wait it out (post window + one segment + a small margin).
-        time.sleep(settings.fall_clip_post_secs + settings.record_segment_secs + 2.0)
+        # The footage after the fall is still being recorded when the alert
+        # fires: the clip goes as soon as it is on disk up to at + post.
+        wait_for_footage(rec_path, at, settings.fall_clip_post_secs)
         try:
             clip = build_incident_clip(rec_path, at, settings.fall_clip_pre_secs,
                                        settings.fall_clip_post_secs)

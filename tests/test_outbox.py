@@ -30,8 +30,8 @@ Covered:
                kept as a saveSnapshot goes by saveSnapshotVideo.
   Window     — the store's caps shed ambient first, never an alert something
                depends on; the age window; spool/orphan/history reclaim.
-  Fall clip  — the publisher waits out the post-roll, builds the clip around the
-               fall and sends it by saveSnapshotVideo with the alert's id; no
+  Fall clip  — the publisher waits until the footage 15 s after the fall is on
+               disk, builds the clip around the fall and sends it by saveSnapshotVideo with the alert's id; no
                footage sends nothing and says why.
 
 Pure python + sqlite; no network. Runs on the dev box:
@@ -574,20 +574,19 @@ check("an older build's kept clip (a saveSnapshot with a video part) goes by "
 
 # --------------------------------------------------------------------------
 print("\n14b. the publisher: a fall's clip goes by saveSnapshotVideo once recorded")
-from types import SimpleNamespace                                   # noqa: E402
 from alerts import cloud_alert_publisher as publisher_mod           # noqa: E402
 from events.event_bus import EventBus                               # noqa: E402
 waited, built = [], []
-real_time, real_build = publisher_mod.time, publisher_mod.build_incident_clip
-publisher_mod.time = SimpleNamespace(sleep=waited.append, monotonic=time.monotonic)
+real_wait, real_build = publisher_mod.wait_for_footage, publisher_mod.build_incident_clip
+publisher_mod.wait_for_footage = lambda *args: waited.append(args) or True
 publisher_mod.build_incident_clip = lambda *args: built.append(args) or CLIP
 publisher = publisher_mod.CloudAlertPublisher(EventBus(), sender)
 server.clear()
 fall_at = publisher_mod.clock.now()
 fa3 = sender.queue_alert("FALL", "a fall on camera", priority=PRIORITY_FALL)
 publisher._build_and_queue_fall_clip("KITCHEN", fall_at, "a fall on camera", "KITCHEN", fa3)
-check("it waits out the post-roll (post + one segment + 2 s) before building the clip",
-      waited == [settings.fall_clip_post_secs + settings.record_segment_secs + 2.0])
+check("it waits for the footage up to 15 s after the fall, then builds the clip",
+      waited == [("KITCHEN", fall_at, settings.fall_clip_post_secs)])
 check("...builds it around the fall's instant",
       built == [("KITCHEN", fall_at, settings.fall_clip_pre_secs, settings.fall_clip_post_secs)])
 check("...and sends it by saveSnapshotVideo with the alert's id — never by saveSnapshot",
@@ -602,7 +601,7 @@ last = json.loads((_TMP / "cloud_calls.jsonl").read_text(encoding="utf-8").split
 check("no footage: nothing sent, the console says why under saveSnapshotVideo",
       len(server.received) == before and last.get("endpoint") == "saveSnapshotVideo"
       and last.get("ok") is False and "no footage" in (last.get("error") or ""))
-publisher_mod.time, publisher_mod.build_incident_clip = real_time, real_build
+publisher_mod.wait_for_footage, publisher_mod.build_incident_clip = real_wait, real_build
 
 # --------------------------------------------------------------------------
 print("\n15. idle: nothing kept means an answered call costs nothing")
