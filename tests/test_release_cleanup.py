@@ -146,6 +146,9 @@ check("install.sh and update.sh make the release's app server the one used",
 ok_branch = update.split('history ok "$NEW_VERSION"')[1].split("\nfi")[0] if 'history ok "$NEW_VERSION"' in update else ""
 check("update.sh prunes only in its healthy branch, never keeps three releases",
       "prune_releases" in ok_branch and "KEEP" not in update)
+check("install.sh changes SSH only when developer keys are delivered (--no-ssh-keys = untouched)",
+      'if [ -n "$ADMIN_KEYS" ]; then setup_ssh;' in install
+      and "\nsetup_ssh\n" not in install.split("stage \"7/9\"")[1].split("stage \"8/9\"")[0])
 check("the release's jetson.env names the app server (prod sets pilot at every promotion)",
       "CERAVIS_API_BASE_URL=https://pilot.ceravishealth.in/ch" in read("setup/promote_to_prod.sh"))
 

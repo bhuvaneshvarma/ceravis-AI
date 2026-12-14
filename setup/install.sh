@@ -404,7 +404,9 @@ export_layout
 # ---- [7/9] secrets + tunnel -----------------------------------------------------------
 stage "7/9" "secrets, SSH, hotspot rights and tunnel"
 apply_secrets
-setup_ssh
+# SSH is changed only by a delivery that carries developer keys: without them it
+# stays exactly as it is (a rule removed by hand is not put back).
+if [ -n "$ADMIN_KEYS" ]; then setup_ssh; else echo "  SSH: left as it is (no developer keys delivered)"; fi
 bash "$CERAVIS_ROOT/setup/install_hotspot.sh"
 
 # ---- [8/9] identity ----------------------------------------------------------------------

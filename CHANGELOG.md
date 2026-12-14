@@ -28,7 +28,8 @@ below that landed after 2026-12-10 (1C, 1E, 3B, 3D) and:
   edge_id lock is removed; every identity the agent writes is handed over.
   The agent is never installed twice: a device with `ceravis-agent` is skipped
   and marked done; the agent's install gets `HOME=/root` (the install has none).
-- **Packages without SSH keys**: `make_release.sh --no-ssh-keys`.
+- **Packages without SSH keys**: `make_release.sh --no-ssh-keys`; an install changes SSH
+  only when developer keys are delivered (a rule removed by hand is not put back).
 - Unused code removed: `DetectionBuffer.clear_all`, `FrameBuffer.is_stale /
   clear_all / get_all_latest`, `CameraManager.get_camera_status /
   get_all_frames`, `StreamRegistry.get_active_ids`, `OnvifClient.system_datetime`,
