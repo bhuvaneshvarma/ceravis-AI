@@ -22,7 +22,7 @@
 #                                 themselves, but in the maintenance window
 #                                 (02:00-02:30), just before the nightly reboot
 #                                 window, never in the middle of the day
-#   8. swap                       NVIDIA's zram in RAM first; a 4 GB file on
+#   8. swap                       NVIDIA's zram in RAM first; a 16 GB file on
 #                                 the SSD only once zram is full, so a spike
 #                                 slows the device instead of killing a
 #                                 service (setup/tune_swap.sh, runs alone too)

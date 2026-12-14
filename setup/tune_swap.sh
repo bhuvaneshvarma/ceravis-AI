@@ -12,10 +12,12 @@
 #           per core, priority 5. This script only makes sure it is enabled.
 #           A page comes back in microseconds; nothing touches the disk;
 #           nothing survives a power-off.
-#   tier 2  a swap file on the SSD     SWAP_FILE_MB (4096) at priority 1: the
+#   tier 2  a swap file on the SSD     SWAP_FILE_MB (16384) at priority 1: the
 #           kernel fills zram first and reaches this file only once zram is
 #           full, so the device slows down instead of losing a service.
-#           Made only on an NVMe / SSD with ext4 and KEEP_FREE_GB (20) still
+#           Smaller when the disk is short, down to SWAP_MIN_MB (10240),
+#           whole GB; never under it (then zram alone). Made only on an
+#           NVMe / SSD with ext4 and KEEP_FREE_GB (20) still
 #           free after it for recordings — never on an SD card or eMMC (flash
 #           wear, slow), never beside another swap already set up. Its pages
 #           are this device's memory, as private as the credentials on the
@@ -37,7 +39,8 @@
 set -euo pipefail
 
 SWAP_FILE="${SWAP_FILE:-/swapfile}"
-SWAP_FILE_MB="${SWAP_FILE_MB:-4096}"
+SWAP_FILE_MB="${SWAP_FILE_MB:-16384}"
+SWAP_MIN_MB="${SWAP_MIN_MB:-10240}"
 KEEP_FREE_GB="${KEEP_FREE_GB:-20}"
 FILE_PRIO=1                       # below NVIDIA's zram (5): zram is always used first
 ZRAM_PRIO=5
@@ -198,7 +201,7 @@ tier2() {
         remove_file
         return 0
     fi
-    local other kind fs avail need size have=0
+    local other kind fs avail fit want=$SWAP_FILE_MB floor=$SWAP_MIN_MB have=0
     other="$(other_swap)"
     if [ -n "$other" ]; then
         say "another swap is already set up here ($other): left as it is, no second one"
@@ -207,22 +210,6 @@ tier2() {
     if [ -e "$SWAP_FILE" ] && ! ours; then
         say "$SWAP_FILE is there but this script did not make it: left as it is"
         return 0
-    fi
-    size=$((SWAP_FILE_MB * 1024 * 1024))
-    if ours && [ -f "$SWAP_FILE" ] && [ "$(stat -c %s "$SWAP_FILE")" = "$size" ]; then
-        if is_active; then
-            say "on already: $SWAP_FILE, $SWAP_FILE_MB MB, priority $FILE_PRIO"
-            return 0
-        fi
-        if [ "$DRY" = 1 ]; then
-            say "would run: swapon -p $FILE_PRIO $SWAP_FILE"
-            return 0
-        fi
-        if swapon -p "$FILE_PRIO" "$SWAP_FILE" 2>/dev/null; then
-            say "on again: $SWAP_FILE, $SWAP_FILE_MB MB, priority $FILE_PRIO"
-            return 0
-        fi
-        say "$SWAP_FILE would not go on: made again"
     fi
     kind="$(disk_kind)"
     case "$kind" in
@@ -235,11 +222,40 @@ tier2() {
         say "not made: the file system is ${fs:-unknown}, not ext4 — zram alone"
         return 0
     fi
-    [ -f "$SWAP_FILE" ] && have=$(($(stat -c %s "$SWAP_FILE") / 1024))
+    # The size: SWAP_FILE_MB, or what fits with KEEP_FREE_GB left (our own file's
+    # space counts as free), in whole GB, never under SWAP_MIN_MB.
+    ours && [ -f "$SWAP_FILE" ] && have=$(($(stat -c %s "$SWAP_FILE") / 1024))
     avail="$(df -Pk "$(dirname "$SWAP_FILE")" 2>/dev/null | awk 'NR == 2 {print $4}' || true)"
-    need=$((SWAP_FILE_MB * 1024 + KEEP_FREE_GB * 1024 * 1024 - have))
-    if [ "${avail:-0}" -lt "$need" ]; then
-        say "not made: $((${avail:-0} / 1024 / 1024)) GB free; the file needs $SWAP_FILE_MB MB and $KEEP_FREE_GB GB must stay free for recordings"
+    fit=$(( (${avail:-0} + have - KEEP_FREE_GB * 1024 * 1024) / 1024 / 1024 * 1024 ))
+    [ "$floor" -le "$want" ] || floor=$want
+    if [ "$fit" -lt "$want" ]; then
+        if [ "$fit" -lt "$floor" ]; then
+            say "not made: $((${avail:-0} / 1024 / 1024)) GB free; at least $floor MB is needed and $KEEP_FREE_GB GB must stay free for recordings — zram alone"
+            return 0
+        fi
+        say "the disk is short: $fit MB instead of $want MB ($KEEP_FREE_GB GB stays free for recordings)"
+        want=$fit
+    fi
+    SWAP_FILE_MB=$want
+    if ours && [ -f "$SWAP_FILE" ] && [ "$(stat -c %s "$SWAP_FILE")" = "$((want * 1024 * 1024))" ]; then
+        if is_active; then
+            say "on already: $SWAP_FILE, $want MB, priority $FILE_PRIO"
+            return 0
+        fi
+        if [ "$DRY" = 1 ]; then
+            say "would run: swapon -p $FILE_PRIO $SWAP_FILE"
+            return 0
+        fi
+        if swapon -p "$FILE_PRIO" "$SWAP_FILE" 2>/dev/null; then
+            say "on again: $SWAP_FILE, $want MB, priority $FILE_PRIO"
+            return 0
+        fi
+        say "$SWAP_FILE would not go on: made again"
+    fi
+    # Another size of our own file, in use: its pages must come back first. When
+    # memory is too tight for that now, the file stays as it is (no failure).
+    if [ "$DRY" = 0 ] && is_active && ! swapoff "$SWAP_FILE" 2>/dev/null; then
+        say "kept as it is for now ($((have / 1024)) MB): too busy to take its pages back — the next run resizes it"
         return 0
     fi
     make_file

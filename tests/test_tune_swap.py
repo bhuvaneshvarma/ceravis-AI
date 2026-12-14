@@ -83,7 +83,7 @@ swapon() { echo "swapon $*" >> "$LOG"
            if [ "${SWAPON_FAILS:-0}" = 1 ]; then SWAPON_FAILS=0; return 1; fi
            local f="${@: -1}"
            printf '%s file %s 0 %s\n' "$f" "$(( $(stat -c %s "$f") / 1024 ))" "$2" >> "$PROC_SWAPS"; }
-swapoff() { echo "swapoff $*" >> "$LOG"; grep -vF "$1 " "$PROC_SWAPS" > "$PROC_SWAPS.t" || true
+swapoff() { echo "swapoff $*" >> "$LOG"; [ "${SWAPOFF_FAILS:-0}" = 1 ] && return 1; grep -vF "$1 " "$PROC_SWAPS" > "$PROC_SWAPS.t" || true
             cat "$PROC_SWAPS.t" > "$PROC_SWAPS"; }
 sysctl() { echo "sysctl $*" >> "$LOG"; local a="$*"; case "$a" in *page-cluster=*) echo "${a##*=}" > "$PROC_VM/page-cluster" ;; esac; }
 '''
@@ -219,6 +219,37 @@ try:
     r = b.run(AVAIL_KB=1000)
     check("not enough room left for recordings: not made",
           "not made: 0 GB free" in r.stdout and not b.swapfile.exists(), r.stdout[-300:])
+    # The owner's size (2026-12-14): 16 GB, smaller on a short disk, never under 10 GB.
+    gb = 1024 * 1024
+    size = {"SWAP_FILE_MB": 16384, "SWAP_MIN_MB": 10240, "KEEP_FREE_GB": 20}
+    b = box()
+    r = b.run(AVAIL_KB=200 * gb, **size)
+    check("plenty of room: 16 GB",
+          r.returncode == 0 and b.swapfile.stat().st_size == 16384 * 1024 * 1024, r.stdout[-300:])
+    r = b.run(AVAIL_KB=200 * gb, **size)
+    check("…run again: on already, not made a second time", "on already:" in r.stdout, r.stdout[-300:])
+    b = box()
+    r = b.run(AVAIL_KB=32 * gb + 500, **size)
+    check("a short disk: whole GB that fit with 20 GB left (12 GB)",
+          "the disk is short: 12288 MB" in r.stdout
+          and b.swapfile.stat().st_size == 12288 * 1024 * 1024, r.stdout[-300:])
+    r = b.run(AVAIL_KB=20 * gb + 500, **size)
+    check("…its own space counts as free next time: kept at 12 GB, not shrunk",
+          "on already: " in r.stdout and b.swapfile.stat().st_size == 12288 * 1024 * 1024, r.stdout[-300:])
+    b = box()
+    r = b.run(AVAIL_KB=25 * gb, **size)
+    check("under the 10 GB floor: not made, zram alone",
+          "at least 10240 MB is needed" in r.stdout and not b.swapfile.exists(), r.stdout[-300:])
+    b = box()
+    b.run(AVAIL_KB=200 * gb, SWAP_FILE_MB=4096)
+    b.clear_calls()
+    r = b.run(AVAIL_KB=200 * gb, SWAPOFF_FAILS=1, **size)
+    check("an older 4 GB file in use and memory too tight: kept, the run still succeeds",
+          r.returncode == 0 and "kept as it is for now" in r.stdout
+          and b.swapfile.stat().st_size == 4096 * 1024 * 1024, r.stdout[-300:])
+    r = b.run(AVAIL_KB=200 * gb, **size)
+    check("…the next run grows it to 16 GB",
+          r.returncode == 0 and b.swapfile.stat().st_size == 16384 * 1024 * 1024, r.stdout[-300:])
     b = box()
     r = b.run(FS="btrfs")
     check("a file system other than ext4: not made",
