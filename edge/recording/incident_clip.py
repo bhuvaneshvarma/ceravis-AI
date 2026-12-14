@@ -5,11 +5,12 @@ Merge a short incident video clip out of the already-recorded segments.
 
 On a fall the alert + still snapshot fire immediately; this stitches the MOVING
 footage around the instant into a single MP4 so a reviewer sees the fall itself,
-not just a frame: the stored segments overlapping [at - pre, at + post], CUT to
-that window (owner, 2026-12-14) — 15 s before and 15 s after the fall, about
-30 s (a cut can only start on a keyframe, so up to one GOP more before).
-wait_for_footage tells when the footage up to at + post is on disk, so the clip
-leaves as soon as it can (about 15 s after the fall), not a fixed time later.
+not just a frame: every stored segment overlapping [at - pre, at + post], WHOLE
+(owner, 2026-12-14: the pieces already on disk, never cut) — with 15 s pieces
+and 15 s each side, 2-3 pieces, about 30-45 s (a piece runs to the keyframe
+after its 15 s, so a little more). wait_for_footage tells when the footage up
+to at + post is on disk, so the clip leaves as soon as it can (about 16 s
+after the fall), not a fixed time later.
 
 The stored files are self-contained MPEG-TS segments (see recording/index), so
 they are concatenated with `-c copy`: NO re-encode, nothing touches the Orin
@@ -79,10 +80,9 @@ def build_incident_clip(rec_path: str, at: datetime, pre_secs: float,
     """The MP4 bytes for the footage around `at`, or None when it can't be built.
 
     `rec_path` is the camera's recorded MediaMTX path (record_path_name); `at` is
-    the incident instant (timezone-aware, edge-local). Segments overlapping
-    [at - pre, at + post] are concatenated in order with no re-encode and cut
-    to that window: from the keyframe at or before at - pre (or the footage's
-    first frame, when recording began later) to at + post."""
+    the incident instant (timezone-aware, edge-local). The whole segments
+    overlapping [at - pre, at + post] are concatenated in order with no
+    re-encode and no cut."""
     if not ffmpeg_available():
         logger.warning("fall clip skipped — ffmpeg not on this device")
         return None
@@ -97,12 +97,6 @@ def build_incident_clip(rec_path: str, at: datetime, pre_secs: float,
     # concat demuxer + a list file: safe for any path, keeps segment order, and
     # -c copy stays off the encoder; +faststart makes the MP4 seek instantly in
     # a browser. The TS->MP4 Annex-B/AVCC fix is applied by the muxer on its own.
-    # The cut: -ss before -i seeks the joined footage (its timeline starts at 0
-    # at the first segment's start) to the keyframe at or before the window's
-    # start; -t ends the clip at the window's end.
-    begin = max(window_start, segs[0].start)
-    offset = (begin - segs[0].start).total_seconds()
-    length = (window_end - begin).total_seconds()
     with tempfile.TemporaryDirectory() as tmp:
         listing = Path(tmp) / "segments.txt"
         listing.write_text(
@@ -110,8 +104,8 @@ def build_incident_clip(rec_path: str, at: datetime, pre_secs: float,
             encoding="utf-8")
         out = Path(tmp) / "incident.mp4"
         cmd = [settings.ffmpeg_binary, "-hide_banner", "-loglevel", "error",
-               "-f", "concat", "-safe", "0", "-ss", f"{offset:.3f}", "-i", str(listing),
-               "-t", f"{length:.3f}", "-c", "copy", "-movflags", "+faststart", str(out)]
+               "-f", "concat", "-safe", "0", "-i", str(listing),
+               "-c", "copy", "-movflags", "+faststart", str(out)]
         try:
             subprocess.run(cmd, check=True, capture_output=True, timeout=60)
             data = out.read_bytes()
@@ -122,6 +116,7 @@ def build_incident_clip(rec_path: str, at: datetime, pre_secs: float,
             return None
     if not data:
         return None
-    logger.info("fall clip built: %s segment(s) cut to %.1f s from %+.1f s, %d bytes (%s)",
-                len(segs), length, (begin - at).total_seconds(), len(data), rec_path)
+    logger.info("fall clip built: %s segment(s) from %+.1f s to %+.1f s, %d bytes (%s)",
+                len(segs), (segs[0].start - at).total_seconds(),
+                (min(segs[-1].end, clock.now()) - at).total_seconds(), len(data), rec_path)
     return data

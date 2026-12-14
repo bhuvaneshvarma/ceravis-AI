@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-A fall's clip (recording/incident_clip) — cut to 15 s before and 15 s after the
-fall, and built as soon as that footage is on disk (owner, 2026-12-14).
+A fall's clip (recording/incident_clip) — the WHOLE recorded pieces around the
+fall (15 s before and 15 s after it, never cut: about 30-45 s), built as soon
+as that footage is on disk (owner, 2026-12-14).
 
-  1. the cut: the pieces overlapping the window are joined and cut from
-     at - 15 s to at + 15 s (-ss / -t on the joined footage); when recording
-     began after at - 15 s, from the footage's first frame;
+  1. the pieces: every piece overlapping [at - 15 s, at + 15 s], whole, in
+     order, joined with stream copy — no seek, no cut, no re-encode;
   2. the wait: until the footage reaches at + 15 s (plus the flush margin),
      not a fixed post-roll + segment; it gives up one segment and 5 s later
      and the clip is made of what there is.
@@ -54,7 +54,8 @@ RUNS: list = []
 
 
 def fake_run(cmd, **kw):
-    RUNS.append(cmd)
+    listing = Path(cmd[cmd.index("-i") + 1]).read_text(encoding="utf-8")
+    RUNS.append({"cmd": cmd, "pieces": [line[6:-1] for line in listing.splitlines()]})
     Path(cmd[-1]).write_bytes(b"mp4")
     return SimpleNamespace(returncode=0)
 
@@ -62,29 +63,34 @@ def fake_run(cmd, **kw):
 incident_clip.subprocess = SimpleNamespace(run=fake_run, SubprocessError=Exception)
 
 
-def arg(cmd, flag):
-    return float(cmd[cmd.index(flag) + 1])
+def joined(run) -> list[str]:
+    """The pieces the clip was joined from, in order."""
+    return run["pieces"]
 
 
 # ---------------------------------------------------------------------------
-print("1. the cut: 15 s before and 15 s after the fall")
+print("1. the pieces: 15 s before and 15 s after the fall, whole")
 PIECES[:] = [piece(0, 15.8), piece(15.8, 16.0), piece(31.8, 15.6), piece(47.4, 15.0)]
 at = T0 + timedelta(seconds=25)                      # window 10 s .. 40 s
 clip = incident_clip.build_incident_clip("LOUNGE", at, 15, 15)
-cmd = RUNS[-1]
+run = RUNS[-1]
 check("a clip is made", clip == b"mp4")
-check("from at - 15 s: 10 s into the joined footage", abs(arg(cmd, "-ss") - 10.0) < 1e-6,
-      str(arg(cmd, "-ss")))
-check("30 s long: to at + 15 s", abs(arg(cmd, "-t") - 30.0) < 1e-6, str(arg(cmd, "-t")))
-check("-ss seeks the input (before -i), stream copy, no re-encode",
-      cmd.index("-ss") < cmd.index("-i") and cmd[cmd.index("-c") + 1] == "copy")
+check("the three pieces that touch the window, whole and in order (0-47.4 s: 47 s)",
+      joined(run) == ["/rec/0.ts", "/rec/15.8.ts", "/rec/31.8.ts"], str(joined(run)))
+check("no seek, no cut, stream copy (no re-encode)",
+      not {"-ss", "-t", "-to"} & set(run["cmd"])
+      and run["cmd"][run["cmd"].index("-c") + 1] == "copy")
+
+at = T0 + timedelta(seconds=30.8)                    # window 15.8 s .. 45.8 s
+incident_clip.build_incident_clip("LOUNGE", at, 15, 15)
+check("a window on piece borders: two pieces (31.6 s)",
+      joined(RUNS[-1]) == ["/rec/15.8.ts", "/rec/31.8.ts"], str(joined(RUNS[-1])))
 
 PIECES[:] = [piece(20, 15.0), piece(35, 15.0)]       # recording began 5 s before the fall
-clip = incident_clip.build_incident_clip("LOUNGE", at, 15, 15)
-cmd = RUNS[-1]
-check("recording began after at - 15 s: from its first frame, to at + 15 s (20 s)",
-      arg(cmd, "-ss") == 0.0 and abs(arg(cmd, "-t") - 20.0) < 1e-6,
-      f"{arg(cmd, '-ss')} / {arg(cmd, '-t')}")
+at = T0 + timedelta(seconds=25)
+incident_clip.build_incident_clip("LOUNGE", at, 15, 15)
+check("recording began after at - 15 s: the pieces there are, from the first",
+      joined(RUNS[-1]) == ["/rec/20.ts", "/rec/35.ts"], str(joined(RUNS[-1])))
 
 PIECES[:] = []
 check("no footage: no clip", incident_clip.build_incident_clip("LOUNGE", at, 15, 15) is None)

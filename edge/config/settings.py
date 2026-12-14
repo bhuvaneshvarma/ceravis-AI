@@ -239,10 +239,10 @@ class Settings(BaseSettings):
     ffmpeg_binary: str = "ffmpeg"           # audio-only transcode for recordings
 
     # ---- Fall incident clip -----------------------------------------
-    # On a FALL alert, a clip of 15 s before and 15 s after the incident (about
-    # 30 s; owner 2026-12-14) is cut from the already-recorded segments as soon
-    # as the footage 15 s after it is on disk (about 16 s after the fall), and
-    # sent to the cloud by its own call, saveSnapshotVideo, with the
+    # On a FALL alert, a clip of the already-recorded segments that hold 15 s
+    # before and 15 s after the incident — whole, never cut (owner 2026-12-14:
+    # 2-3 pieces of 15 s, about 30-45 s) — is joined as soon as the footage 15 s
+    # after it is on disk (about 16 s after the fall), and sent to the cloud by its own call, saveSnapshotVideo, with the
     # SAME alertId and annotation as the still (which went at once by
     # saveSnapshot) — so the reviewer gets the moving footage alongside the
     # frame, linked by alertId. No re-encode (the stored

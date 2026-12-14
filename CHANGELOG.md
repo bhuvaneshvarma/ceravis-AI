@@ -23,12 +23,12 @@ branches are explained in `CLAUDE.md` ("Branches").
   `CERAVIS_API_CLIP_TIMEOUT_SECS`), every other call still 20 s: the app server
   took 13.5 s to answer a clip on the bench and twice more than 20 s, while the
   network moves the 5 MB clip in under 1 s (proof in the owner's DOCS folder).
-- **1F — the fall clip is 15 s before + 15 s after the fall, sent as soon as it
-  is recorded** (owner, 2026-12-14): the pieces are cut to that window (about
-  30 s, stream copy — no re-encode; shorter only when recording began less
-  than 15 s before the fall), and the clip leaves as soon as the footage
-  reaches 15 s after the fall (about 16 s after it; was a fixed ~32 s).
-  Bench, real lounge pieces: 30.0 s every time. Test: `tests/test_incident_clip.py`.
+- **1F — the fall clip leaves as soon as it is recorded** (owner, 2026-12-14):
+  the whole recorded pieces holding 15 s before and 15 s after the fall,
+  never cut (2-3 pieces of 15 s, about 30-45 s; shorter only when recording
+  began less than 15 s before the fall), joined with stream copy as soon as
+  the footage reaches 15 s after the fall — about 16 s after it, was a fixed
+  ~32 s. Test: `tests/test_incident_clip.py`.
 
 ## 1.2.0.1 — edge 2.0.1 (`prod_ceravis2.0`, 2026-12-14)
 

@@ -275,8 +275,9 @@ Pages under `edge/static` need no restart at all (served from disk).
   the `video` part and no image. Falls only (no-motion has no clip). The clip
   counts as delivered only on code 1: pilot answered 200 code 7 "No static
   resource" on 2026-12-14, so the clip stays queued there — promote only once
-  pilot serves the call. The clip = 15 s before + 15 s after the fall (cut,
-  about 30 s), sent as soon as that footage is on disk. A clip's answer is awaited 45 s
+  pilot serves the call. The clip = the whole recorded pieces holding 15 s
+  before + 15 s after the fall (never cut: about 30-45 s), sent as soon as
+  that footage is on disk. A clip's answer is awaited 45 s
   (`ceravis_api_clip_timeout_secs`, owner 2026-12-14), every other call 20 s.
 - **The key rule:** the app server sends a `randomId` only to a NEW or
   UNASSIGNED device; it makes the next key K' = hex(HMAC-SHA256(current key,
