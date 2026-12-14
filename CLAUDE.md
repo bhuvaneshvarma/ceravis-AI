@@ -26,20 +26,35 @@ again or undone.
   other device needs a new key from devops in the secrets file before its package is built.
 - **Not on GitHub:** two older local commits of another session (1F swap tiers `f8fda6d`, 1G AI
   reader `9a9e258`), left out of production by the owner; the owner's local `docs/` and memory.
-- **Open:** SYSTEM alert type (Java); verifying on prodtest(2): Tapo auto-connect, the whiptail
+- **Open:** verifying on prodtest(2): Tapo auto-connect, the whiptail
   passphrase screen, the central agent run, engine reuse; `test_installer.py` "--from REF" fails only
   in a checkout whose local `dev_ceravis2.0` is stale.
 
-## Reminders for the owner (keep until the owner says to remove each)
+## System problems stay on the device (owner, 2026-12-14)
 
-- **SYSTEM alerts are NOT sent to the app server yet.** A camera with no
-  picture, a blank / covered picture, or a stopped AI raises a `system_alert`
-  on the device (rules/system_rule.py, 1E — stored and on the console), but
-  the Java app server has no SYSTEM alert type: the owner confirms it with the
-  Java team (asked 2026-11-29). Once confirmed: `SYSTEM_ALERTS_TO_CLOUD=true`
-  sends them (alert type "SYSTEM"). Remind the owner at the start of every
-  session until it is settled. 1E is built to be removed on request: the rule
-  and its `system_alerts_*` / `system_blind_secs` settings.
+A camera with no picture, a blank / covered picture, or a stopped AI
+(`rules/system_rule.py`, 1E) is never an alert, a snapshot or any message to
+the app server or the carer. Each problem and its end is written to the
+service log and `<data>/logs/system.jsonl` (`GET /api/v1/logs/system`, the
+bench monitor's System card). No setting sends them; the rule is removed with
+its `system_alerts_enabled` / `system_blind_secs` settings on request.
+
+## Console sign-in (owner, 2026-12-14)
+
+- Every page and every API call needs the console sign-in (`api/auth.py`):
+  only `login.html` and `welcome.html` are public. One sign-in at a time — a
+  new one signs every other browser out. Every device signs out after 15 idle
+  minutes and 12 hours at most; the bench ALONE sets 12 hours idle in its
+  drop-in (`/etc/systemd/system/ceravis.service.d/bench.conf`:
+  `Environment=UI_SESSION_IDLE_MINUTES=720`), never jetson.env, never a release.
+- One care recipient per device: while account.json holds one, another email
+  is refused ("remove them first"). The app server also refuses to send a code
+  for a new email to an assigned device, unless it is the same user whose
+  email changed (it checks by deviceId); then the edge signs them in once
+  userDetails names the same person and account.json takes the new email.
+- The bench's own consoles (`edge/static/ui-testing/`: monitor, recordings)
+  are NOT in git (ignored) and never in a release: they live on the bench only,
+  behind the same sign-in. A `dev_update.sh` pull leaves them alone.
 
 ## Working rules (from the owner — always)
 
@@ -283,7 +298,7 @@ Pages under `edge/static` need no restart at all (served from disk).
   recipient/`); `migrate_legacy_account()` converts an older device once at
   start. The screens show the device_id, never a user id or the edge_id (the
   edge_id is still used for routing: live paths, frpc). A different care
-  recipient is recognised by email. Java still to do: drop `ceravisUserId` and
+  recipient is recognised by email, and refused while one is held. Java still to do: drop `ceravisUserId` and
   `deviceToken` from the verifyOtp / userDetails replies and the ids from its
   request objects; later remove the old X-API-Key path.
 - **Removing the care recipient** (Setup header, top right): sendOtp to their

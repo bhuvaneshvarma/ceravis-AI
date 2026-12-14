@@ -9,8 +9,8 @@ can no longer see.
   4. An AI that stops analysing while the cameras deliver raises one; a switched
      off AI is not "stalled", and switching off mid-stall is not "analysing
      again".
-  5. The texts; system_alerts_enabled off = nothing; not sent to the app server
-     unless system_alerts_to_cloud.
+  5. The texts; system_alerts_enabled off = nothing; never sent to the app
+     server, only written to the service log and logs/system.jsonl.
 
 Run:  PYTHONPATH=edge python tests/test_system_rule.py
 """
@@ -23,6 +23,8 @@ import cv2
 import numpy as np
 
 from config.settings import settings
+import tempfile                                       # noqa: E402
+settings.data_dir = tempfile.mkdtemp(prefix="ceravis-system-")
 
 settings.system_blind_secs = 0.3                     # test scale
 
@@ -157,10 +159,20 @@ rule3 = SystemRule(camera_config=_Cams())
 ev = run(rule3, ctx, 0.6, lambda: feed(frames, dets, room(), frame_age=60))
 check("system_alerts_enabled off: nothing at all", not ev)
 settings.system_alerts_enabled = True
-check("not sent to the app server by default (the Java type is pending)",
-      settings.system_alerts_to_cloud is False
+import json as _json                                   # noqa: E402
+from alerts import cloud_alert_publisher as _pub      # noqa: E402
+check("never sent to the app server: no setting, no alert type, not in the sent lists",
+      not hasattr(settings, "system_alerts_to_cloud") and "system_alert" not in _pub._ALERT_TYPE
       and "system_alert" not in settings.cloud_alert_event_types
       and "system_alert" not in settings.cloud_snapshot_event_types)
+_lines = [_json.loads(x) for x in (settings.data_path / "logs" / system_rule.LOG_NAME)
+          .read_text(encoding="utf-8").splitlines()]
+check("every problem and its end is written to logs/system.jsonl",
+      _lines and {x["state"] for x in _lines} == {"problem", "restored"}
+      and all(x["text"] and x["ts"] for x in _lines), str(_lines[:2]))
+from api import log_routes                             # noqa: E402
+check("...and read by GET /api/v1/logs/system (the bench monitor)",
+      "system" in log_routes._FILES)
 from rules.rule_engine import RuleEngine               # noqa: E402
 eng = RuleEngine.__new__(RuleEngine)
 RuleEngine.__init__(eng, SimpleNamespace(), bus=SimpleNamespace())

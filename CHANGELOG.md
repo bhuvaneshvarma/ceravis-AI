@@ -25,7 +25,8 @@ phase is listed here by its code as it lands.
   gone. One care recipient per device: another email is refused ("remove them
   first"); the same person under a new email (the app server sends them the
   code, their details match) keeps the device and account.json takes the new
-  email; the typed-yes hand-over is removed. `GET /api/v1/setup/state` no
+  email (the app server, for its part, sends a code for a new email on an
+  assigned device only to the same user); the typed-yes hand-over is removed. `GET /api/v1/setup/state` no
   longer fails on a set-up device (a name clash). Routes no screen used are
   removed: the hotspot page and its three routes (the hotspot itself stays,
   `setup/install_hotspot.sh`), metrics, events, recipients, `cloud/outbox`,
@@ -33,7 +34,8 @@ phase is listed here by its code as it lands.
   Test: `tests/test_api_auth.py`, `tests/test_login_otp.py`,
   `tests/test_recipient_reset.py`, `tests/test_access_tokens.py`.
 - **3B — the header shows who the device serves.** The care recipient's
-  initials (first and last name) beside the clock open a menu: their name,
+  initials (first and last name) beside the clock (the "Edge device" badge is
+  gone) open a menu: their name,
   email, mobile, gender, tier and the device ID, "Care recipient details"
   (Setup, step 1), "Remove care recipient" (the same code-confirmed dialog as
   Setup's button) and "Sign out".
@@ -278,10 +280,10 @@ phase is listed here by its code as it lands.
   camera with no picture, a blank or covered picture (black, flat grey), or an
   AI that stops analysing while the cameras deliver raises one "System
   problem: …" event after 60 s, and one "System back to normal: …" when it is
-  over (`rules/system_rule.py`). Stored and shown on the device; **not sent to
-  the app server** until the Java team adds a SYSTEM alert type
-  (`system_alerts_to_cloud`, off). One setting turns it off
-  (`system_alerts_enabled`).
+  over (`rules/system_rule.py`). Kept on the device only (owner, 2026-12-14):
+  the service log and `logs/system.jsonl` (`GET /api/v1/logs/system`), never
+  sent to the app server — `system_alerts_to_cloud` and the "SYSTEM" alert type
+  are removed. One setting turns it off (`system_alerts_enabled`).
 
 - **P0 — the AI switch, and the AI only with a signed-in care recipient.**
   The AI monitor page (`ui-testing/monitor.html`) has an orange on/off switch

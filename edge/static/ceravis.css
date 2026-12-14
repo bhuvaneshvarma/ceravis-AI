@@ -147,10 +147,6 @@ html.cv-shell-collapsed body { padding-left: 78px; }
 .app-header .session-timer { color: var(--muted); font-size: 12px; margin-right: 12px;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
 .app-header .session-timer.warn { color: #d92d20; font-weight: 600; }
-.dev-pill {
-  display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600;
-  color: var(--teal-dim); background: rgba(53,152,157,.1); padding: 5px 12px; border-radius: 999px;
-}
 .dev-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok);
            box-shadow: 0 0 8px rgba(0,181,81,.6); }
 .side-toggle {
@@ -833,4 +829,4 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .cv-menu-item:hover, .cv-menu-item:focus-visible { outline: none; background: var(--panel-2); }
 .cv-menu-item.danger, .cv-menu-item.danger svg { color: var(--bad); stroke: var(--bad); }
 .cv-menu-item.danger:hover { background: rgba(251,44,54,.06); }
-@media (max-width: 760px) { .app-header .clock, .dev-pill { display: none; } .cv-menu { width: min(300px, 92vw); } }
+@media (max-width: 760px) { .app-header .clock { display: none; } .cv-menu { width: min(300px, 92vw); } }

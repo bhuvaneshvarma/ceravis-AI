@@ -338,7 +338,6 @@ function renderNav(active) {
     <div class="app-eyebrow">Edge Console</div>
     <div class="spacer"></div>
     <span class="session-timer" id="cv-session" hidden></span>
-    <span class="dev-pill"><span class="dev-dot"></span>Edge device</span>
     <span class="clock" id="cv-clock"></span>
     <div class="cv-profile" id="cv-profile" hidden></div>`;
 
