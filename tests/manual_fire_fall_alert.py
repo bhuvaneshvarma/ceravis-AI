@@ -1,167 +1,249 @@
 #!/usr/bin/env python3
 """
-Manual end-to-end test — fire ONE simulated FALL incident NOW, against the real
-cloud, exactly the way the pipeline would.
+Manual end-to-end test — one FAKE fall, sent to the real app server the way the
+pipeline sends a real one.
 
-⚠ NOT an automated test: it sends a REAL fall alert that reaches the carers'
+⚠ NOT an automated test: it raises a REAL fall alert that reaches the carers'
 phones. That is why its name does not start with test_ — no test runner picks
-it up. Run it only on purpose, on a bench device with a test account.
+it up. Run it only on purpose, on a bench device signed in with a test account.
 
-It exercises the same integration path a real fall takes, so you can confirm the
-alert, the still and the incident clip all land in the app / S3 without waiting
-for an actual fall:
+The three calls of a fall, in production's order and with production's code
+(integration/ceravis_api — the functions the outbox sends with):
 
-    saveAlert("FALL")                                  -> alertId
-    saveSnapshot(image=<live frame>, alertId,          -> the still, IMMEDIATELY
-                 category="FALL")
-    saveSnapshot(video=<merged clip>, alertId,         -> the clip, a SEPARATE call
-                 category="FALL")                          after the post-roll wait
+    saveAlert          FALL + the annotation              -> alertId
+    saveSnapshot       the still + annotation, alertId     at once
+    saveSnapshotVideo  the clip + annotation, alertId      once the footage
+                                                           after the fall is
+                                                           recorded
 
-Mirrors production exactly: the still goes out at once, then — after waiting the
-post-roll for the seconds-AFTER-the-fall footage to record — the clip follows as
-its own call (both linked by the same alertId). Nothing here touches the running
-pipeline; it calls the shared integration + recording modules (recording/
-incident_clip is the same merge the CloudAlertPublisher uses).
+The annotation comes from production's one wording builder (alerts/
+alert_format.describe); the clip is production's merge of the recorded segments
+around the fall (recording/incident_clip, as alerts/cloud_alert_publisher), and
+it is sent only after production's wait: the post-roll + one segment + 2 s past
+the fall. The clip goes ONLY by saveSnapshotVideo — the still and the alert do
+not travel again. Every call is signed with this device's key and written to
+the wire log and the sync console (marked TEST). Nothing here touches the
+running service.
 
-PRECONDITIONS (on the edge):
-  • account verified            (account.json has ceravisUserId)
-  • at least one enabled camera (cameras.json)
-  • CERAVIS_API_BASE_URL set    (cloud configured)
-  • the app-server API key      (the service gets it from the root-only
-    /etc/ceravis/secrets.env; a shell does not, so pass it in as below)
-  • for the clip: recording ON and someone was in frame recently, else the clip
-    is skipped (the alert + still still go out).
+Before it runs (on the device):
+  • a care recipient signed in on the device (account.json) — the device key
+    (<data>/edge_api.key) signs every call, so run it as the service's user;
+  • at least one enabled camera;
+  • for the clip: footage around the fall. Recordings follow people, so with
+    nobody in front of the camera now, point the fall at footage that exists:
+    --at latest (the newest recorded stretch) or --at <ISO time> — or, on a
+    device with no recordings at all, send an MP4 of your own: --clip FILE
+    (the same calls at the same moments; only the merge is skipped).
 
-Run from the repo root, on the device:
-    export CERAVIS_API_KEY=$(sudo sed -n 's/^CERAVIS_API_KEY=//p' /etc/ceravis/secrets.env)
-    python tests/manual_fire_fall_alert.py                 # first enabled camera
-    python tests/manual_fire_fall_alert.py KITCHEN         # a specific room / label
-    python tests/manual_fire_fall_alert.py KITCHEN --no-clip   # alert + still only
+From the repository root, on the device:
+    python3 tests/manual_fire_fall_alert.py                  # first camera, now
+    python3 tests/manual_fire_fall_alert.py Lounge           # a room / label
+    python3 tests/manual_fire_fall_alert.py Lounge --at latest
+    python3 tests/manual_fire_fall_alert.py Lounge --at 2026-12-14T21:05:30+05:30
+    python3 tests/manual_fire_fall_alert.py Lounge --clip /tmp/lounge.mp4
+    python3 tests/manual_fire_fall_alert.py Lounge --no-clip # alert + still only
+
+Exit status 0 only when every call it made was accepted.
 """
 from __future__ import annotations
 
 import argparse
 import sys
 import time
+import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 
-# Make the edge package importable no matter where this is launched from.
+# The edge package, wherever this is launched from.
 EDGE = Path(__file__).resolve().parents[1] / "edge"
 sys.path.insert(0, str(EDGE))
 
-from alerts.alert_format import describe
-from common import clock
-from common.rtsp import grab_one_frame
-from config.settings import settings
-from config.account_config import AccountConfig
-from config.camera_config import CameraConfig
-from integration.ceravis_api import (
-    CeravisApiError, alert_id_of, api_key_problem, is_configured, room_to_enum,
-    save_alert, save_snapshot,
+from alerts.alert_format import describe                                # noqa: E402
+from common import clock                                                # noqa: E402
+from common.device_identity import identity                             # noqa: E402
+from config.account_config import signed_in                             # noqa: E402
+from config.camera_config import CameraConfig                           # noqa: E402
+from config.settings import settings                                    # noqa: E402
+from integration import call_log                                        # noqa: E402
+from integration.ceravis_api import (                                   # noqa: E402
+    CeravisApiError, alert_id_of, is_configured, room_to_enum, save_alert,
+    save_snapshot, save_snapshot_video,
 )
-from livestream.mediamtx_client import record_path_name
-from recording.incident_clip import build_incident_clip
-from schemas.event import Event
+from livestream.mediamtx_client import record_path_name                 # noqa: E402
+from recording import index as recording_index                          # noqa: E402
+from recording.incident_clip import build_incident_clip                 # noqa: E402
+from recording.snapshot import SnapshotError, archive_snapshot, live_snapshot  # noqa: E402
+from schemas.event import Event                                         # noqa: E402
+
+TAG = "[test-fall]"
 
 
-def _die(msg: str):
-    print(f"[test-fall] ABORT: {msg}")
+def _say(step: str, state: str, detail: str = "") -> None:
+    print(f"{TAG} {step:<17} {state:<4} {detail}".rstrip())
+
+
+def _die(msg: str) -> None:
+    print(f"{TAG} ABORT: {msg}")
     raise SystemExit(1)
 
 
-def _pick_camera(label: str | None):
-    cams = [c for c in CameraConfig().get_all() if c.is_enabled]
-    if not cams:
-        _die("no enabled cameras registered (cameras.json is empty)")
+def _camera(label: str | None):
+    cameras = CameraConfig()
     if label:
-        cam = CameraConfig().get_by_label(label)
-        if not cam:
-            _die(f"no camera matches label {label!r}")
+        cam = cameras.get_by_label(label)
+        if cam is None or not cam.is_enabled:
+            _die(f"no enabled camera matches {label!r}")
         return cam
-    return cams[0]
+    enabled = cameras.get_enabled()
+    if not enabled:
+        _die("no enabled camera on this device")
+    return enabled[0]
 
 
-def _live_jpeg(cam) -> bytes | None:
-    """One fresh JPEG off the camera's main stream — the fall 'still'."""
-    frame = grab_one_frame(cam.rtsp_url)
-    if frame is None:
+def _fall_instant(cam, at: str | None) -> datetime:
+    """The fall's instant: now, the given ISO time, or (`latest`) a moment in
+    the newest recorded stretch with the post-roll recorded after it."""
+    if not at:
+        return clock.now()
+    if at == "latest":
+        segs = recording_index.segments(record_path_name(cam))
+        if not segs:
+            _die(f"no recordings for {cam.room_name!r} — nobody recorded on this camera yet")
+        last = segs[-1]
+        return max(last.start, last.end - timedelta(seconds=settings.fall_clip_post_secs + 1))
+    try:
+        when = datetime.fromisoformat(at)
+    except ValueError:
+        _die(f"--at {at!r}: not an ISO time (2026-12-14T21:05:30+05:30) or 'latest'")
+    return when if when.tzinfo else when.astimezone()       # naive -> device-local
+
+
+def _still(cam, at: datetime, now: bool) -> bytes | None:
+    """The fall's still: the live picture for a fall now, the recorded frame at
+    the instant for a past one."""
+    try:
+        if not now:
+            return archive_snapshot(cam, at).jpeg
+        try:                                 # the backbone's copy, else the camera
+            return live_snapshot(cam, None, mediamtx_active=True).jpeg
+        except SnapshotError:
+            return live_snapshot(cam, None, mediamtx_active=False).jpeg
+    except SnapshotError as exc:
+        _say("still", "SKIP", f"no picture: {exc}")
         return None
-    import cv2                               # lazy: only when we actually grab
-    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    return buf.tobytes() if ok else None
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description="Fire a simulated FALL incident now.")
-    ap.add_argument("label", nargs="?", help="camera room / label (default: first enabled)")
-    ap.add_argument("--no-clip", action="store_true", help="send the alert + still only")
+def _call(step: str, send):
+    """One call, made as the outbox makes it: `send(key)` with one
+    Idempotency-Key, and once more with the SAME key when no answer came (a
+    timeout, the network) — so the server never takes it twice. A refusal is
+    not retried."""
+    key = uuid.uuid4().hex
+    try:
+        return send(key)
+    except CeravisApiError as exc:
+        if exc.status is not None:
+            raise
+        _say(step, "…", f"no answer ({exc}) — once more, the same Idempotency-Key")
+    return send(key)
+
+
+def _brief(reply) -> str:
+    """The reply in a line: its ids, and the names of its other fields (links
+    are named, not printed)."""
+    if not isinstance(reply, dict):
+        return repr(reply)
+    ids = {k: v for k, v in reply.items() if k.lower().endswith("id") and v is not None}
+    rest = sorted(k for k in reply if k not in ids)
+    return " ".join([*(f"{k}={v}" for k, v in ids.items()),
+                     *(["fields: " + ", ".join(rest)] if rest else [])])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Send one fake FALL: alert, still, then its clip.")
+    ap.add_argument("label", nargs="?", help="camera room or label (default: the first enabled)")
+    ap.add_argument("--at", help="the fall's instant: an ISO time, or 'latest' (the newest "
+                                 "recorded footage); default now")
+    ap.add_argument("--clip", type=Path, help="send this MP4 as the clip instead of merging "
+                                              "the recorded footage")
+    ap.add_argument("--no-clip", action="store_true", help="send the alert and the still only")
     args = ap.parse_args()
+    if args.clip and not args.clip.is_file():
+        _die(f"--clip {args.clip}: no such file")
 
     if not is_configured():
-        _die("CERAVIS_API_BASE_URL not set — cloud is not configured")
-    key_problem = api_key_problem()
-    if key_problem:
-        _die(f"{key_problem}. A shell does not get the service's key: first\n"
-             "    export CERAVIS_API_KEY=$(sudo sed -n 's/^CERAVIS_API_KEY=//p' "
-             "/etc/ceravis/secrets.env)")
-    acct = AccountConfig().get()
-    pid = acct.get("ceravisUserId")
-    if not pid:
-        _die("no verified account (account.json has no ceravisUserId) — run setup step 1")
+        _die("CERAVIS_API_BASE_URL is not set — the app server is not configured")
+    if not signed_in():
+        _die("no care recipient is signed in on this device — sign in first (Setup step 1)")
+    call_log.SOURCE = "test"                 # a TEST chip on the sync console
 
-    cam = _pick_camera(args.label)
-    at = clock.now()
-    # The production wording from the production builder — never a copy of it.
-    text = describe(Event(event_id="test-fall", event_type="fall",
+    cam = _camera(args.label)
+    at = _fall_instant(cam, args.at)
+    is_now = not args.at
+    text = describe(Event(event_id=f"manual-fall-{uuid.uuid4().hex[:8]}", event_type="fall",
                           title="Fall detected", camera_id=cam.camera_id,
                           room_name=cam.room_name, timestamp=at.isoformat()))
     camera_number = room_to_enum(cam.room_name)
-    print(f"[test-fall] camera={cam.camera_id} room={cam.room_name!r} "
-          f"cameraNumber={camera_number} patient={pid} at={at.isoformat()}")
-    print(f"[test-fall] annotation: {text}")
+    print(f"{TAG} device={identity().name} server={settings.ceravis_api_base_url}")
+    print(f"{TAG} camera={cam.camera_id} room={cam.room_name!r} cameraNumber={camera_number} "
+          f"fall at {at.isoformat(timespec='seconds')}")
+    print(f"{TAG} annotation: {text!r}")
+    ok = True
 
-    # 1) the alert
+    # 1. the alert — the still and the clip are linked to its id.
     try:
-        alert_id = alert_id_of(save_alert(pid, "FALL", text))
-        print(f"[test-fall] saveAlert  OK   -> alertId={alert_id}")
+        alert_id = alert_id_of(_call("saveAlert", lambda key: save_alert(
+            "FALL", text, idempotency_key=key)))
     except CeravisApiError as exc:
-        _die(f"saveAlert failed: {exc}")
+        _die(f"saveAlert refused: {exc}")
+    if alert_id is None:
+        _die("saveAlert accepted but returned no alertId — nothing to link the media to")
+    _say("saveAlert", "OK", f"alertId={alert_id}")
 
-    # 2) the still — sent IMMEDIATELY, exactly like production.
-    jpeg = _live_jpeg(cam)
+    # 2. the still, at once.
+    jpeg = _still(cam, at, is_now)
     if jpeg:
         try:
-            save_snapshot(pid, text, camera_number, image=jpeg,
-                          alert_id=alert_id, category="FALL")
-            print(f"[test-fall] still     OK   -> image {len(jpeg)} bytes")
+            reply = _call("saveSnapshot", lambda key: save_snapshot(
+                text, camera_number, image=jpeg, alert_id=alert_id, category="FALL",
+                idempotency_key=key))
+            _say("saveSnapshot", "OK", f"image {len(jpeg)} bytes · {_brief(reply)}")
         except CeravisApiError as exc:
-            print(f"[test-fall] still     FAIL -> {exc}")
+            ok = False
+            _say("saveSnapshot", "FAIL", str(exc))
     else:
-        print("[test-fall] still     SKIP -> could not grab a live frame")
+        ok = False
 
-    # 3) the clip — a SEPARATE, later call, exactly like production: wait the
-    #    post-roll so the seconds-AFTER-the-fall footage records, THEN merge and
-    #    send it. Same wait the CloudAlertPublisher uses; not forced early.
+    # 3. the clip, by its own call, once the footage after the fall is recorded.
     if args.no_clip:
-        print("[test-fall] clip      SKIP -> --no-clip")
-        return
-    wait = settings.fall_clip_post_secs + settings.record_segment_secs + 2.0
-    print(f"[test-fall] clip      … waiting {wait:.0f}s for post-roll footage (as prod does)")
-    time.sleep(wait)
-    clip = build_incident_clip(record_path_name(cam), at,
-                               settings.fall_clip_pre_secs,
-                               settings.fall_clip_post_secs)
+        _say("saveSnapshotVideo", "SKIP", "--no-clip")
+        return 0 if ok else 1
+    # Production's moment, also for --clip: the server sees the clip when it
+    # would see a real one.
+    ready = at + timedelta(seconds=settings.fall_clip_post_secs
+                           + settings.record_segment_secs + 2.0)
+    wait = (ready - clock.now()).total_seconds()
+    if wait > 0:
+        _say("saveSnapshotVideo", "…", f"waiting {wait:.0f} s for the footage after the fall")
+        time.sleep(wait)
+    clip = args.clip.read_bytes() if args.clip else build_incident_clip(
+        record_path_name(cam), at, settings.fall_clip_pre_secs, settings.fall_clip_post_secs)
     if not clip:
-        print("[test-fall] clip      SKIP -> no footage around the fall "
-              "(recording ON? someone in frame?)")
-        return
+        _say("saveSnapshotVideo", "SKIP", "no footage around the fall (nobody recorded then?) "
+                                          "— try --at latest, or --clip FILE")
+        return 1
     try:
-        save_snapshot(pid, text, camera_number, video=clip,
-                      alert_id=alert_id, category="FALL")
-        print(f"[test-fall] clip      OK   -> video {len(clip)} bytes  — DONE")
+        reply = _call("saveSnapshotVideo", lambda key: save_snapshot_video(
+            text, camera_number, video=clip, alert_id=alert_id, category="FALL",
+            idempotency_key=key))
+        _say("saveSnapshotVideo", "OK", f"video {len(clip)} bytes · {_brief(reply)}")
     except CeravisApiError as exc:
-        print(f"[test-fall] clip      FAIL -> {exc}")
+        ok = False
+        _say("saveSnapshotVideo", "FAIL", str(exc))
+    print(f"{TAG} {'DONE — alert, still and clip accepted' if ok else 'FAILED — see above'} "
+          f"(alertId={alert_id})")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

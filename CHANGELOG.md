@@ -3,6 +3,23 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
+## Next (on `dev_ceravis2.0`, not released yet)
+
+- **1F — a fall's clip goes by its own call, `saveSnapshotVideo`** (2026-12-14):
+  `saveSnapshot` carries the still and its annotation only, sent at once;
+  the incident clip follows once its footage after the fall is recorded, by
+  `POST /v1/ai/saveSnapshotVideo` — the same form fields (deviceId, text,
+  cameraNumber, the same alertId, category) and the same signed manifest, the
+  clip as the `video` file part, no image. Falls only, as before. A clip is
+  delivered only when the server says done (code 1): a server without the call
+  (HTTP 200, code 7 "No static resource …" — pilot on 2026-12-14) or one that
+  refuses it keeps the clip in the outbox, flagged for attention, until it is
+  taken. A clip an older build kept in its outbox goes by the new call.
+  `tests/manual_fire_fall_alert.py` sends one fake fall (alert, still, clip)
+  with the signed API; `--at latest` takes footage already recorded.
+  Tests: `tests/test_signed_calls.py`, `tests/test_outbox.py`.
+  A release needs pilot to serve `saveSnapshotVideo` first.
+
 ## 1.2.0.1 — edge 2.0.1 (`prod_ceravis2.0`, 2026-12-14)
 
 The version names the overall CERAVIS Health application release (`1`) and

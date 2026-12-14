@@ -241,9 +241,10 @@ class Settings(BaseSettings):
     # ---- Fall incident clip -----------------------------------------
     # On a FALL alert, a short clip around the incident is merged from the
     # already-recorded segments (the one before + the one containing it + the one
-    # after) and sent to the cloud via saveSnapshot with the SAME alertId and
-    # annotation as the alert/still snapshot — so the reviewer gets the moving
-    # footage alongside the frame, linked by alertId. No re-encode (the stored
+    # after) and sent to the cloud by its own call, saveSnapshotVideo, with the
+    # SAME alertId and annotation as the still (which went at once by
+    # saveSnapshot) — so the reviewer gets the moving footage alongside the
+    # frame, linked by alertId. No re-encode (the stored
     # MPEG-TS is concatenated -c copy), so nothing runs on the Orin encoder.
     # Best-effort: if recording was OFF or no footage covers the instant the clip
     # is simply skipped (the alert + snapshot already went). Needs ffmpeg.
@@ -884,12 +885,12 @@ class Settings(BaseSettings):
     reboot_command: str = "sudo -n /bin/systemctl reboot"
 
     # ---- Cloud outbox (the uploads whose send failed) ----------------
-    # Every event-path upload (saveAlert + its saveSnapshot stills and fall
-    # clips) is SENT LIVE the moment it is raised, side by side. Only a failed
-    # send is kept in SQLite on the SSD, and kept uploads go FALLS FIRST, then
-    # oldest first, as soon as any app-server call is answered again (a
-    # recordingEvent, an upload, the status beat) — so a network outage delays
-    # delivery instead of losing the incident. A kept job's media is deleted only
+    # Every event-path upload (saveAlert + its saveSnapshot stills and
+    # saveSnapshotVideo fall clips) is SENT LIVE the moment it is raised, side
+    # by side. Only a failed send is kept in SQLite on the SSD, and kept uploads
+    # go FALLS FIRST, then oldest first, as soon as any app-server call is
+    # answered again (a recordingEvent, an upload, the status beat) — so a
+    # network outage delays delivery instead of losing the incident. A kept job's media is deleted only
     # when its call SUCCEEDS, and a delivering device holds no spool at all.
     #
     # NOTHING IS DROPPED FOR AN ERROR. Every failure — a dead link, a 5xx, a 4xx

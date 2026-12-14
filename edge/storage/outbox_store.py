@@ -4,9 +4,10 @@ from __future__ import annotations
 The cloud outbox — the SSD store of event uploads whose send FAILED.
 
 Every event upload to app.ceravishealth.in (saveAlert, and the saveSnapshot
-stills + fall clips that belong to it) is sent live the moment it is raised
-(integration/outbox_sender.py). Only an upload whose send fails is written
-here, under its own job id, and sent from here once the server answers again.
+stills + saveSnapshotVideo fall clips that belong to it) is sent live the
+moment it is raised (integration/outbox_sender.py). Only an upload whose send
+fails is written here, under its own job id, and sent from here once the
+server answers again.
 On a healthy network this table stays empty; during an outage it is the thing
 that keeps the incident.
 
@@ -84,6 +85,9 @@ logger = logging.getLogger("outbox")
 PRIORITY_FALL = 3       # a fall alert and the still + clip that prove it
 PRIORITY_ALERT = 2      # every other alert (no-motion) and its media
 PRIORITY_AMBIENT = 1    # posture, room and dwell snapshots (nice to have)
+
+# The uploads that carry a media file (a row's blob): a still, a fall clip.
+MEDIA_KINDS = ("saveSnapshot", "saveSnapshotVideo")
 
 STATE_PENDING = "pending"
 STATE_DONE = "done"
@@ -329,16 +333,16 @@ class OutboxStore:
                          category: str | None = None,
                          depends_on: str | None = None,
                          priority: int = PRIORITY_AMBIENT) -> str | None:
-        """Queue one saveSnapshot — a still or an incident clip, exactly the two
-        shapes the endpoint takes, one media part per job. A still already on
-        disk is passed as `image_path` and referenced, not copied."""
+        """Queue one still (saveSnapshot) or one incident clip
+        (saveSnapshotVideo), one media part per job. A still already on disk is
+        passed as `image_path` and referenced, not copied."""
         if sum(x is not None for x in (image, video, image_path)) > 1:
             raise ValueError("outbox: one media part per snapshot job")
         part = "video" if video else "image" if (image or image_path) else None
         if part is None:
             return None
         return self.enqueue(
-            "saveSnapshot",
+            "saveSnapshotVideo" if part == "video" else "saveSnapshot",
             {"text": text, "camera_number": camera_number, "category": category},
             label=text, priority=priority, blob=image or video,
             blob_file=image_path, blob_part=part,

@@ -195,7 +195,8 @@ class Pipeline:
             except Exception:
                 logger.exception("RuleEngine disabled")
 
-        # ---- cloud forward (falls, no-motion -> saveAlert/saveSnapshot) ----
+        # ---- cloud forward (falls, no-motion -> saveAlert/saveSnapshot; a fall's
+        # clip -> saveSnapshotVideo) ----
         # Two halves of ONE path: the publisher decides what to send; the sender
         # sends it live at once and keeps on the SSD only what fails, sending
         # that as soon as any app-server call is answered again.

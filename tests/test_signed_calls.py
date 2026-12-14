@@ -3,17 +3,21 @@
 Every app-server call after sign-in is signed with the device key.
 
 Checked over REAL HTTP against a stand-in app server that follows the rules the
-Java side is held to — its saveSnapshot manifest built here independently of
-the edge's own code:
+Java side is held to — its snapshot manifest built here independently of the
+edge's own code:
   1. before its first sign-in a device sends nothing (it has no key);
-  2. all seven calls — saveCamera, cameras/delete, deletePatientZoningFile,
-     uploadEmbeddingFile, saveAlert, saveSnapshot, recordings/event — name the
-     device (deviceId) and NOTHING else of who it
+  2. all eight calls — saveCamera, cameras/delete, deletePatientZoningFile,
+     uploadEmbeddingFile, saveAlert, saveSnapshot, recordings/event,
+     saveSnapshotVideo — name the device (deviceId) and NOTHING else of who it
      serves: no user id, no edge_id. The app server finds the patient from the
      device's assignment. They carry no API key, are signed with the device key
      and accepted; their answers come back as before (alertId,
      404 = nothing there);
-  3. saveSnapshot is signed over its manifest: fields and files, any mix;
+  3. a still goes by saveSnapshot, a clip by saveSnapshotVideo (never by
+     saveSnapshot): the same fields, one file each, signed over one manifest;
+     a clip is delivered only when the reply says done — a server without the
+     call (HTTP 200, code 7 "No static resource …") or one that refuses it
+     (code 0) is an error, so the outbox keeps the clip;
   4. saveAlert / saveSnapshot keep one Idempotency-Key across retries, each
      retry signed anew;
   5. a reply that is altered, or a refusal (403: device not assigned), is never
@@ -98,6 +102,8 @@ class AppServer:
         self.tamper = self.unsigned = False
         self.zoning_stored = False
         self.assigned = True                   # the device's patient is PATIENT
+        self.no_video_call = False             # a server not updated yet (pilot, 2026-12-14)
+        self.refuse_video = False              # saveSnapshotVideo answered with code 0
         # The live app server's data calls, 2026-11-28: an UNSIGNED request
         # carrying the right API key in X-API-Key is taken too (a wrong one: 401).
         self.legacy = False
@@ -108,6 +114,11 @@ class AppServer:
         seen = {"path": path, "method": method, "api_key": headers.get("X-API-Key"),
                 "idem": headers.get("Idempotency-Key"), "sig": sig, "ts": ts}
         self.seen.append(seen)
+        if self.no_video_call and path == "saveSnapshotVideo":
+            # Spring's answer for a path it does not serve, as the live server
+            # sends it: HTTP 200, code 7, before any signature check, unsigned.
+            return 200, None, {"code": 7, "data": None, "message":
+                               f"No static resource v1/ai/{path} for request '/ch/v1/ai/{path}'."}
         if self.legacy and headers.get("X-API-Key") and not ts and not sig:
             body, _ = self._body(headers, raw, seen)
             if headers.get("X-API-Key") != API_KEY:
@@ -165,9 +176,17 @@ class AppServer:
         seen["ids"] = sent + ([body["edgeId"]] if body.get("edgeId") else [])
         if any(str(x) != str(PATIENT) for x in sent):
             return 403, DEVICE_KEY, {"code": 0, "data": None, "message": "Not allowed for this device"}
+        files = seen.get("files")
+        if (path == "saveSnapshot" and set(files) != {"image"}) or (
+                path == "saveSnapshotVideo" and set(files) != {"video"}):
+            return 400, DEVICE_KEY, {"code": 0, "data": None, "message": "Invalid Data"}
+        if path == "saveSnapshotVideo" and self.refuse_video:
+            return 200, DEVICE_KEY, {"code": 0, "data": None, "message": "Alert not found"}
         data: object = None
         if path == "saveAlert":
             data = {"alertId": self.alerts.setdefault(seen["idem"], 9000 + len(self.alerts))}
+        elif path == "saveSnapshotVideo":
+            data = {"snapshotId": 7000 + len(self.seen), "alertId": int(body.get("alertId") or 0)}
         elif path == "deletePatientZoningFile" and not self.zoning_stored:
             return 404, None, {"code": 0, "data": None, "message": "No zoning file"}
         return 200, DEVICE_KEY, {"code": 1, "data": data, "message": "OK"}
@@ -228,7 +247,7 @@ check("no device key: refused on the device (401, so the outbox keeps it and fla
 KEY_FILE.write_text(DEVICE_KEY, encoding="utf-8")
 
 # --------------------------------------------------------------------------
-print("\n2. all seven calls: deviceId first, no API key, signed with the device key")
+print("\n2. all eight calls: deviceId first, no API key, signed with the device key")
 CAM = {"device": "CAM_01", "model": "C220", "supplier": "SN1", "room": "LIVING_ROOM",
        "ptzSupported": True, "isEnabled": True}
 SEGMENT = {"camera_id": "LIVING_ROOM", "status": "started",
@@ -245,15 +264,18 @@ results = {
     "saveSnapshot": ceravis_api.save_snapshot("Fall detected in LIVING_ROOM", "CAM_01",
                                               image=b"\xff\xd8jpeg", alert_id=9000,
                                               category="FALL", idempotency_key="job-2"),
+    "saveSnapshotVideo": ceravis_api.save_snapshot_video("Fall detected in LIVING_ROOM", "CAM_01",
+                                                         video=b"\x00\x00mp4", alert_id=9000,
+                                                         category="FALL", idempotency_key="job-3"),
 }
 json_calls = [s for s in APP.seen if "body" in s]
-check("seven calls reached the server, each accepted",
+check("eight calls reached the server, each accepted",
       [s["path"] for s in APP.seen] == list(results), str([s["path"] for s in APP.seen]))
 check("...every JSON body names the device FIRST",
       len(json_calls) == 6 and all(s["first_key"] == "deviceId" and s["body"]["deviceId"] == DEVICE
                                    for s in json_calls))
-check("...the multipart upload names it in a deviceId field",
-      APP.seen[-1]["fields"].get("deviceId") == DEVICE)
+check("...the two multipart uploads name it in a deviceId field",
+      [s["fields"].get("deviceId") for s in APP.seen[-2:]] == [DEVICE, DEVICE])
 check("...no call carries an API key", not any(s["api_key"] for s in APP.seen))
 check("...answers as before: saveAlert's alertId, a 404 zoning delete = done",
       ceravis_api.alert_id_of(results["saveAlert"]) == 9000
@@ -269,21 +291,62 @@ check("...and none carries a user id or an edge_id (body or snapshot form field)
       & set().union(*(s.get("body", {}) for s in APP.seen), *(s.get("fields", {}) for s in APP.seen)))
 
 # --------------------------------------------------------------------------
-print("\n3. saveSnapshot is signed over its manifest: fields and files, any mix")
+print("\n3. a still by saveSnapshot, a clip by saveSnapshotVideo: one manifest, signed")
 for label, kw in (
         ("a still with an alert link", dict(image=b"\xff\xd8a", alert_id=9001, category="FALL")),
-        ("a clip and a still, no category", dict(image=b"\xff\xd8b", video=b"\x00\x00mp4")),
-        ("a clip alone, empty text", dict(video=b"\x00\x00mp4c", text="")),
+        ("a still, no category", dict(image=b"\xff\xd8b")),
         ("non-ASCII text", dict(image=b"\xff\xd8d", text="Sturz erkannt — Küche"))):
     text = kw.pop("text", "Snapshot")
     ok = raises(lambda: ceravis_api.save_snapshot(text, "CAM_02", **kw)) is None
-    check(f"{label}: accepted", ok and APP.seen[-1]["path"] == "saveSnapshot", str(APP.seen[-1])[:160])
-check("the edge's manifest is the rule's, line for line",
+    check(f"{label}: accepted by saveSnapshot, the image its only file",
+          ok and APP.seen[-1]["path"] == "saveSnapshot" and set(APP.seen[-1]["files"]) == {"image"},
+          str(APP.seen[-1])[:160])
+for label, kw in (
+        ("a clip linked to its alert", dict(video=b"\x00\x00mp4a", alert_id=9001, category="FALL")),
+        ("a clip, empty text", dict(video=b"\x00\x00mp4c", text=""))):
+    text = kw.pop("text", "Fall detected in LIVING_ROOM")
+    got = raises(lambda: ceravis_api.save_snapshot_video(text, "CAM_02", **kw))
+    check(f"{label}: accepted by saveSnapshotVideo, the video its only file",
+          got is None and APP.seen[-1]["path"] == "saveSnapshotVideo"
+          and set(APP.seen[-1]["files"]) == {"video"}, str(APP.seen[-1])[:160])
+clip = next(s for s in reversed(APP.seen) if s["path"] == "saveSnapshotVideo" and s["fields"].get("alertId"))
+check("...the clip carries the still's fields, values unchanged, and nothing more",
+      clip["fields"] == {"deviceId": DEVICE, "text": "Fall detected in LIVING_ROOM",
+                         "cameraNumber": "CAM_02", "alertId": "9001", "category": "FALL"},
+      str(clip["fields"]))
+reply = ceravis_api.save_snapshot_video("Fall", "CAM_02", video=b"v", alert_id=9002)
+check("...and its answer comes back (the server's snapshot record)",
+      isinstance(reply, dict) and reply.get("alertId") == 9002, str(reply))
+check("the edge's manifest is the rule's, line for line (a still, a clip)",
       ceravis_api._snapshot_manifest({"deviceId": "d", "patientId": "5", "text": "",
                                       "cameraNumber": "C"}, {"video": ("v.mp4", b"v", "video/mp4")})
-      == manifest({"deviceId": "d", "patientId": "5", "text": "", "cameraNumber": "C"}, {"video": b"v"}))
-exc = raises(lambda: ceravis_api.save_snapshot("x", "CAM_01"))
-check("nothing to send: refused on the device", exc is not None and "nothing to send" in str(exc))
+      == manifest({"deviceId": "d", "patientId": "5", "text": "", "cameraNumber": "C"}, {"video": b"v"})
+      and ceravis_api._snapshot_manifest({"deviceId": "d", "alertId": "4"},
+                                         {"image": ("s.jpg", b"i", "image/jpeg")})
+      == manifest({"deviceId": "d", "alertId": "4"}, {"image": b"i"}))
+try:
+    ceravis_api.save_snapshot("x", "CAM_01", image=b"\xff\xd8", video=b"v")
+    takes_clip = True
+except TypeError:
+    takes_clip = False
+check("saveSnapshot takes no clip any more", not takes_clip)
+before = len(APP.seen)
+exc = raises(lambda: ceravis_api.save_snapshot("x", "CAM_01", image=b""))
+exc2 = raises(lambda: ceravis_api.save_snapshot_video("x", "CAM_01", video=b""))
+check("nothing to send: refused on the device, nothing sent",
+      exc is not None and "nothing to send" in str(exc) and exc2 is not None
+      and "nothing to send" in str(exc2) and len(APP.seen) == before)
+APP.no_video_call = True
+exc = raises(lambda: ceravis_api.save_snapshot_video("Fall", "CAM_01", video=b"v", alert_id=9003))
+APP.no_video_call = False
+check("a server without saveSnapshotVideo (HTTP 200, code 7): NOT delivered — an error the "
+      "outbox keeps the clip for, as a 404",
+      exc is not None and exc.status == 404 and "No static resource" in str(exc), str(exc))
+APP.refuse_video = True
+exc = raises(lambda: ceravis_api.save_snapshot_video("Fall", "CAM_01", video=b"v", alert_id=1))
+APP.refuse_video = False
+check("a clip the server refuses (HTTP 200, code 0): NOT delivered — an error, as a 400",
+      exc is not None and exc.status == 400 and "Alert not found" in str(exc), str(exc))
 
 # --------------------------------------------------------------------------
 print("\n4. one Idempotency-Key across retries, each retry signed anew")
@@ -312,8 +375,9 @@ APP.unsigned = False
 check("unsigned, once CERAVIS_API_REQUIRE_SIGNED_REPLIES is on: refused as unverified",
       exc is not None and str(exc) == ceravis_api._UNVERIFIED)
 from integration.ceravis_api import _UNSIGNED_SEEN                 # noqa: E402
-check("...the unsigned reply is noted once per call, not on every call", _UNSIGNED_SEEN == {"saveCamera"},
-      str(_UNSIGNED_SEEN))
+# (section 3's "no such call" answer came unsigned too, as the live server sends it)
+check("...the unsigned reply is noted once per call, not on every call",
+      _UNSIGNED_SEEN == {"saveCamera", "saveSnapshotVideo"}, str(_UNSIGNED_SEEN))
 src = (ROOT / "edge/integration/ceravis_api.py").read_text(encoding="utf-8")
 sign_in = src[src.index("def get_user_details"):src.index("def save_cameras")]
 check("the sign-in calls and unassignDevice never take an unsigned reply",
@@ -356,8 +420,11 @@ print("\n7. the wire log")
 wire = (_TMP / ceravis_api._WIRE_FILE).read_text(encoding="utf-8")
 records = [json.loads(line) for line in wire.splitlines()]
 snap = next(r for r in records if r["endpoint"] == "saveSnapshot")
+clip = next(r for r in records if r["endpoint"] == "saveSnapshotVideo")
 check("the request as sent, deviceId in it; file bytes only as size markers",
       snap["request"]["deviceId"] == DEVICE and snap["request"]["image"].startswith("<image:")
+      and clip["request"]["deviceId"] == DEVICE and clip["request"]["video"].startswith("<video:")
+      and "image" not in clip["request"]
       and next(r for r in records if r["endpoint"] == "uploadEmbeddingFile")["request"]
       ["fileBytes"].startswith("<fileBytes:"))
 check("no key and no API key anywhere in it",
@@ -376,14 +443,17 @@ results = {
     "recordings/event": raises(lambda: ceravis_api.send_recording_event(SEGMENT)),
     "saveSnapshot": raises(lambda: ceravis_api.save_snapshot("Fall detected", "CAM_01", image=b"\xff\xd8s",
                                                              category="FALL", idempotency_key="job-10")),
+    "saveSnapshotVideo": raises(lambda: ceravis_api.save_snapshot_video(
+        "Fall detected", "CAM_01", video=b"v", category="FALL", idempotency_key="job-12")),
 }
 sent = APP.seen[before:]
-check("four data calls with no device key at all: each accepted",
+check("five data calls with no device key at all: each accepted",
       not any(results.values()) and [s["path"] for s in sent] == list(results), str(results))
 check("...each carried the API key in X-API-Key, and no timestamp, no signature",
       all(s["api_key"] == settings.ceravis_api_key and not s["ts"] and not s["sig"] for s in sent))
 check("...still naming the device by deviceId (body, and the snapshot's form field)",
-      all(s["body"]["deviceId"] == DEVICE for s in sent[:3]) and sent[3]["fields"]["deviceId"] == DEVICE)
+      all(s["body"]["deviceId"] == DEVICE for s in sent[:3])
+      and [s["fields"]["deviceId"] for s in sent[3:]] == [DEVICE, DEVICE])
 KEY_FILE.write_text(stranded, encoding="utf-8")
 ceravis_api.send_otp("carer@example.com", assigned_here=True)
 check("sign-in (sendOtp) stays signed with the device key: no API key on it",

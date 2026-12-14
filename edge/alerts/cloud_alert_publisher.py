@@ -179,9 +179,10 @@ class CloudAlertPublisher:
         # with the fall rather than behind the ambient backlog.
         self._queue_snapshots(event, alert_job, priority)
         # A FALL also gets the moving footage: merge the recorded segments
-        # around the instant and send that clip through the SAME saveSnapshot,
-        # linked by the same alertId + annotation. Deferred (the post-roll
-        # must finish writing) and best-effort — it never blocks this event.
+        # around the instant and send that clip by its own call,
+        # saveSnapshotVideo, linked by the same alertId + annotation. Deferred
+        # (the post-roll must finish writing) and best-effort — it never blocks
+        # this event, and the still above never waits for it.
         if is_alert and etype == "fall":
             self._schedule_fall_clip(event, message, alert_job)
 
@@ -244,7 +245,8 @@ class CloudAlertPublisher:
     def _build_and_queue_fall_clip(self, rec_path, at, text, camera_number,
                                    alert_job) -> None:
         """Wait for the post-roll footage to flush, merge the clip, and queue it
-        as a saveSnapshot linked to the same alert as the still.
+        as a saveSnapshotVideo linked to the same alert as the still — the clip
+        and its link only; the still and the alert already went.
 
         The clip is built from LOCAL recordings, so it is produced normally
         during an outage — the footage never depended on the internet. Only its
@@ -260,12 +262,12 @@ class CloudAlertPublisher:
             clip = None
         if not clip:
             call_log.record(
-                "saveSnapshot", False, label=text,
+                "saveSnapshotVideo", False, label=text,
                 error="fall clip not sent — no footage (recording off or nobody "
                       "in frame at the incident)")
             return
-        self._sender.queue_snapshot(text, camera_number, video=clip,
-                                    depends_on=alert_job, category="FALL",
-                                    priority=PRIORITY_FALL)
+        self._sender.queue_snapshot_video(text, camera_number, clip,
+                                          depends_on=alert_job, category="FALL",
+                                          priority=PRIORITY_FALL)
         logger.info("fall clip queued: %d bytes, alert job=%s", len(clip),
                     alert_job)

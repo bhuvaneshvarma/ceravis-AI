@@ -109,7 +109,8 @@ def record(endpoint: str, ok: bool, *, status: int | None = None,
         return
     entry = {
         "ts": clock.now_iso(),        # edge-local, like every other timestamp
-        "endpoint": endpoint,   # userDetails|saveCamera|saveAlert|saveSnapshot|event
+        # userDetails|saveCamera|saveAlert|saveSnapshot|saveSnapshotVideo|event
+        "endpoint": endpoint,
         "source": SOURCE,                # "live" (real pipeline) | "test" (test_cloud)
         "direction": direction,          # "out" | "in" | None
         "state": state,                  # "queued" | "dropped" | None (sent now)

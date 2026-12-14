@@ -81,9 +81,10 @@ from config.settings import settings
 from integration import call_log
 from integration.ceravis_api import (
     CeravisApiError, alert_id_of, is_configured, on_reachable, save_alert,
-    save_snapshot,
+    save_snapshot, save_snapshot_video,
 )
-from storage.outbox_store import PRIORITY_ALERT, PRIORITY_AMBIENT, OutboxStore
+from storage.outbox_store import (MEDIA_KINDS, PRIORITY_ALERT, PRIORITY_AMBIENT,
+                                  OutboxStore)
 
 
 logger = logging.getLogger("outbox")
@@ -219,20 +220,31 @@ class OutboxSender:
             f"{alert_type} · {message}", priority))
 
     def queue_snapshot(self, text: str, camera_number: str, *,
-                       image: bytes | None = None, video: bytes | None = None,
-                       image_path=None, category: str | None = None,
-                       depends_on: str | None = None,
+                       image: bytes | None = None, image_path=None,
+                       category: str | None = None, depends_on: str | None = None,
                        priority: int = PRIORITY_AMBIENT) -> str | None:
-        """Send one saveSnapshot — a still (bytes, or a file on disk via
-        `image_path`, read at send time) or a clip."""
-        media = Path(image_path) if image_path is not None else (image or video)
+        """Send one saveSnapshot: a still — bytes, or a file on disk via
+        `image_path`, read at send time."""
+        media = Path(image_path) if image_path is not None else image
+        return self._queue_media("saveSnapshot", "image", media, text, camera_number,
+                                 category, depends_on, priority)
+
+    def queue_snapshot_video(self, text: str, camera_number: str, video: bytes, *,
+                             category: str | None = None, depends_on: str | None = None,
+                             priority: int = PRIORITY_AMBIENT) -> str | None:
+        """Send one saveSnapshotVideo: an incident clip, linked to its alert
+        (`depends_on`) like a still."""
+        return self._queue_media("saveSnapshotVideo", "video", video, text, camera_number,
+                                 category, depends_on, priority)
+
+    def _queue_media(self, kind: str, part: str, media, text: str, camera_number: str,
+                     category: str | None, depends_on: str | None,
+                     priority: int) -> str | None:
         if not media:
             return None
         return self._raise(_Upload(
-            "saveSnapshot", {"text": text, "camera_number": camera_number,
-                             "category": category},
-            text, priority, media=media, part="video" if video else "image",
-            depends_on=depends_on))
+            kind, {"text": text, "camera_number": camera_number, "category": category},
+            text, priority, media=media, part=part, depends_on=depends_on))
 
     def _raise(self, up: _Upload) -> str:
         with self._lock:
@@ -376,7 +388,7 @@ class OutboxSender:
         call_log.quiet_retries(self._problem is not None)
         payload = dict(job["payload"])
         try:
-            media = self._outbox.blob(job) if job["kind"] == "saveSnapshot" else None
+            media = self._outbox.blob(job) if job["kind"] in MEDIA_KINDS else None
             if payload.get("alert_id") is None:
                 payload["alert_id"] = self._alert_id(job.get("depends_on"))
             result = self._call(job["kind"], payload, media, job["blob_part"],
@@ -398,15 +410,18 @@ class OutboxSender:
             # it is not sent — the app server knows the device's patient.
             return alert_id_of(save_alert(payload["alert_type"], payload["message"],
                                           idempotency_key=key))
-        if kind == "saveSnapshot":
+        if kind in MEDIA_KINDS:
             if not media:
                 raise CeravisApiError("media body missing")
-            save_snapshot(payload.get("text") or "",
-                          payload.get("camera_number") or "",
-                          image=media if part == "image" else None,
-                          video=media if part == "video" else None,
-                          alert_id=payload.get("alert_id"),
+            text, camera = payload.get("text") or "", payload.get("camera_number") or ""
+            linked = dict(alert_id=payload.get("alert_id"),
                           category=payload.get("category"), idempotency_key=key)
+            # A clip goes by saveSnapshotVideo — also one an older build kept as
+            # a saveSnapshot with a video part; a still by saveSnapshot.
+            if part == "video":
+                save_snapshot_video(text, camera, video=media, **linked)
+            else:
+                save_snapshot(text, camera, image=media, **linked)
             return None
         raise CeravisApiError(f"unknown upload kind {kind!r}")
 

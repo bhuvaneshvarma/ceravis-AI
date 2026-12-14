@@ -341,7 +341,7 @@ async def _log_inbound_calls(request, call_next):
     Console: the recording endpoints app.ceravishealth.in hits (playback,
     timeline). PTZ is logged with richer detail by camera_routes; the edge's
     OUTBOUND calls to ceravishealth.in (userDetails / saveCamera / saveAlert /
-    saveSnapshot / uploadEmbeddingFile) are logged by the
+    saveSnapshot / saveSnapshotVideo / uploadEmbeddingFile) are logged by the
     API client. All other inbound traffic is intentionally NOT logged."""
     t0 = time.perf_counter()
     response = await call_next(request)

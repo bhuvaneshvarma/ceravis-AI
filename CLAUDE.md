@@ -260,14 +260,22 @@ Pages under `edge/static` need no restart at all (served from disk).
   `X-Ceravis-Timestamp` (Unix seconds, three decimals) and
   `X-Ceravis-Signature` = Base64(HMAC-SHA256(key, timestamp "\n"
   sha256hex(payload))). No device header (the Java app refuses one): every
-  body names the device by `deviceId` (saveSnapshot: a form field); the server
-  finds a verifyOtp's open code by its signature alone. The server signs its
-  reply the same way over the request's timestamp and the reply's exact bytes;
+  body names the device by `deviceId` (saveSnapshot, saveSnapshotVideo: a form
+  field); the server finds a verifyOtp's open code by its signature alone. The
+  server signs its reply the same way over the request's timestamp and the
+  reply's exact bytes;
   a 2xx reply is acted on only when its signature matches.
 - Payload = the body exactly as sent; verifyOtp sends no body (payload = the
-  code); saveSnapshot (multipart) signs a manifest: 8 lines `name=sha256hex`
-  in the order deviceId, patientId, text, cameraNumber, alertId, category,
-  image, video (empty after `=` when absent), joined by "\n".
+  code); saveSnapshot and saveSnapshotVideo (multipart) sign a manifest: 8
+  lines `name=sha256hex` in the order deviceId, patientId, text, cameraNumber,
+  alertId, category, image, video (empty after `=` when absent), joined by "\n".
+- **A fall's clip goes by `saveSnapshotVideo`, never by saveSnapshot** (owner,
+  2026-12-14): saveSnapshot = the still + annotation, at once; the clip follows
+  once recorded, by its own call with the same fields and alertId, the clip as
+  the `video` part and no image. Falls only (no-motion has no clip). The clip
+  counts as delivered only on code 1: pilot answered 200 code 7 "No static
+  resource" on 2026-12-14, so the clip stays queued there — promote only once
+  pilot serves the call.
 - **The key rule:** the app server sends a `randomId` only to a NEW or
   UNASSIGNED device; it makes the next key K' = hex(HMAC-SHA256(current key,
   randomId)) — current key = the device key in `<data>/edge_api.key` (0600),

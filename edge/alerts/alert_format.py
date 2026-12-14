@@ -2,8 +2,8 @@ from __future__ import annotations
 
 """
 The ONE wording of an event. Every reader gets the same text: the cloud alert
-(saveAlert messageText), the snapshot / fall-clip annotation (saveSnapshot
-text), the local event store and the monitor's sync console.
+(saveAlert messageText), the snapshot / fall-clip annotation (saveSnapshot /
+saveSnapshotVideo text), the local event store and the monitor's sync console.
 
 Two lines — what happened and where, then when:
 

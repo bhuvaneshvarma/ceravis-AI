@@ -8,7 +8,8 @@ real OutboxStore on a scratch SQLite file.
 
 Covered:
   Live       — on a healthy link an alert, its photo and its clip go out at once
-               with NOTHING written to disk; the photo carries the alert's id.
+               with NOTHING written to disk; the photo (saveSnapshot) and the
+               clip (saveSnapshotVideo) carry the alert's id.
   Side by side — a fall is not stuck behind a hanging photo or a slow alert, and
                a photo waits only for its OWN alert.
   Kept       — a failed send is kept on the SSD under its own id (the same
@@ -23,10 +24,15 @@ Covered:
                kept without being fired at the server, an alarm is still tried.
   Never lost — a rejection retries and is stepped around; 400/401 raise
                attention; a server refusing everything is probed one upload per
-               pause, not flooded; a vanished file retries; shutdown keeps what
-               was not sent.
+               pause, not flooded; a clip the server cannot take yet (no
+               saveSnapshotVideo: 404) is kept until it can; a vanished file
+               retries; shutdown keeps what was not sent; a clip an older build
+               kept as a saveSnapshot goes by saveSnapshotVideo.
   Window     — the store's caps shed ambient first, never an alert something
                depends on; the age window; spool/orphan/history reclaim.
+  Fall clip  — the publisher waits out the post-roll, builds the clip around the
+               fall and sends it by saveSnapshotVideo with the alert's id; no
+               footage sends nothing and says why.
 
 Pure python + sqlite; no network. Runs on the dev box:
 
@@ -97,6 +103,7 @@ class FakeServer:
         self.hold: set[str] = set()                # texts that hang until released
         self.gate = threading.Event()
         self.received: list[tuple] = []            # (kind, text, alert_id)
+        self.media: dict[tuple, bytes] = {}        # (kind, text) -> the file it carried
         self.attempts: list[tuple] = []            # (text, key, monotonic)
         self.alert_ids: dict[str, int] = {}
         self._lock = threading.Lock()
@@ -123,11 +130,19 @@ class FakeServer:
             self.received.append(("saveAlert", message, None))
             return {"alertId": self._next_id}
 
-    def save_snapshot(self, text, camera_number, *, image=None, video=None,
-                      alert_id=None, category=None, idempotency_key=None):
-        self._call(text, idempotency_key)
+    def save_snapshot(self, text, camera_number, *, image, alert_id=None,
+                      category=None, idempotency_key=None):
+        return self._media("saveSnapshot", text, image, alert_id, idempotency_key)
+
+    def save_snapshot_video(self, text, camera_number, *, video, alert_id=None,
+                            category=None, idempotency_key=None):
+        return self._media("saveSnapshotVideo", text, video, alert_id, idempotency_key)
+
+    def _media(self, kind, text, data, alert_id, key):
+        self._call(text, key)
         with self._lock:
-            self.received.append(("saveSnapshot", text, alert_id))
+            self.received.append((kind, text, alert_id))
+            self.media[(kind, text)] = data
         return True
 
     def texts(self) -> list[str]:
@@ -148,6 +163,7 @@ def build(server: FakeServer, db: Path):
     """The real store + sender, the API calls patched at the sender's module."""
     outbox_sender.save_alert = server.save_alert
     outbox_sender.save_snapshot = server.save_snapshot
+    outbox_sender.save_snapshot_video = server.save_snapshot_video
     outbox_sender.is_configured = lambda: True
     store = SqliteStore(str(db))
     outbox = OutboxStore(store)
@@ -180,11 +196,15 @@ print("\n1. a healthy link: sent at once, nothing written to disk")
 a = sender.queue_alert("FALL", "fell · Kitchen", priority=PRIORITY_FALL)
 sender.queue_snapshot("fell · Kitchen", "KITCHEN", image_path=STILL,
                       depends_on=a, category="FALL", priority=PRIORITY_FALL)
-sender.queue_snapshot("fell · Kitchen", "KITCHEN", video=CLIP,
-                      depends_on=a, category="FALL", priority=PRIORITY_FALL)
+sender.queue_snapshot_video("fell · Kitchen", "KITCHEN", CLIP,
+                            depends_on=a, category="FALL", priority=PRIORITY_FALL)
 check("alert, photo and clip all delivered", until(lambda: len(server.received) == 3))
-check("the alert first, its photo and clip after it",
-      [r[0] for r in server.received] == ["saveAlert", "saveSnapshot", "saveSnapshot"])
+# The photo and the clip both wait only on the alert, so they go side by side.
+check("the alert first, then its photo by saveSnapshot and its clip by saveSnapshotVideo",
+      server.received[0][0] == "saveAlert"
+      and sorted(r[0] for r in server.received[1:]) == ["saveSnapshot", "saveSnapshotVideo"])
+check("...the clip carried as it was made",
+      server.media[("saveSnapshotVideo", "fell · Kitchen")] == CLIP)
 check("both carry the alertId the server gave the alert",
       [r[2] for r in server.received[1:]] == [server.alert_ids["fell · Kitchen"]] * 2)
 check("not one row was written on the way", rows(outbox) == 0)
@@ -241,8 +261,8 @@ still2.write_bytes(b"jpeg-2")
 fa = sender.queue_alert("FALL", "outage fall", priority=PRIORITY_FALL)
 fp = sender.queue_snapshot("outage fall", "KITCHEN", image_path=still2,
                            depends_on=fa, category="FALL", priority=PRIORITY_FALL)
-fc = sender.queue_snapshot("outage fall", "KITCHEN", video=CLIP,
-                           depends_on=fa, category="FALL", priority=PRIORITY_FALL)
+fc = sender.queue_snapshot_video("outage fall", "KITCHEN", CLIP,
+                                 depends_on=fa, category="FALL", priority=PRIORITY_FALL)
 nm = sender.queue_alert("NO_MOTION", "outage lull")
 check("all four kept", until(lambda: outbox.stats()["pending"] == 4))
 check("nothing reached the server", server.received == [])
@@ -254,7 +274,8 @@ check("its photo and clip are kept BEHIND it",
       outbox.job(fp)["depends_on"] == fa and outbox.job(fc)["depends_on"] == fa)
 check("the still is referenced in place, not copied",
       outbox.job(fp)["blob_owned"] == 0 and len(list(SPOOL.glob("*"))) == 1)
-check("the clip is spooled once", outbox.blob(outbox.job(fc)) == CLIP)
+check("the clip is spooled once, kept as a saveSnapshotVideo",
+      outbox.blob(outbox.job(fc)) == CLIP and outbox.job(fc)["kind"] == "saveSnapshotVideo")
 with server._lock:
     seen = len(server.attempts)            # the live tries are behind us
 time.sleep(0.6)
@@ -294,9 +315,10 @@ check("an answered recordingEvent sends everything kept",
       until(lambda: outbox.stats()["pending"] == 0, 3.0))
 check("in the order it happened, the fall before the lesser alert",
       server.texts() == ["outage fall"] * 3 + ["outage lull"])
-check("the photo and clip carry the fall's new alertId",
-      [r[2] for r in server.received if r[0] == "saveSnapshot"]
-      == [server.alert_ids["outage fall"]] * 2)
+check("the photo and clip carry the fall's new alertId, each by its own call",
+      [(r[0], r[2]) for r in server.received if r[0] != "saveAlert"]
+      == [("saveSnapshot", server.alert_ids["outage fall"]),
+          ("saveSnapshotVideo", server.alert_ids["outage fall"])])
 check("the clip gave its spool back", list(SPOOL.glob("*")) == [])
 check("the still was not deleted (it belongs to the event)", still2.exists())
 settings.outbox_backoff_base_secs, settings.outbox_backoff_max_secs = 0.05, 0.2
@@ -379,6 +401,28 @@ check("the first accepted upload releases everything kept",
       and set(REFUSED) | {"photo while refused"} <= set(server.texts()))
 settings.outbox_rejected_backoff_max_secs = 0.2
 settings.outbox_rejected_pause_max_secs = 0.2
+
+# --------------------------------------------------------------------------
+print("\n8c. a clip the server cannot take yet (no saveSnapshotVideo) is kept, never lost")
+server.clear()
+server.reject = {"clip, no call yet": 404}
+fa2 = sender.queue_alert("FALL", "fall with a clip", priority=PRIORITY_FALL)
+fc2 = sender.queue_snapshot_video("clip, no call yet", "KITCHEN", CLIP, depends_on=fa2,
+                                  category="FALL", priority=PRIORITY_FALL)
+check("the alert lands", until(lambda: "fall with a clip" in server.texts(), 2.0))
+check("the clip is kept on the SSD and retried, never taken as delivered",
+      until(lambda: outbox.job(fc2) is not None and outbox.job(fc2)["attempts"] >= 1, 3.0)
+      and outbox.job(fc2)["state"] == "pending" and outbox.blob(outbox.job(fc2)) == CLIP
+      and "clip, no call yet" not in server.texts())
+check("...the needs-attention note names it (404)",
+      (outbox.stats().get("attention") or {}).get("code") == 404)
+server.reject = {}
+sender.queue_alert("FALL", "the next fall", priority=PRIORITY_FALL)
+check("once the server takes it, the clip goes by saveSnapshotVideo with its alert's id",
+      until(lambda: outbox.stats()["pending"] == 0, 3.0)
+      and [(r[0], r[2]) for r in server.received if r[1] == "clip, no call yet"]
+      == [("saveSnapshotVideo", server.alert_ids["fall with a clip"])]
+      and server.media[("saveSnapshotVideo", "clip, no call yet")] == CLIP)
 
 # --------------------------------------------------------------------------
 print("\n9. a kept still whose file vanished retries, never drops")
@@ -506,6 +550,12 @@ legacy.execute("""INSERT INTO outbox (job_id, kind, label, priority, created_at,
     ('legacyjob','saveSnapshot','old row',1,'2026-09-24T00:00:00',?,
      '{"patient_id": 7, "text": "old row", "camera_number": "LOUNGE"}',
      'legacyjob.jpg','image',11)""", (time.time(),))
+(SPOOL / "legacyclip.mp4").write_bytes(CLIP)
+legacy.execute("""INSERT INTO outbox (job_id, kind, label, priority, created_at,
+    created_epoch, payload, blob_path, blob_part, blob_bytes) VALUES
+    ('legacyclip','saveSnapshot','old clip',3,'2026-12-13T00:00:00',?,
+     '{"text": "old clip", "camera_number": "KITCHEN", "category": "FALL"}',
+     'legacyclip.mp4','video',?)""", (time.time(), len(CLIP)))
 legacy.close()
 server.clear()
 store, outbox, sender = build(server, _TMP / "legacy.db")
@@ -515,6 +565,44 @@ sender.start()
 check("it is delivered on start, its spool file released",
       until(lambda: "old row" in server.texts())
       and until(lambda: not (SPOOL / "legacyjob.jpg").exists(), 1.0))
+check("an older build's kept clip (a saveSnapshot with a video part) goes by "
+      "saveSnapshotVideo, never by saveSnapshot",
+      until(lambda: "old clip" in server.texts())
+      and [r[0] for r in server.received if r[1] == "old clip"] == ["saveSnapshotVideo"]
+      and server.media[("saveSnapshotVideo", "old clip")] == CLIP
+      and until(lambda: not (SPOOL / "legacyclip.mp4").exists(), 1.0))
+
+# --------------------------------------------------------------------------
+print("\n14b. the publisher: a fall's clip goes by saveSnapshotVideo once recorded")
+from types import SimpleNamespace                                   # noqa: E402
+from alerts import cloud_alert_publisher as publisher_mod           # noqa: E402
+from events.event_bus import EventBus                               # noqa: E402
+waited, built = [], []
+real_time, real_build = publisher_mod.time, publisher_mod.build_incident_clip
+publisher_mod.time = SimpleNamespace(sleep=waited.append, monotonic=time.monotonic)
+publisher_mod.build_incident_clip = lambda *args: built.append(args) or CLIP
+publisher = publisher_mod.CloudAlertPublisher(EventBus(), sender)
+server.clear()
+fall_at = publisher_mod.clock.now()
+fa3 = sender.queue_alert("FALL", "a fall on camera", priority=PRIORITY_FALL)
+publisher._build_and_queue_fall_clip("KITCHEN", fall_at, "a fall on camera", "KITCHEN", fa3)
+check("it waits out the post-roll (post + one segment + 2 s) before building the clip",
+      waited == [settings.fall_clip_post_secs + settings.record_segment_secs + 2.0])
+check("...builds it around the fall's instant",
+      built == [("KITCHEN", fall_at, settings.fall_clip_pre_secs, settings.fall_clip_post_secs)])
+check("...and sends it by saveSnapshotVideo with the alert's id — never by saveSnapshot",
+      until(lambda: any(r[0] == "saveSnapshotVideo" for r in server.received), 2.0)
+      and [(r[0], r[2]) for r in server.received if r[0] != "saveAlert"]
+      == [("saveSnapshotVideo", server.alert_ids["a fall on camera"])]
+      and server.media[("saveSnapshotVideo", "a fall on camera")] == CLIP)
+publisher_mod.build_incident_clip = lambda *args: None
+before = len(server.received)
+publisher._build_and_queue_fall_clip("KITCHEN", fall_at, "a fall, no footage", "KITCHEN", None)
+last = json.loads((_TMP / "cloud_calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+check("no footage: nothing sent, the console says why under saveSnapshotVideo",
+      len(server.received) == before and last.get("endpoint") == "saveSnapshotVideo"
+      and last.get("ok") is False and "no footage" in (last.get("error") or ""))
+publisher_mod.time, publisher_mod.build_incident_clip = real_time, real_build
 
 # --------------------------------------------------------------------------
 print("\n15. idle: nothing kept means an answered call costs nothing")
