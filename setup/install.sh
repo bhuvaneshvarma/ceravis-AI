@@ -379,11 +379,14 @@ else
     echo "  ONNX models missing from the release — exporting on this device (needs internet)"
     bash "$REL/setup/export_engines.sh" --onnx-only
 fi
-# Engines built on the release PC's reference device ride along in
-# engines-src/: one is copied only when its fingerprint proves it identical
-# (same ONNX, TensorRT and board) — else it is built here, as always.
+# An engine already on this device (the release in use) or built on the release
+# PC's reference device (engines-src/) is copied only when its fingerprint
+# proves it identical (same ONNX, TensorRT and board) — else it is built here.
 REUSE=()
-[ -d "$SRC/engines-src" ] && REUSE=(--reuse-from "$SRC/engines-src")
+PREV_REL="$(readlink -f "$APP/current" 2>/dev/null || true)"
+[ -n "$PREV_REL" ] && [ "$PREV_REL" != "$REL" ] && [ -d "$PREV_REL/models" ] \
+    && REUSE+=(--reuse-from "$PREV_REL/models")
+[ -d "$SRC/engines-src" ] && REUSE+=(--reuse-from "$SRC/engines-src")
 "$REL/venv/bin/python" "$REL/setup/export_models.py" ${REUSE[@]+"${REUSE[@]}"}
 rm -rf /tmp/ceravis-export-venv
 lock_release "$REL"
@@ -401,7 +404,9 @@ export_layout
 # ---- [7/9] secrets + tunnel -----------------------------------------------------------
 stage "7/9" "secrets, SSH, hotspot rights and tunnel"
 apply_secrets
-setup_ssh
+# SSH is changed only by a delivery that carries developer keys: without them it
+# stays exactly as it is (a rule removed by hand is not put back).
+if [ -n "$ADMIN_KEYS" ]; then setup_ssh; else echo "  SSH: left as it is (no developer keys delivered)"; fi
 bash "$CERAVIS_ROOT/setup/install_hotspot.sh"
 
 # ---- [8/9] identity ----------------------------------------------------------------------
@@ -416,6 +421,7 @@ CERAVIS_DEFER_HOTSPOT=1 bash "$APP/current/setup/firstboot.sh"
 
 # ---- [9/9] services -----------------------------------------------------------------------
 stage "9/9" "services, then the camera hotspot"
+release_app_server
 bash "$CERAVIS_ROOT/setup/install_service.sh" >/dev/null
 bash "$CERAVIS_ROOT/setup/install_reboot_timer.sh"
 remove_fleet_agent           # a leftover from an older CERAVIS
@@ -449,11 +455,7 @@ svc_line() {    # <label> <state> <ok-state>
 }
 svc_line "ceravis (the app)"        "$(systemctl is-active ceravis 2>/dev/null || true)" active
 svc_line "frpc (remote access)"     "$(systemctl is-active frpc 2>/dev/null || true)" active
-if edge_id_settled; then
-    printf '  %-28s %s\n' "edge_id" "OK (settled by the central server - permanent)"
-else
-    svc_line "edge_id hand-over"    "$(systemctl is-enabled ceravis-edge-id.path 2>/dev/null || true)" enabled
-fi
+svc_line "edge_id hand-over"        "$(systemctl is-enabled ceravis-edge-id.path 2>/dev/null || true)" enabled
 svc_line "nightly reboot timer"     "$(systemctl is-active ceravis-reboot.timer 2>/dev/null || true)" active
 API=down
 for _ in $(seq 1 60); do
@@ -463,6 +465,17 @@ done
 svc_line "app API (port 8000)"      "$API" answering
 svc_line "camera hotspot"           "$(nmcli -t -f GENERAL.STATE con show ceravis-hotspot 2>/dev/null | grep -q activated && echo active || echo inactive)" active
 printf '  %-28s %s\n' "central agent" "$(bash "$CERAVIS_ROOT/setup/install_central_agent.sh" --status | sed 's/^central agent: //')"
+
+# Healthy: ONE release stays on disk, this one; the swap grows into the space
+# the older ones freed. Not healthy: nothing older is removed.
+echo
+echo "  ---- clean-up ----"
+if release_healthy 240; then
+    prune_releases "$REL"
+    bash "$CERAVIS_ROOT/setup/tune_swap.sh" | grep -E '^   (on|not made|kept|the disk)' || true
+else
+    warn "CERAVIS $VERSION is not healthy yet - older releases kept (journalctl -u ceravis)"
+fi
 
 NAME="$(device_name)"
 # The home-network address — the app's own answer (not the USB-C link, the

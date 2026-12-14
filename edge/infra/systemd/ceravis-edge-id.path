@@ -1,8 +1,7 @@
 # Watches the identity the central server's agent writes (where an old fleet
 # agent also left one): if it changes, ceravis-edge-id.service hands the
-# edge_id in it to the edge app. Once the central server's edge_id is settled
-# (setup/sync_edge_id.sh) this is switched off for good. Installed by
-# setup/lib.sh setup_edge_id.
+# edge_id in it to the edge app, every time (the central server's agent may
+# change it at any time). Installed by setup/lib.sh setup_edge_id.
 [Unit]
 Description=CERAVIS edge_id hand-over: watch the central server agent's identity
 

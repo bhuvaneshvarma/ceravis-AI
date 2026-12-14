@@ -56,16 +56,3 @@ class StreamRegistry:
 
         with self._lock:
             return dict(self._readers)
-
-
-    def get_active_ids(
-        self
-    ) -> list[str]:
-
-        with self._lock:
-            return [
-                camera_id
-                for camera_id, reader
-                in self._readers.items()
-                if reader.is_running
-            ]

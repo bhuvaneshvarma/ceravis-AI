@@ -21,10 +21,11 @@ The data folder is `/var/lib/ceravis` on an installed device, or
 | `talkback_log.jsonl` | data folder | edge app | every talk-back session: who, which room, how long, audio quality; `access`: how the token check decided (`token`, `session`, `refused` with `why`), how the token came (`in`: `link` / `header`) and what it asked for, read from its payload (`token`: `act`, `cam`, `sub` — nothing else); `request.origin` = the caller's web origin; the call's edge_id kept as its last 6 characters, the access token never (personal data: on the device only) | 5 MB + 1 older file |
 | `viewers.jsonl` | `logs/` | edge app | every live viewer: who (the token's `sub`), which room, from when to when, over which network, and every viewer turned away and why (personal data: on the device only) | 2 MB × 4 files |
 | `playback.jsonl` | `logs/` | edge app | every recorded-video playback: who (the ticket's `sub`), which camera, from when to when, how many pieces and MB, how it ended; every refused opening and why (personal data: on the device only) | 2 MB × 4 files |
+| `system.jsonl` | `logs/` | edge app | each system problem the device saw (a camera with no picture, a blank or covered picture, the AI stopped) and when it ended: `ts`, `state` (`problem` / `restored`), `camera`, `text`, `held_secs`. Never sent anywhere | 1 MB × 4 files |
 | `mediamtx.log` | data folder | video server | the video server's own log; the monitor also shows it in plain words | 5 MB × 3 files (`.1`, `.2`): about a week |
 | `boot_state.json` | data folder | edge app | this boot's id, why the device started, whether the app stopped cleanly | — |
 | `edge_api.key` | data folder | edge app | this device's **app-server key**: signs every app-server call; made at the first confirmed sign-in, renewed at a sign-in after the device was unassigned, mode 0600 — never print it | for the device's life |
-| `earlier_recipients/<when>/` | `logs/` | edge app | the call, wire, talk-back and live viewer logs of a care recipient removed from this device (or handed over), with `recipient.json` saying whose — out of the console the next recipient sees, never sent anywhere | kept until deleted by hand |
+| `earlier_recipients/<when>/` | `logs/` | edge app | the call, wire, talk-back and live viewer logs of a care recipient removed from this device, with `recipient.json` saying whose — out of the console the next recipient sees, never sent anywhere | kept until deleted by hand |
 | `identity.json` | `/var/lib/ceravis-fleet-agent` | the old fleet agent (removed) | where an enrolled device's `edge_id` came from; `setup/sync_edge_id.sh` still reads the edge_id in it. Holds a key — never print it | until the image is sealed |
 | system journal | `journalctl` | every service | text logs: the app, frpc, NetworkManager, the kernel | 500 MB |
 
@@ -33,9 +34,9 @@ Every file in `logs/` follows one rule: past its size a file becomes `.1`,
 
 ## How to read them
 
-On a bench or test device, the monitor console shows every log live, by
-category, each call with its request and response:
-`http://<device>:8000/ui/ui-testing/monitor.html` (it reads
+On the bench, its own monitor console (kept on the bench only, never in a
+release; signed in like every page) shows every log live, by category, each
+call with its request and response: `/ui/ui-testing/monitor.html` (it reads
 `GET /api/v1/logs/{incoming|mediamtx|viewers|playback}`, the app-server call log and the
 talk-back log). Its video server card reads `mediamtx.log` in plain words
 (`GET /api/v1/logs/mediamtx?plain=1`): one event per happening — a camera

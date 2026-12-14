@@ -18,7 +18,8 @@
 #                restart, and report failure. The data folder is shared, so a
 #                rollback loses nothing.
 #
-# The last KEEP (default 3) releases stay on disk; older ones are removed.
+# Healthy: only the new release stays on disk (owner, 2026-12-14) — every older
+# one, with its AI models, is removed; the swap is brought to its size.
 # Every outcome is appended to /var/lib/ceravis/update_history.jsonl.
 #
 # Run:  sudo bash /opt/ceravis/current/setup/update.sh <bundle.tar.gz | https://…> [--sha256 HEX]
@@ -29,7 +30,6 @@ set -euo pipefail
 APP=/opt/ceravis
 DATA=/var/lib/ceravis
 CHECK_SECS="${CHECK_SECS:-240}"
-KEEP="${KEEP:-3}"
 [ "$(id -u)" = 0 ] || { echo "run as root: sudo bash $0 …" >&2; exit 1; }
 [ -f /etc/ceravis/layout.env ] || { echo "not a production install (no /etc/ceravis/layout.env)" >&2; exit 1; }
 # One install or update at a time (the same lock as setup/install.sh).
@@ -187,20 +187,20 @@ for u in $UNITS; do
     install_unit "$NEW/edge/infra/systemd/$u"
 done
 remove_fleet_agent
+release_app_server
 install_unit "$NEW/cloud/systemd/frpc.service"
 log "switching to $NEW_VERSION"
 switch_to "$NEW"
-# The edge_id hand-over (setup/sync_edge_id.sh): on at boot and on every change,
-# until the central server settled it — off for good from then on.
+# The edge_id hand-over (setup/sync_edge_id.sh): on at boot and on every change
+# (the central server's agent may change it at any time).
 edge_id_watch
 
 # ---- 6-7. check, keep or roll back -----------------------------------------------------------
 if healthy; then
     history ok "$NEW_VERSION" ""
     log "$NEW_VERSION is healthy — kept"
-    # Keep the newest $KEEP releases (never the running one).
-    ls -1dt "$APP"/releases/*/ | sed 's|/$||' | grep -vx "$NEW" | tail -n +"$KEEP" \
-        | while IFS= read -r old; do rm -rf "$old"; log "removed old release $(basename "$old")"; done
+    prune_releases "$NEW"
+    bash "$NEW/setup/tune_swap.sh" >/dev/null 2>&1 || log "WARNING: swap not set - sudo bash $NEW/setup/tune_swap.sh"
     exit 0
 fi
 log "$NEW_VERSION is NOT healthy within ${CHECK_SECS}s — rolling back to $OLD_VERSION"

@@ -85,7 +85,7 @@ class _Person:
         self.posture_since: datetime | None = None    # held since
         self.nm = _Burst()                            # no-motion burst
         self.nt = _Burst()                            # no-transition burst
-        self.verdict = None                           # observability (/ai/stillness)
+        self.verdict = None                           # observability
 
     def track_posture(self, posture: Posture, now: datetime) -> None:
         if posture != self.posture:
@@ -157,7 +157,7 @@ class StillnessRule:
 
     # ---- observability ----------------------------------------------
     def status(self, now: datetime | None = None) -> list[dict]:
-        """Every person's two clocks, the stillest first (/ai/stillness)."""
+        """Every person's two clocks, the stillest first."""
         now = now or clock.now()
         out = [{"camera_id": cam, "track_id": tid, "still_secs": p.still,
                 "posture": p.posture.value if p.posture else None,

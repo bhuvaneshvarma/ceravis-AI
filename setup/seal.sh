@@ -12,7 +12,9 @@
 #              Wi-Fi networks, fleet identity, tunnel routes and prefix
 #   traces     logs, shell histories, temporary files, DHCP leases, delivered
 #              release folders (~/CERAVIS — they hold the keys) and downloaded
-#              release files (CERAVIS-<version>.tar), pip caches
+#              release files (CERAVIS-<version>.tar), pip caches, the disk
+#              swap file's pages (written over with zeros: they are this
+#              device's memory)
 #
 # Kept: the installed software, the AI engines, the cloud server settings, the
 # operator's manual-reboot password and the developers' SSH access (keys +
@@ -70,10 +72,12 @@ say "the edge_id (each copy gets its own) and what an old fleet agent left"
 rm -f "$CERAVIS_CREDSTORE/edge_id" "$EDGE_ID_SETTLED" "$CENTRAL_AGENT_STARTED"
 remove_fleet_agent
 rm -rf /var/lib/ceravis-fleet-agent 2>/dev/null || true
-# A bench's open testing consoles (UI_TESTING_OPEN, in a ceravis.service
-# drop-in) must not ship either: every copy keeps the sign-in. The reload below
+# A bench's own settings (in a ceravis.service drop-in) must not ship: every
+# copy signs out after 15 idle minutes. UI_TESTING_OPEN and LIVE_TRUSTED_MACS
+# no longer exist (2026-12-14); an old drop-in's lines go too. The reload below
 # applies it.
-sed -i '/UI_TESTING_OPEN/d' /etc/systemd/system/ceravis.service.d/*.conf 2>/dev/null || true
+sed -i -E '/UI_SESSION_IDLE_MINUTES|UI_TESTING_OPEN|LIVE_TRUSTED_MACS/d' \
+    /etc/systemd/system/ceravis.service.d/*.conf 2>/dev/null || true
 # ceravis.service must no longer load it: systemd refuses to start a unit whose
 # credential file is missing.
 if [ -f /etc/systemd/system/ceravis.service ]; then
@@ -118,6 +122,10 @@ if [ -f /etc/systemd/system/usb-internet.service ]; then      # a testing aid on
     systemctl disable --now usb-internet >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/usb-internet.service && systemctl daemon-reload
 fi
+
+say "the disk swap file: emptied (its pages are this device's memory)"
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tune_swap.sh" --wipe \
+    || say "  WARNING: not emptied — run: sudo bash setup/tune_swap.sh --wipe"
 
 say "first boot will run on the next start"
 rm -f /etc/ceravis/.firstboot-done

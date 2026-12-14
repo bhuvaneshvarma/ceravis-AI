@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 """
-The device's own logs, newest first, for the monitor console (ui-testing/
-monitor.html) — read-only, and only these files (edge/LOGS.md explains each):
+The device's own logs, newest first, for a signed-in console (the bench's own
+monitor page) — read-only, and only these files (edge/LOGS.md explains each):
 
     incoming   every request into the device
     mediamtx   the video server's own log: its text lines, or with `plain=1`
@@ -26,6 +26,7 @@ from config.settings import settings
 from livestream.mediamtx_log_plain import translate, without_edge_id
 from livestream.viewers import LOG_NAME as VIEWERS_LOG, viewers
 from recording.playback_sessions import LOG_NAME as PLAYBACK_LOG, sessions as playbacks
+from rules.system_rule import LOG_NAME as SYSTEM_LOG
 
 router = APIRouter(prefix="/api/v1/logs", tags=["logs"])
 
@@ -37,8 +38,8 @@ _FILES = {
     "mediamtx": ("mediamtx.log", 2),
     "viewers": (f"logs/{VIEWERS_LOG}", 3),
     "playback": (f"logs/{PLAYBACK_LOG}", 3),
+    "system": (f"logs/{SYSTEM_LOG}", 3),
 }
-NAMES = "|".join(_FILES)          # api/auth opens exactly these on a bench
 
 
 def _book(name: str) -> Logbook:

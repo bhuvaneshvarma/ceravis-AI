@@ -22,11 +22,16 @@
 #                                 themselves, but in the maintenance window
 #                                 (02:00-02:30), just before the nightly reboot
 #                                 window, never in the middle of the day
+#   8. swap                       NVIDIA's zram in RAM first; a 16 GB file on
+#                                 the SSD only once zram is full, so a spike
+#                                 slows the device instead of killing a
+#                                 service (setup/tune_swap.sh, runs alone too)
 #
 # Undo: sudo systemctl set-default graphical.target · sudo apt-mark unhold <pkg>
 #       sudo systemctl unmask <unit> && sudo systemctl enable --now <unit>
 #       sudo dpkg-divert --rename --remove /etc/apt/apt.conf.d/20packagekit
 #       sudo rm -r /etc/systemd/system/apt-daily*.timer.d
+#       sudo bash setup/tune_swap.sh --undo
 #
 # Run:  sudo bash setup/tune_os.sh           (HEADLESS=0 keeps the desktop)
 # The desktop and power-mode changes take effect at the next boot.
@@ -35,7 +40,7 @@ set -euo pipefail
 POWER_MODE="${POWER_MODE:-15W}"
 HEADLESS="${HEADLESS:-1}"
 
-echo "== [1/7] boot target =="
+echo "== [1/8] boot target =="
 if [ "$HEADLESS" = "1" ]; then
     sudo systemctl set-default multi-user.target >/dev/null
     echo "   boots without the desktop (next boot). A monitor shows a text login."
@@ -43,7 +48,7 @@ else
     echo "   desktop kept (HEADLESS=0)"
 fi
 
-echo "== [2/7] power mode: $POWER_MODE =="
+echo "== [2/8] power mode: $POWER_MODE =="
 if command -v nvpmodel >/dev/null 2>&1 && [ -f /etc/nvpmodel.conf ]; then
     ID="$(grep -oE "POWER_MODEL ID=[0-9]+ NAME=$POWER_MODE( |>)" /etc/nvpmodel.conf \
           | grep -oE 'ID=[0-9]+' | cut -d= -f2 | head -1)" || ID=""
@@ -59,7 +64,7 @@ else
     echo "   nvpmodel not found — not a Jetson? (skipped)"
 fi
 
-echo "== [3/7] fan profile: cool =="
+echo "== [3/8] fan profile: cool =="
 if [ -f /etc/nvfancontrol.conf ]; then
     if grep -q 'FAN_DEFAULT_PROFILE[[:space:]]\+cool' /etc/nvfancontrol.conf; then
         echo "   already cool"
@@ -74,7 +79,7 @@ else
     echo "   /etc/nvfancontrol.conf not found (skipped)"
 fi
 
-echo "== [4/7] hold the NVIDIA stack =="
+echo "== [4/8] hold the NVIDIA stack =="
 # Only what is INSTALLED (status letter 2 = "i": ii, hi): dpkg also knows
 # packages that are merely available (libcudnn9, the -cross- ones…), and
 # apt-mark refuses to hold those.
@@ -89,14 +94,14 @@ else
     echo "   no NVIDIA packages found (skipped)"
 fi
 
-echo "== [5/7] logs: persistent, capped at 500 MB =="
+echo "== [5/8] logs: persistent, capped at 500 MB =="
 sudo mkdir -p /etc/systemd/journald.conf.d /var/log/journal
 printf '[Journal]\nStorage=persistent\nSystemMaxUse=500M\n' \
     | sudo tee /etc/systemd/journald.conf.d/ceravis.conf >/dev/null
 sudo systemctl restart systemd-journald 2>/dev/null || true
 echo "   done"
 
-echo "== [6/7] background services an appliance does not need: off =="
+echo "== [6/8] background services an appliance does not need: off =="
 # Kept on purpose: NetworkManager + wpa_supplicant (the hotspot and the cable),
 # avahi (<name>.local), ssh, the USB-C service link (nv-l4t-usb-device-mode),
 # zram swap (nvzramconfig), the fan and power daemons, journald, timesyncd.
@@ -128,7 +133,7 @@ if [ -f "$PK_HOOK" ] && [ "$(systemctl is-enabled packagekit.service 2>/dev/null
         && echo "   packagekit's apt hook set aside"
 fi
 
-echo "== [7/7] OS security updates in the night window =="
+echo "== [7/8] OS security updates in the night window =="
 if systemctl list-unit-files --no-legend apt-daily-upgrade.timer 2>/dev/null | grep -q .; then
     for t in apt-daily:01:30 apt-daily-upgrade:02:00; do
         sudo mkdir -p "/etc/systemd/system/${t%%:*}.timer.d"
@@ -141,6 +146,10 @@ if systemctl list-unit-files --no-legend apt-daily-upgrade.timer 2>/dev/null | g
 else
     echo "   no apt timers (skipped)"
 fi
+
+echo "== [8/8] swap: zram in RAM first, a file on the SSD as the backstop =="
+sudo bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tune_swap.sh" \
+    || echo "   WARNING: swap not finished (the install goes on): sudo bash setup/tune_swap.sh"
 
 echo
 echo "tune_os: done. Desktop and power-mode changes apply at the next reboot."

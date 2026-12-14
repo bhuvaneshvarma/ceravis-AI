@@ -77,6 +77,17 @@ class ZoneResolver:
         return any(zone_roles.of(z) == zone_roles.REST
                    and self._contains(z, x, y) for z in self._zones_for(camera_id))
 
+    def lies_at_rest(self, camera_id: str, x: float, y: float,
+                     below_standing: float | None) -> bool:
+        """A fall with the feet at (x, y) is "lying down", not a fall: inside a
+        rest place AND at furniture height — hips less than
+        settings.rest_lying_max_drop torso lengths below the person's own
+        standing height. On the floor, or when that height is not known, it
+        is a fall: a fall out of bed alerts."""
+        return (below_standing is not None
+                and below_standing < settings.rest_lying_max_drop
+                and self.is_rest(camera_id, x, y))
+
     def excludes(self, camera_id: str, x1: float, y1: float,
                  x2: float, y2: float) -> bool:
         """True if this person box lies inside an IGNORED zone — at least

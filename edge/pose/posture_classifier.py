@@ -132,17 +132,6 @@ def _angle_deg(a: tuple[float, float], b: tuple[float, float],
     return math.degrees(math.acos(cos))
 
 
-def _angle_from_vertical(top: tuple[float, float],
-                         bottom: tuple[float, float]) -> float:
-    """Angle the line (top -> bottom) makes with the image-vertical axis."""
-    dx = bottom[0] - top[0]
-    dy = bottom[1] - top[1]
-    if dx == 0 and dy == 0:
-        return 0.0
-    # Image y grows downward; vertical = (0, 1)
-    return abs(math.degrees(math.atan2(abs(dx), abs(dy))))
-
-
 def _torso_angle(kps, shoulder, hip, span: float) -> float:
     """The torso's angle from UPRIGHT: 0 = shoulders straight above the hips,
     90 = horizontal, up to 180 = inverted (shoulders below the hips).
@@ -944,7 +933,10 @@ class PostureTracker:
         # lying at furniture height (ON the bed) and now lies at floor height
         # is a new fall — rolled out of bed — and alerts again, once; a fall
         # alerted mid-way down never does (bench 2026-11-29: one fall in the
-        # office alerted twice, 1 s apart). The near-floor check gates only the
+        # office alerted twice, 1 s apart). FallRule sends that second alert
+        # only when the first went out as "lying down" (2026-12-09/14: with no
+        # rest zone drawn the first was already a fall, and one fall still
+        # alerted twice, 1 s apart). The near-floor check gates only the
         # level body: the other ways in are about the head and the hips.
         if (st.fall_down and near_ok) or cue:
             below = self._below_standing(st, raw)
@@ -1234,6 +1226,12 @@ class PostureTracker:
         """A skeleton has been filed under this track (in the last STALE_SECS)."""
         return (camera_id, track_id) in self._state
 
+    def posed_within(self, camera_id: str, track_id: int, now: datetime, secs: float) -> bool:
+        """A skeleton has been filed under this track within `secs` of `now`."""
+        st = self._state.get((camera_id, track_id))
+        return bool(st is not None and st.last_centroids
+                    and (now - st.last_centroids[-1][0]).total_seconds() <= secs)
+
     # Helpers for FallRule
     def fall_drop(self, camera_id: str, track_id: int) -> float | None:
         """How far below their standing hip height this person's hips were when
@@ -1241,6 +1239,14 @@ class PostureTracker:
         bed or a sofa seat; None when that cannot be told."""
         st = self._state.get((camera_id, track_id))
         return st.fall_drop if st is not None else None
+
+    def fall_deeper(self, camera_id: str, track_id: int) -> bool:
+        """This person's latest alert is the SECOND of one fall episode: first
+        read at furniture height, now at floor height. It is a new alert only
+        when the first went out as "lying down" (a rest zone) — FallRule
+        decides, as it alone knows how the first went out."""
+        st = self._state.get((camera_id, track_id))
+        return bool(st is not None and st.fall_deeper)
 
     def confirm_fall(self, camera_id: str, track_id: int) -> bool:
         """True once when the FSM confirms a fall and we're past cooldown."""

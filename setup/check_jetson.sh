@@ -135,9 +135,16 @@ done
 echo "-- system"
 command -v tegrastats >/dev/null 2>&1 && ok "tegrastats (dashboard metrics)" \
     || warn "tegrastats missing" "system metrics card will be empty"
-SWAP_MB=$(free -m | awk '/^Swap:/{print $2}')
-if [ "${SWAP_MB:-0}" -ge 3000 ]; then ok "swap ${SWAP_MB} MB (zram default is fine)"
-else warn "swap is ${SWAP_MB:-0} MB" "only matters if a build gets OOM-killed; then add a swapfile"; fi
+# Swap (setup/tune_swap.sh): NVIDIA's zram in RAM first, a file on the SSD as the backstop.
+ZRAM_MB=$(awk '$1 ~ /^\/dev\/zram/ {s += $3} END {print int(s / 1024)}' /proc/swaps 2>/dev/null)
+if [ "${ZRAM_MB:-0}" -ge 3000 ]; then ok "zram swap in RAM: ${ZRAM_MB} MB (NVIDIA's nvzramconfig)"
+else warn "zram swap is ${ZRAM_MB:-0} MB" "sudo systemctl enable nvzramconfig, then reboot"; fi
+DISK_SWAP=$(awk 'NR > 1 && $1 !~ /^\/dev\/zram/ {printf "%s, %d MB, priority %s", $1, $3 / 1024, $5; exit}' /proc/swaps 2>/dev/null)
+if [ -n "$DISK_SWAP" ]; then ok "disk swap backstop: $DISK_SWAP (used only once zram is full)"
+else warn "no disk swap backstop" "sudo bash setup/tune_swap.sh (a device on an SD card or eMMC keeps zram alone)"; fi
+PAGE_CLUSTER=$(cat /proc/sys/vm/page-cluster 2>/dev/null)
+if [ "$PAGE_CLUSTER" = 0 ]; then ok "a swapped page comes back alone (vm.page-cluster 0)"
+else warn "vm.page-cluster is ${PAGE_CLUSTER:-?}" "sudo bash setup/tune_swap.sh"; fi
 DISK=$(df -h / | awk 'NR==2{print $4}')
 ok "free disk on /: $DISK"
 if command -v nvpmodel >/dev/null 2>&1; then

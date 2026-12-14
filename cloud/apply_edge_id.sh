@@ -79,8 +79,19 @@ awk -v eid="$EDGE_ID" '
 grep -Eq '^[[:space:]]*name[[:space:]]*=[[:space:]]*"mediamtx-webrtc"' "$TMP" || {
     echo "no 'mediamtx-webrtc' proxy in $FRPC — not touching it" >&2; exit 4; }
 
+# The token stays private: root-owned, readable by the tunnel service's own group
+# (the User= of frpc.service), by nobody else. Set on every run, the no-change one
+# too, so a file left readable by everyone - or in root's group, which frpc could
+# not read - is put right at the next start of the app.
+SVC_USER="$(systemctl show -p User --value frpc 2>/dev/null || true)"
+GROUP=""
+[ -n "$SVC_USER" ] && GROUP="$(id -gn "$SVC_USER" 2>/dev/null || true)"
+[ -n "$GROUP" ] || GROUP="$(stat -c %g "$FRPC")"
+make_private() { chown "root:$GROUP" "$FRPC" && chmod 0640 "$FRPC"; }
+
 # Idempotent: already correct -> no rewrite, no restart (keeps boot self-heal free).
 if cmp -s "$TMP" "$FRPC"; then
+    make_private
     echo "frpc: every proxy already keyed to ${EDGE_ID} — no change"
     exit 0
 fi
@@ -91,11 +102,8 @@ if command -v frpc >/dev/null 2>&1; then
         echo "generated config failed 'frpc verify' — aborting" >&2; exit 5; }
 fi
 
-# The token stays private: readable by the group the file already had (the
-# service's — set by install_frpc.sh), by nobody else.
-GROUP="$(stat -c %g "$FRPC")"
 install -m 0640 "$TMP" "$FRPC"
-chgrp "$GROUP" "$FRPC"
+make_private
 # First setup on a fresh edge device vs. a re-key on a running one: if frpc is
 # already active, restart it onto the new config; if it's installed but stopped
 # (or was never started — the initial verify on a new device), enable + start it

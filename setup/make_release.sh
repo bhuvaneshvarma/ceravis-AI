@@ -63,6 +63,8 @@
 #                    made here (shown once, kept in ~/.ceravis/CERAVIS-<version>.passphrase,
 #                    given by phone, never in the same message as the link),
 #                    and the developers' SSH public keys
+#   --no-ssh-keys    no developers' SSH keys in the USB copy or the package: SSH on
+#                    the device stays exactly as it is
 #   --relock         take the newest Python package versions requirements.txt
 #                    allows (otherwise the ones already released stay — a new
 #                    upload on PyPI never slips an untested version into a release)
@@ -103,6 +105,7 @@ if [ -n "$FROM" ]; then
 fi
 MODELS="$PC/models"; ENGINES="$PC/engines"; WITH_MODELS=1; VENDOR=1; WHEELS=1; USB=""; DIRTY_OK=0; PACKAGE=0; RELOCK=0
 DEBS_LIST="$PC/debs.txt"
+SSH_KEYS=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --models) MODELS="$2"; shift 2 ;;
@@ -115,6 +118,7 @@ while [ $# -gt 0 ]; do
         --no-debs) DEBS_LIST=""; shift ;;
         --usb) USB="$2"; shift 2 ;;
         --package) PACKAGE=1; shift ;;
+        --no-ssh-keys) SSH_KEYS=0; shift ;;
         --allow-dirty) DIRTY_OK=1; shift ;;
         --relock) RELOCK=1; shift ;;
         -h|--help) sed -n '2,/^# =====/p' "${BASH_SOURCE[0]}" | sed '$d'; exit 0 ;;
@@ -320,6 +324,7 @@ fi
 if [ -n "$USB" ]; then
     rm -rf "$USB/CERAVIS" && cp -r "$OUT" "$USB/CERAVIS"
     for f in ceravis-secrets.env authorized_keys; do
+        [ "$f" = authorized_keys ] && [ "$SSH_KEYS" = 0 ] && continue
         [ -s "$PC/$f" ] && cp "$PC/$f" "$USB/CERAVIS/$f"
     done
     echo "== USB installer written to $USB/CERAVIS (with the secrets and SSH keys) — keep the stick safe"
@@ -342,7 +347,7 @@ if [ "$PACKAGE" = 1 ]; then
     mkdir -p "$DIST/.pkg/CERAVIS"
     printf '%s\n' "$PASS" | openssl enc "${CIPHER[@]}" -salt -pass stdin \
         -in "$PC/ceravis-secrets.env" -out "$DIST/.pkg/CERAVIS/ceravis-secrets.env.enc"
-    if [ -s "$PC/authorized_keys" ]; then
+    if [ "$SSH_KEYS" = 1 ] && [ -s "$PC/authorized_keys" ]; then
         cp "$PC/authorized_keys" "$DIST/.pkg/CERAVIS/" && EXTRA+=(CERAVIS/authorized_keys)
     fi
     tar -cf "$DIST/$PKG" -C "$DIST" CERAVIS -C "$DIST/.pkg" "${EXTRA[@]}"

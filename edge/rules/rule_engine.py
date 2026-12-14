@@ -37,7 +37,7 @@ class RuleEngine:
         self._ctx = context
         self._bus = bus
         self._enricher = enricher          # EventEnricher | None
-        self.stillness = StillnessRule()      # held by name for /ai/stillness
+        self.stillness = StillnessRule()      # held by name
         self._rules = [FallRule(), PostureRule(), self.stillness,
                        LocationRule(), PersonMotionRule(), SystemRule()]
         self._running = False

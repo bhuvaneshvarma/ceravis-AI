@@ -59,29 +59,6 @@
   .ph-remove:hover::after, .ph-remove:focus-visible::after { opacity: 1; transform: none; }
   @media (max-width: 760px) { .ph-remove span { display: none; } .ph-remove { padding: 0 10px; } }
 
-  /* ...and the code that confirms it */
-  .rm-dialog { max-width: 400px; text-align: center; }
-  .rm-ic { width: 46px; height: 46px; margin: 2px auto 12px; border-radius: 14px;
-           display: flex; align-items: center; justify-content: center; color: var(--bad);
-           background: rgba(251,44,54,.09); }
-  .rm-ic svg { width: 22px; height: 22px; stroke: currentColor; }
-  .rm-warn { margin: 10px 0 0; padding: 9px 12px; border-radius: 10px; font-size: 12px;
-             line-height: 1.5; font-weight: 600; color: var(--bad);
-             background: rgba(251,44,54,.06); border: 1px solid rgba(251,44,54,.2); }
-  .rm-to { font-size: 12.5px; margin-top: 14px; word-break: break-word; }
-  .rm-otp { justify-content: center; margin-top: 12px; }
-  .rm-otp input { width: 50px; height: 50px; font-size: 18px; }
-  .rm-otp input:disabled { opacity: .5; }
-  .rm-msg { min-height: 18px; margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--muted); }
-  .rm-msg.bad { color: var(--bad); }
-  .rm-dialog .cv-dialog-actions { justify-content: stretch; margin-top: 12px; }
-  .rm-dialog .cv-dialog-actions .btn { flex: 1; justify-content: center; }
-  .rm-dialog .btn-danger { background: var(--bad); color: #fff; }
-  .rm-dialog .btn-danger:hover:not(:disabled) { filter: brightness(.94); }
-  .rm-resend { margin-top: 12px; font-size: 11.5px; color: var(--faint); }
-  .rm-resend b { color: var(--navy); font-variant-numeric: tabular-nums; }
-  .rm-resend a { color: var(--teal-dim); font-weight: 700; cursor: pointer; }
-
 </style>
 </head>
 <body>
@@ -142,10 +119,12 @@ let step = 1;
 let camPanel = null, zonePanel = null;
 
 async function initSetup() {
-  // The head-redirect in fleet-prefix.js already gates the load; re-check here.
-  if (!cvSessionValid()) { location.replace("login.html"); return; }
   try {
     const a = await api("/api/v1/account");
+    // Setup is finished: its details and removal live in the header's profile
+    // menu, cameras and zones on their own pages — Setup returns only for the
+    // next care recipient.
+    if (a && a.user && a.setupDone !== false) { location.replace("live.html"); return; }
     if (a && a.user) { ACCOUNT.verified = !!a.verified; ACCOUNT.user = a.user; }
     if (a) ACCOUNT.device_id = a.device_id || "";
   } catch (_) {}
@@ -196,14 +175,17 @@ document.getElementById("w-back").onclick = () => show(step - 1);
 document.getElementById("w-next").onclick = async () => {
   if (step === 2 && camPanel) await camPanel.syncCameras();   // saveCamera + top-right popup
   if (step === 3 && zonePanel) await zonePanel.finalize();
-  if (step === STEPS.length) { location.href = "live.html"; return; }
+  if (step === STEPS.length) {
+    try { await api("/api/v1/account/setup-done", { method: "POST" }); } catch (_) {}
+    location.href = "live.html"; return;
+  }
   show(step + 1);
 };
 
 function profRow(k, v, wide) {
   return `<div class="prow${wide ? " wide" : ""}"><span class="faint">${k}</span><b>${v}</b></div>`;
 }
-async function initRecipient() {
+function initRecipient() {
   const prof = document.getElementById("r-profile");
   const u = ACCOUNT.user;
   if (!u) {
@@ -230,124 +212,11 @@ async function initRecipient() {
     + profRow("Tier", u.tier ? prettyValue(u.tier) : "—")
     + profRow("Device ID", ACCOUNT.device_id || "—")
     + `</div>`;
-  await ensureRecipient();
 }
 
-// Remove the care recipient. A code sent to their email confirms it; the app
-// server then unassigns the device, this device erases their data (their logs
-// are set apart), restarts and signs everyone out. Nothing changes before the
-// code AND the unassign succeed. Every text set from a reply is set as text.
-document.getElementById("r-remove-btn").onclick = () => {
-  const email = (ACCOUNT.user && ACCOUNT.user.email) || "";
-  document.querySelectorAll(".cv-dialog-scrim").forEach(d => d.remove());
-  const scrim = document.createElement("div");
-  scrim.className = "cv-dialog-scrim";
-  scrim.innerHTML = `
-    <div class="cv-dialog rm-dialog" role="dialog" aria-modal="true" aria-labelledby="rm-title">
-      <div class="rm-ic" aria-hidden="true">${document.querySelector("#r-remove-btn svg").outerHTML}</div>
-      <div class="cv-dialog-title" id="rm-title">Remove care recipient</div>
-      <div class="rm-warn">Permanently deletes all care recipient data on this device and signs you out.</div>
-      <div class="cv-dialog-msg rm-to"></div>
-      <div class="otp-boxes rm-otp">${'<input maxlength="1" inputmode="numeric" aria-label="Code digit" />'.repeat(5)}</div>
-      <div class="rm-msg" aria-live="polite"></div>
-      <div class="cv-dialog-actions">
-        <button type="button" class="btn btn-ghost" data-rm="cancel">Cancel</button>
-        <button type="button" class="btn btn-danger" data-rm="ok" disabled>Remove</button>
-      </div>
-      <div class="rm-resend"></div>
-    </div>`;
-  const $ = (sel) => scrim.querySelector(sel);
-  const okBtn = $('[data-rm="ok"]'), to = $(".rm-to"), msg = $(".rm-msg"), resend = $(".rm-resend");
-  let busy = false, timer = null;
-  const say = (text, tone) => { msg.textContent = text || ""; msg.className = "rm-msg " + (tone || ""); };
-  const boxes = cvOtpBoxes($(".rm-otp"), {
-    onEnter: () => okBtn.click(),
-    onChange: (code) => { okBtn.disabled = busy || code.length !== 5; },
-  });
-  const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
-  const close = () => {
-    if (busy) return;
-    clearInterval(timer);
-    document.removeEventListener("keydown", onKey);
-    scrim.remove();
-  };
-  const offerResend = (secs) => {
-    clearInterval(timer);
-    let left = secs;
-    const tick = () => {
-      if (left > 0) { resend.innerHTML = `New code in <b>${left--}s</b>`; return; }
-      clearInterval(timer);
-      resend.innerHTML = `<a href="#">Send a new code</a>`;
-      resend.querySelector("a").onclick = (e) => { e.preventDefault(); sendCode(); };
-    };
-    tick();
-    timer = setInterval(tick, 1000);
-  };
-  const sendCode = async () => {
-    to.textContent = `Sending a code to ${email}…`;
-    resend.textContent = "";
-    say("");
-    boxes.disable(true);
-    let r;
-    try { r = await api("/api/v1/account/remove-recipient/code", { method: "POST" }); }
-    catch (_) { r = { sent: false, reason: "Couldn't reach the device. Try again." }; }
-    if (!scrim.isConnected) return;
-    if (r && r.sent === true) {
-      to.textContent = `Enter the code sent to ${email}`;
-      boxes.disable(false);
-      boxes.clear();
-      boxes.focus();
-      offerResend(30);
-    } else {
-      to.textContent = `The code could not be sent to ${email}.`;
-      say((r && r.reason) || "Couldn't send the code.", "bad");
-      offerResend(0);
-    }
-  };
-  okBtn.onclick = async () => {
-    const code = boxes.code();
-    if (busy || code.length !== 5) return;
-    busy = true;
-    okBtn.disabled = true;
-    boxes.disable(true);
-    say("Removing…");
-    let r;
-    try {
-      r = await api("/api/v1/account/remove-recipient",
-        { method: "POST", body: JSON.stringify({ otp: code }) });
-    } catch (e) {
-      r = { removed: false, reason: (e && typeof e.reason === "string" && e.reason)
-        || "Couldn't reach the device. Try again." };
-    }
-    busy = false;
-    if (!r || r.removed !== true) {
-      say((r && r.reason) || "Not removed.", "bad");
-      boxes.disable(false);
-      boxes.clear();
-      boxes.focus();
-      if (r && r.codeUsed) offerResend(0);
-      return;
-    }
-    close();
-    cvBusy("Removing care recipient", "Deleting their data and restarting. This takes about 30 seconds.");
-    await cvWaitForRestart(window.CERAVIS_PREFIX || "", r.bootedAt);
-    try {
-      localStorage.removeItem(CV_SESSION_KEY);
-      sessionStorage.setItem("cv-signout-reason",
-        "The care recipient was removed. Sign in with the next care recipient's email.");
-    } catch (_) {}
-    location.replace("login.html");
-  };
-  $('[data-rm="cancel"]').onclick = close;
-  scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
-  document.addEventListener("keydown", onKey);
-  document.body.appendChild(scrim);
-  sendCode();
-};
-
-async function ensureRecipient() {
-  try { await api("/api/v1/recipients", { method: "POST" }); } catch (e) {  }
-}
+// Remove the care recipient: the shared dialog (ceravis.js), as in the header's menu.
+document.getElementById("r-remove-btn").onclick = () =>
+  cvRemoveRecipient(ACCOUNT.user && ACCOUNT.user.email);
 
 initSetup();
 </script>

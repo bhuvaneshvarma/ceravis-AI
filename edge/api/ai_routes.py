@@ -7,7 +7,6 @@ from pydantic import BaseModel
 from common import ai_switch
 from common.freshness import TRACK_FRESH_SECS, is_fresh
 from ingestion import illumination
-from config.settings import settings
 from common import clock
 
 
@@ -102,73 +101,3 @@ def ai_state(request: Request, camera_id: str | None = None):
             "tracks": entries,
         }
     return out
-
-
-@router.get("/stillness")
-def ai_stillness(request: Request):
-    """Live no_motion / no_transition diagnostics, for every person seen.
-
-    Everything needed to answer "why is no_motion not firing" in one call:
-    which channel is judging, what it measured, what it measured AGAINST (the
-    threshold self-calibrates per camera), and how far each of the two clocks
-    has run. `people` lists everyone, stillest first; the top-level fields are
-    the stillest person's.
-    """
-    engine = getattr(request.app.state, "rule_engine", None)
-    rule = getattr(engine, "stillness", None) if engine else None
-    if rule is None:
-        return {"available": False,
-                "reason": "rule engine not running (no posture tracker?)"}
-
-    window = settings.stillness_window_secs
-    people = [_person(p, window) for p in rule.status()]
-    out = {"available": True, "window_secs": window, "people": people}
-    if not people:
-        out["verdict"] = None
-        out["hint"] = "nobody in view right now"
-        return out
-    out.update({k: people[0][k] for k in ("no_motion", "no_transition", "verdict")})
-    v = rule.status()[0]["verdict"]
-    if v is not None and not v.pixel_ready:
-        out["hint"] = ("pixel channel not judging — the motion clock is HELD, so "
-                       "no_motion can never mature. Either no frame for this "
-                       "camera, the ROI is under pixel_still_min_roi_px, or the "
-                       "scene noise floor is still calibrating "
-                       f"({settings.pixel_noise_min_samples} samples needed).")
-    elif v is not None and v.pixel_diff is not None and v.pixel_thresh is not None             and v.pixel_diff > v.pixel_thresh:
-        out["hint"] = ("pixels read as MOVING. If you are sitting perfectly "
-                       "still, this scene is noisier than the trigger allows — "
-                       "raise pixel_move_ratio until pixel_headroom goes "
-                       "positive while still.")
-    return out
-
-
-def _person(p: dict, window: float) -> dict:
-    """One person's clocks and the motion verdict behind them."""
-    still, held, v = p["still_secs"], p["posture_held_secs"], p["verdict"]
-    return {
-        "camera_id": p["camera_id"],
-        "track_id": p["track_id"],
-        "no_motion": {
-            "still_secs": round(still, 1),
-            "remaining_secs": round(max(0.0, window - still), 1),
-            "will_fire": still >= window,
-        },
-        "no_transition": {
-            "held_secs": round(held, 1),
-            "remaining_secs": round(max(0.0, window - held), 1),
-            "posture": p["posture"],
-        },
-        "verdict": None if v is None else {
-            "moving": v.moving,
-            "reason": v.reason,
-            "pose_ready": v.pose_ready,
-            "pixel_ready": v.pixel_ready,
-            "moved_joints": v.moved_joints,
-            "pixel_diff": round(v.pixel_diff, 5) if v.pixel_diff is not None else None,
-            "pixel_thresh": round(v.pixel_thresh, 5) if v.pixel_thresh is not None else None,
-            "pixel_headroom": (round(v.pixel_thresh - v.pixel_diff, 5)
-                               if v.pixel_thresh is not None
-                               and v.pixel_diff is not None else None),
-        },
-    }

@@ -3,12 +3,11 @@ from __future__ import annotations
 import logging
 import math
 import re
-import secrets
 import threading
 import time
 from collections import deque
 
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel
 
 from common.device_identity import identity
@@ -19,6 +18,7 @@ from config.camera_config import CameraConfig
 from maintenance import recipient_reset
 from integration.ceravis_api import (
     CeravisApiError,
+    delete_camera as cloud_delete_camera,
     get_user_details,
     is_configured,
     room_to_enum,
@@ -35,43 +35,13 @@ logger = logging.getLogger("account")
 # When this process started: a page that waits out a restart polls until it changes.
 _BOOTED_AT = time.time()
 
-# A sign-in by ANOTHER care recipient than the one on this device: their code
-# checked out, but the device is only handed over once the person at the screen
-# confirms that the current recipient's data is erased. Held in memory for a few
-# minutes, by an unguessable token the sign-in page sends back with the yes.
-_SWITCH_TTL_SECS = 600.0
-_switches: dict[str, dict] = {}
-_switch_lock = threading.Lock()
-
-
-def _hold_switch(email: str, account: dict) -> str:
-    token = secrets.token_urlsafe(24)
-    now = time.time()
-    with _switch_lock:
-        for t in [t for t, v in _switches.items() if v["expires"] < now]:
-            _switches.pop(t)
-        _switches[token] = {"email": email.lower(), "account": account,
-                            "expires": now + _SWITCH_TTL_SECS}
-    return token
-
-
-def _take_switch(token: str, email: str) -> dict | None:
-    """The account held for this token and email (once), or None."""
-    with _switch_lock:
-        held = _switches.pop(token, None)
-    if not held or held["expires"] < time.time() or held["email"] != email.lower():
-        return None
-    return held["account"]
-
-
-def _hand_over(account: dict, actor: str, background_tasks: BackgroundTasks) -> None:
-    """This device now serves `account`; whatever it held of the care recipient
-    before is erased when the service restarts (maintenance.recipient_reset)."""
-    earlier = account_config.get()
-    account_config.clear()
-    recipient_reset.request("handed over to another care recipient", actor, earlier)
-    account_config.save(account)
-    background_tasks.add_task(recipient_reset.restart_soon)
+# One care recipient per device (owner, 2026-12-14): another person never
+# signs in while one is assigned here — not even after a typed yes. The device
+# is handed to someone else only after Setup's "Remove care recipient" (their
+# code + the app server's unassign).
+ANOTHER_RECIPIENT = ("This device is set up for another care recipient. Remove them "
+                     "first (the profile menu, top right: Remove care recipient), then sign in "
+                     "with the new email.")
 
 
 def _keep_tunnel_keyed(background_tasks: BackgroundTasks) -> tuple[bool, dict | None]:
@@ -225,11 +195,22 @@ def _span(secs: float) -> str:
 code_limits = CodeLimits()
 
 
-def _serves(email: str) -> bool:
-    """Is `email` the care recipient this device already serves (account.json)?
-    Their sign-in keeps the device's key (ceravis_api.send_otp, assigned_here)."""
-    stored = (account_config.get().get("email") or "").strip().casefold()
-    return bool(stored) and stored == email.strip().casefold()
+def _held_email() -> str:
+    """The email of the care recipient this device serves (account.json), or ""."""
+    return (account_config.get().get("email") or "").strip()
+
+
+def _same_person(stored: dict, details: dict) -> bool:
+    """The app server's details for a sign-in name the care recipient this
+    device already holds: the same first and last name (any case), and the
+    same gender when both give one."""
+    def norm(v):
+        return " ".join(str(v or "").split()).casefold()
+    if not (norm(stored.get("firstName")) and norm(stored.get("lastName"))):
+        return False
+    same = all(norm(stored.get(k)) == norm(details.get(k)) for k in ("firstName", "lastName"))
+    g1, g2 = norm(stored.get("gender")), norm(details.get("gender"))
+    return same and (not g1 or not g2 or g1 == g2)
 
 
 @router.post("/request-otp")
@@ -240,6 +221,12 @@ def request_otp(req: RequestOtpRequest):
     (the account exists); {"sent": False, reason} otherwise — the server's own
     message when it gives one — so the UI knows whether to advance to the code
     screen. The full exchange lands in the wire log.
+
+    While a care recipient is assigned here, the device keeps its key whatever
+    email is typed (`assigned_here`). Another email reaches the app server
+    only to let IT decide: it sends a code only for the care recipient the
+    device is assigned to there (their email changed), and refuses anyone else
+    — then the screen says to remove the current care recipient first.
     """
     email = (req.email or "").strip()
     if not email:
@@ -248,14 +235,16 @@ def request_otp(req: RequestOtpRequest):
     if refusal:
         logger.warning("login code for %s not asked for: %s", email, refusal["reason"])
         return {"sent": False, **refusal}
+    held = _held_email()
+    other = bool(held) and held.casefold() != email.casefold()
     try:
-        ok, reason = send_otp(email, assigned_here=_serves(email))
+        ok, reason = send_otp(email, assigned_here=bool(held))
     except CeravisApiError as exc:
         logger.warning("sendOtp failed for %s: %s", email, exc)
         return {"sent": False, "reason": _login_error(exc)}
     if not ok:
         logger.info("sendOtp refused for %s: %s", email, reason)
-        return {"sent": False, "reason": reason}
+        return {"sent": False, "reason": ANOTHER_RECIPIENT if other else reason}
     logger.info("login OTP sent to %s", email)
     return {"sent": True, "email": email}
 
@@ -266,9 +255,6 @@ class VerifyRequest(BaseModel):
     # The 5-digit login code the recipient typed; checked with the app server
     # (/v1/ai/verifyOtp) BEFORE the account is fetched.
     otp: str | None = None
-    # The yes to "erase the current care recipient's data": the token a
-    # verified sign-in by another recipient was answered with (in place of otp).
-    reset_token: str | None = None
 
 
 def _account_from(user: dict, email: str, phone: str | None) -> dict:
@@ -286,13 +272,13 @@ def _account_from(user: dict, email: str, phone: str | None) -> dict:
     }
 
 
-def _signed_in_fresh(account: dict, background_tasks: BackgroundTasks,
-                     restarting: bool) -> dict:
+def _signed_in(account: dict, background_tasks: BackgroundTasks, fresh: bool) -> dict:
+    """The answer to a sign-in that checked out. `fresh` = a new care recipient
+    (the setup wizard opens), else the live wall."""
     provisioning, remote = _keep_tunnel_keyed(background_tasks)
-    return {"verified": True, "user": account, "fresh": True,
+    return {"verified": True, "user": account, "fresh": fresh,
             "edgeId": effective_edge_id() or None,
-            "provisioning": provisioning, "remote": remote,
-            "restarting": restarting, "bootedAt": _BOOTED_AT}
+            "provisioning": provisioning, "remote": remote}
 
 
 @router.post("/verify")
@@ -308,23 +294,14 @@ def verify(req: VerifyRequest, request: Request, background_tasks: BackgroundTas
     here: the FMS issued it to this device (config.account_config). Every
     app-server hit is recorded in the wire log.
 
-    ANOTHER care recipient than the one this device serves is not let in at
-    once: the answer asks to confirm (`confirmReset` + `resetToken`), and only
-    the same email sent back with that token hands the device over — the
-    current recipient's data is erased (maintenance.recipient_reset).
+    ANOTHER person never signs in while a care recipient is assigned here
+    (ANOTHER_RECIPIENT). A different email gets in only when the app server
+    sent it the code (it is the assigned care recipient's new email) AND its
+    details name the same person: account.json then takes the new email.
     """
     email = (req.email or "").strip()
     if not email:
         return {"verified": False, "reason": "Email is required"}
-    if req.reset_token:
-        account = _take_switch(req.reset_token, email)
-        if account is None:
-            return {"verified": False,
-                    "reason": "That confirmation has expired — sign in again."}
-        _hand_over(account, email, background_tasks)
-        logger.warning("device handed over to %s; the previous care recipient's "
-                       "data is erased on restart", account["email"])
-        return _signed_in_fresh(account, background_tasks, restarting=True)
     # 1) The one-time code must check out before we fetch anything — and only
     # a well-formed code is worth asking the server about.
     otp = re.sub(r"\s+", "", req.otp or "")
@@ -364,35 +341,38 @@ def verify(req: VerifyRequest, request: Request, background_tasks: BackgroundTas
     stored = account_config.get()
     stored_email = (stored.get("email") or "").strip().casefold()
     if stored_email and stored_email == email.casefold():
-        provisioning, remote = _keep_tunnel_keyed(background_tasks)
         logger.info("returning login: %s", email)
-        return {"verified": True, "user": stored, "fresh": False,
-                "edgeId": effective_edge_id() or None, "provisioning": provisioning,
-                "remote": remote}
+        return _signed_in(stored, background_tasks, fresh=False)
 
-    # 4) FRESH registration (no local account yet, or a different email) — the
-    # account the server confirmed with the code, else the userDetails answer,
-    # and onboard via the wizard (`fresh:true`).
+    # 4) A DIFFERENT email while a care recipient is assigned here: only that
+    # same person under a new email (their details must match), never another.
+    if stored_email:
+        if not details or not _same_person(stored, details):
+            logger.warning("sign-in by %s refused: the device serves %s (%s)", email,
+                           stored.get("email"), "details unavailable" if not details
+                           else "another person")
+            return {"verified": False, "reason": (_login_error(details_error)
+                    if details is None and details_error is not None else ANOTHER_RECIPIENT)}
+        account = {**stored, "email": email}
+        account_config.save(account)
+        logger.warning("care recipient's email changed: %s -> %s", stored.get("email"), email)
+        return _signed_in(account, background_tasks, fresh=False)
+
+    # 5) FRESH registration (no care recipient here yet) — the account the
+    # server confirmed with the code, else the userDetails answer, and onboard
+    # via the wizard (`fresh:true`).
     user = verified if verified.get("email") else details
     if not user and details_error is not None:
         return {"verified": False, "reason": _login_error(details_error)}
     if not user:
         return {"verified": False,
                 "reason": "No CERAVIS account found for this email"}
-
-    account = _account_from(user, email, req.phone)
-    # This device serves another care recipient: hand it over only on a yes.
-    if stored_email and stored_email != (account["email"] or "").strip().casefold():
-        logger.info("sign-in by %s while the device serves %s — asking to confirm the "
-                    "hand-over", account["email"], stored.get("email"))
-        return {"verified": False, "confirmReset": True,
-                "resetToken": _hold_switch(email, account),
-                "erased": recipient_reset.erased_labels(),
-                "kept": list(recipient_reset.KEPT),
-                "reason": "This device is set up for another care recipient."}
+    # setupDone: false until the Setup wizard's Finish — the console shows
+    # Setup only until then (a new care recipient's first sign-in only).
+    account = {**_account_from(user, email, req.phone), "setupDone": False}
     account_config.save(account)
     logger.info("account verified (fresh): %s", account["email"])
-    return _signed_in_fresh(account, background_tasks, restarting=False)
+    return _signed_in(account, background_tasks, fresh=True)
 
 
 # Removing the care recipient — two steps, confirmed by a code to their email:
@@ -428,13 +408,63 @@ class RemoveRecipientRequest(BaseModel):
     otp: str = ""
 
 
+def _free_cameras() -> tuple[bool, str, list[str]]:
+    """Delete this device's cameras from the care recipient on the app server
+    (PUT /v1/ai/cameras/delete, one call per room), so the next care recipient
+    can be given them. Runs while the device is still assigned: after
+    unassignDevice the server no longer knows whose cameras they are. The
+    cameras stay on the device; the next care recipient's Setup sends them
+    again (saveCamera).
+
+    A camera the server refuses (4xx: e.g. it never had it) is already gone and
+    logged; a server that cannot be reached or fails (no answer, 5xx) stops
+    the removal; the cameras it had already deleted are sent back (saveCamera)
+    so the care recipient keeps them all. Returns (ok, reason, rooms freed)."""
+    try:
+        cams = CameraConfig().get_all()
+    except Exception as exc:                    # noqa: BLE001 — an unreadable list frees nothing
+        logger.warning("care recipient removal: the camera list cannot be read (%s) — no "
+                       "camera deleted on the app server", exc)
+        cams = []
+    rooms = sorted({room_to_enum(c.room_name) for c in cams})
+    freed = []
+    for room in rooms:
+        try:
+            cloud_delete_camera(room)
+            freed.append(room)
+        except CeravisApiError as exc:
+            if exc.status is None or exc.status >= 500:
+                logger.warning("care recipient removal stopped: camera %s not deleted "
+                               "on the app server: %s", room, exc)
+                _restore_cameras([c for c in cams if room_to_enum(c.room_name) in freed])
+                return False, _login_error(exc), []
+            logger.warning("camera %s: the app server refused its delete (taken as "
+                           "already gone): %s", room, exc)
+    return True, "", freed
+
+
+def _restore_cameras(cams: list) -> None:
+    """A stopped removal: send back the cameras it had deleted (best effort)."""
+    if not cams:
+        return
+    try:
+        save_cameras([_cloud_camera(c) for c in cams])
+        logger.info("removal stopped: %d camera(s) sent back to the app server", len(cams))
+    except Exception as exc:                    # noqa: BLE001 — best effort, never fails the answer
+        logger.warning("removal stopped: %d camera(s) could not be sent back (%s) — "
+                       "the next Setup or the Cameras page sends them again", len(cams), exc)
+
+
 @router.post("/remove-recipient")
 def remove_recipient(req: RemoveRecipientRequest, request: Request,
                      background_tasks: BackgroundTasks):
     """Step 2: the code checks out, the app server unassigns the device, then
     the care recipient leaves it — the account at once (every browser signed
-    out), the rest when the service restarts. Cameras, the fleet enrollment,
-    the device's key and settings stay. `codeUsed` = ask for a new code."""
+    out), the rest when the service restarts. Before the unassign, the
+    device's cameras are deleted from the care recipient on the app server
+    (_free_cameras) so the next one can be given them; on the device the
+    cameras, the fleet enrollment, the key and settings stay. `codeUsed` = ask
+    for a new code."""
     acct = account_config.get()
     email = (acct.get("email") or "").strip()
     if not email:
@@ -451,6 +481,11 @@ def remove_recipient(req: RemoveRecipientRequest, request: Request,
         code_limits.checked(email, ok)
         if ok:
             code_used = True
+            ok, reason, freed = _free_cameras()
+            if freed:
+                logger.info("cameras deleted on the app server for %s: %s",
+                            email, ", ".join(freed))
+        if ok:
             ok, reason = unassign_device(email)
     except CeravisApiError as exc:
         logger.warning("care recipient removal stopped for %s: %s", email, exc)
@@ -506,6 +541,25 @@ def sync_cameras(camera_id: str | None = None):
     return {"synced": True, "count": len(cameras), "cameras": cameras, "server": result}
 
 
+def setup_done(acct: dict) -> bool:
+    """Setup is finished unless a new care recipient's sign-in marked it open
+    (an account saved before the mark existed counts as finished)."""
+    return acct.get("setupDone") is not False
+
+
+@router.post("/setup-done")
+def finish_setup() -> dict:
+    """The Setup wizard's Finish: from now on the console hides Setup, until
+    the care recipient is removed (account.json goes with them)."""
+    acct = account_config.get()
+    if not acct.get("email"):
+        raise HTTPException(409, _NO_RECIPIENT)
+    if not setup_done(acct):
+        account_config.save({**acct, "setupDone": True})
+        logger.info("setup finished for %s", acct.get("email"))
+    return {"setupDone": True}
+
+
 @router.get("")
 def get_account(request: Request):
     """Return the stored verified account (so the wizard can resume) plus
@@ -535,6 +589,7 @@ def get_account(request: Request):
         "device_id": identity().name,           # what the screens show
         "edge_id": effective_edge_id(),         # routing only (live paths), never shown
         "configured": is_configured(),
+        "setupDone": setup_done(acct),
         "remote": provisioning_report(),
         "bootedAt": _BOOTED_AT,
     }

@@ -35,29 +35,18 @@
   }
   @keyframes lg-rise { from { opacity: 0; transform: translateY(15px) scale(.96); }
                        to   { opacity: 1; transform: none; } }
+  /* The brand column: the Edge AI picture across its full width (it carries the
+     Ceravis wordmark), then the headline beneath it, on the picture's own tint. */
   .login-brand {
-    padding: clamp(32px, 4vw, 48px); display: flex; flex-direction: column;
-    justify-content: space-between; position: relative; overflow: hidden;
-    background: #f8fafc; border-right: 1px solid #f1f5f9;
+    display: flex; flex-direction: column; overflow: hidden;
+    background: #eef8f9; border-right: 1px solid #e3eef0;
   }
-  .login-brand::before { content: ""; position: absolute; inset: 0;
-    background: linear-gradient(135deg, rgba(53,152,157,.06), transparent 55%); opacity: .6; }
-  .login-logo { height: 44px; width: auto; max-width: 160px; object-fit: contain;
-                align-self: flex-start; display: block; position: relative; z-index: 1; }
-  .login-brand-mid { position: relative; z-index: 1; }
-  /* Hero: the Ceravis wordmark, centered and large, on a soft premium panel
-     that fills the brand column's empty space. */
-  .login-hero-logo {
-    display: flex; align-items: center; justify-content: center;
-    width: 100%; box-sizing: border-box; border-radius: 20px; margin-bottom: 26px;
-    padding: 46px 30px; min-height: 200px;
-    background:
-      radial-gradient(130% 130% at 50% 0%, rgba(53,152,157,.12), transparent 62%),
-      linear-gradient(160deg, #ffffff 0%, #eef7f7 100%);
-    border: 1px solid #e4f0f0;
-    box-shadow: 0 22px 48px rgba(53,152,157,.16), inset 0 1px 0 rgba(255,255,255,.7);
-  }
-  .login-hero-logo img { width: 80%; max-width: 250px; height: auto; display: block; }
+  .login-hero-pic { display: block; width: 100%; height: auto; aspect-ratio: 1300 / 1136;
+    -webkit-mask-image: linear-gradient(180deg, #000 90%, transparent 100%);
+            mask-image: linear-gradient(180deg, #000 90%, transparent 100%); }
+  .login-brand-mid { padding: 2px clamp(24px, 2.6vw, 32px) clamp(24px, 2.6vw, 30px); }
+  .login-brand-mid::before { content: ""; display: block; width: 34px; height: 3px; border-radius: 3px;
+    margin-bottom: 14px; background: linear-gradient(90deg, var(--teal), #e8762c); }
   .login-brand-title { margin: 0 0 10px; font-size: clamp(19px, 1.6vw, 22px);
                        font-weight: 800; color: #1e293b; line-height: 1.24; letter-spacing: -.3px; }
   .login-brand-title .rei { color: var(--teal); }
@@ -69,8 +58,8 @@
     45%      { opacity: 1;   transform: translateY(-2.5px); }
     72%      { opacity: 1;   transform: translateY(0); }
   }
-  .login-brand-sub { margin: 0; color: var(--muted); font-size: 12px;
-                     line-height: 1.6; max-width: 290px; position: relative; z-index: 1; }
+  .login-brand-sub { margin: 0; color: var(--muted); font-size: 13px;
+                     line-height: 1.65; max-width: 300px; color: #52657a; position: relative; z-index: 1; }
   .login-form { padding: clamp(34px, 3.4vw, 48px); display: flex; flex-direction: column; justify-content: center; }
   .login-h1 { margin: 0 0 6px; font-size: 30px; font-weight: 900; color: var(--navy);
               letter-spacing: -.6px; }
@@ -124,11 +113,9 @@
 <div class="login-wrap" id="login-gate">
   <div class="login-card">
     <div class="login-brand">
-      <img class="login-logo" src="ceravis-logo.png" alt="Ceravis Health" />
+      <img class="login-hero-pic" src="login-edge-ai.webp"
+           alt="The CERAVIS Edge AI device, linked to the cloud, cameras and care" />
       <div class="login-brand-mid">
-        <div class="login-hero-logo">
-          <img src="ceravis-logo.png" alt="Ceravis Health" />
-        </div>
         <h2 class="login-brand-title" id="lg-title"
             data-l1="Healthcare Management," data-l2="Reimagined."></h2>
         <p class="login-brand-sub">Providing seamless care coordination and intelligent
@@ -361,71 +348,33 @@ document.getElementById("lg-verify").onclick = async () => {
   }
   btn.disabled = false;
   if (view !== lgView) return;
-  if (r && r.confirmReset) {
-    r = await confirmHandOver(email, r, msg, btn);
-    if (!r || view !== lgView) return;
-  }
   if (!r || r.verified !== true) {
     lgFail(msg, (r && r.reason) || "Not verified");
     boxes[0].focus();
     return;
   }
-  cvStartSession(r.user);
   clearInterval(resendTimer);
   loginToast("Signed in");
-  // Fresh registration -> onboarding wizard; returning sign-in -> straight to
-  // the Live Wall (no userDetails re-fetch happened on the device).
-  const next = r.fresh ? "setup.html" : "live.html";
-  if (r.restarting) {
-    // A care-recipient switch: the device restarts itself so everything runs on
-    // the new recipient. Through the fleet tunnel the address is the edge_id, so
-    // wait on — and go to — the new one.
-    const prefix = window.CERAVIS_PREFIX && r.edgeId ? "/" + r.edgeId : "";
-    btn.disabled = true;
-    const done = cvBusy("Setting up the new care recipient",
-      "The previous care recipient's data is being deleted and the device restarts. "
-      + "This takes about 30 seconds.");
-    await cvWaitForRestart(prefix, r.bootedAt);
-    done();
-    location.replace(prefix ? `${prefix}/ui/${next}` : next);
-    return;
-  }
-  location.replace(next);
+  // A new care recipient -> the onboarding wizard; a returning sign-in -> the
+  // page that sent the browser here, else the Live Wall.
+  location.replace(r.fresh ? "setup.html" : nextPage());
 };
 
-// The device serves another care recipient: hand it over only on a deliberate
-// yes, which erases everything it holds of them. The answer to the second
-// sign-in call, or null when the person keeps the current recipient.
-async function confirmHandOver(email, r, msg, btn) {
-  const yes = await cvConfirm(
-    "This device is set up for another care recipient. Continuing hands it over "
-    + "to " + email + " and permanently deletes everything it holds of the current "
-    + "care recipient. This cannot be undone.",
-    { title: "Hand this device over?", danger: true, typeToConfirm: "DELETE",
-      confirmText: "Delete and continue", cancelText: "Keep current recipient",
-      sections: [{ title: "Deleted from this device", tone: "bad", items: r.erased || [] },
-                 { title: "Kept", tone: "ok", items: r.kept || [] }] });
-  if (!yes) {
-    lgMsg(msg, "muted", "Not signed in — the device still serves its current care recipient.");
-    return null;
-  }
-  btn.disabled = true; lgMsg(msg, "muted", "Handing the device over…");
-  try {
-    return await api("/api/v1/account/verify",
-      { method: "POST", body: JSON.stringify({ email, reset_token: r.resetToken }) });
-  } catch (e) {
-    return { verified: false, reason: "Couldn't reach the device. Sign in again." };
-  } finally { btn.disabled = false; }
+// Where a signed-in browser goes: the page the device sent it here from
+// (?next=, a plain page name on this device only), else the Live Wall.
+function nextPage() {
+  const next = new URLSearchParams(location.search).get("next") || "";
+  return /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.html$/.test(next) && next !== "login.html"
+    ? next : "live.html";
 }
 
 async function initLogin() {
-  // The server knows whether this browser is signed in; the local note may be
-  // stale (an idle sign-out, a sign-out on another tab).
+  // The server knows whether this browser is signed in.
   try {
     const s = await (await fetch("/api/v1/session", { cache: "no-store" })).json();
-    if (s && s.signedIn && cvSessionValid()) { location.replace("live.html"); return; }
+    if (s && s.signedIn) { location.replace(nextPage()); return; }
+    if (s && s.reason) sessionStorage.setItem("cv-signout-reason", s.reason);
   } catch (_) {}
-  try { localStorage.removeItem(CV_SESSION_KEY); } catch (_) {}
   let why = "";
   try { why = sessionStorage.getItem("cv-signout-reason") || "";
         sessionStorage.removeItem("cv-signout-reason"); } catch (_) {}

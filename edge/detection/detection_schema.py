@@ -92,3 +92,9 @@ class DetectionResult(BaseModel):
     # to record a person too small to be real. 0 = not stamped (older producers).
     frame_w: int = 0
     frame_h: int = 0
+
+    # Boxes under the camera's person bar, down to tracker_low_thresh, that no
+    # ignored zone holds — for the tracker alone: such a box may only CONTINUE
+    # a person already tracked (a body mid-fall or lying scores low), never
+    # start one. Every other consumer reads `detections` and never sees them.
+    weak: list[Detection] = Field(default_factory=list)

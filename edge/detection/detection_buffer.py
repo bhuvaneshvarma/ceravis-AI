@@ -88,11 +88,3 @@ class DetectionBuffer:
                 camera_id,
                 None,
             )
-
-    def clear_all(
-        self,
-    ) -> None:
-
-        with self._lock:
-
-            self._detections.clear()

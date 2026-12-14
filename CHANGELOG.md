@@ -3,12 +3,107 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
+## 1.2.0.1 — edge 2.0.1 (`prod_ceravis2.0`, 2026-12-14)
+
+The version names the overall CERAVIS Health application release (`1`) and
+the edge's status (`2.0.1`) (owner, 2026-12-14). It holds every 2.0.0 entry
+below that landed after 2026-12-10 (1C, 1E, 3B, 3D) and:
+
+- **1F — swap on every device**: NVIDIA's zram first, then a 16 GB file on the
+  NVMe (smaller on a short disk, never under 10 GB; 20 GB stays free for
+  recordings), resized when it was made at another size, left as it is when
+  memory is too tight to take its pages back. `setup/tune_swap.sh` (step 8 of
+  tune_os; also after install and update). Test: `tests/test_tune_swap.py`.
+- **One release on disk**: once the new release is healthy, install and update
+  remove every other release — its code, virtualenv and AI models (a 1.x
+  release's ReID and face models with it) — and earlier runs' leftovers; the
+  swap then grows into the freed space. Not healthy: nothing is removed. An
+  engine already on the device is reused when its fingerprint matches, never
+  built or stored twice. `lib.sh prune_releases`, `release_healthy`.
+- **Pilot everywhere**: install and update take a `ceravis.service.d` drop-in's
+  `CERAVIS_API_BASE_URL` line out (a drop-in left empty goes): the release's
+  own app server (pilot) is used. `lib.sh release_app_server`.
+  Test: `tests/test_release_cleanup.py`.
+- **The central agent may change the edge_id at any time**: the 12-11 "final"
+  edge_id lock is removed; every identity the agent writes is handed over.
+  The agent is never installed twice: a device with `ceravis-agent` is skipped
+  and marked done; the agent's install gets `HOME=/root` (the install has none).
+- **Packages without SSH keys**: `make_release.sh --no-ssh-keys`; an install changes SSH
+  only when developer keys are delivered (a rule removed by hand is not put back).
+- Unused code removed: `DetectionBuffer.clear_all`, `FrameBuffer.is_stale /
+  clear_all / get_all_latest`, `CameraManager.get_camera_status /
+  get_all_frames`, `StreamRegistry.get_active_ids`, `OnvifClient.system_datetime`,
+  `posture_classifier._angle_from_vertical`.
+
 ## 2.0.0 — the first 2.0 release (`prod_ceravis2.0`, 2026-12-10)
 
 Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
 no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
 phase is listed here by its code as it lands.
 
+- **3D — the tunnel's secret stays private; browsers are told how to treat the
+  device** (owner, 2026-12-14). `/etc/frp/frpc.toml` (it holds the fleet tunnel
+  token) is root-owned and readable by frpc's own group only (0640): frpc.service
+  sets it before every start, the edge_id helper on every run, `upgrade.sh`
+  brings the unit and helper to a clone. Every answer of the device's web app
+  carries `X-Frame-Options: DENY` + `Content-Security-Policy: frame-ancestors
+  'none'` (no site may frame a device page — the app never does),
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` (a link
+  with `?access_token=` is never passed on); through the tunnel also
+  `Strict-Transport-Security: max-age=31536000` (never on the LAN, where the
+  certificate is the device's own); no `server: uvicorn` label. Test:
+  `tests/test_security_headers.py`, `tests/test_installer.py`.
+- **3B — the console is the device's to guard, page by page** (owner, 2026-12-14).
+  A page opens only for a signed-in browser: the device itself redirects any
+  other request to the sign-in page (the same `/<edge_id>` prefix through the
+  tunnel, back to the page asked for after the sign-in); only `login.html` and
+  `welcome.html` are public, pages are sent `no-store`. The browser's own
+  sign-in note (never expired) is gone. ONE sign-in at a time: a new one signs
+  every other browser out, and that browser's page leaves within 30 s saying
+  why. Every device signs out after 15 idle minutes and after 12 hours at most
+  (`UI_SESSION_IDLE_MINUTES=15`, `UI_SESSION_MAX_HOURS=12`); the bench alone
+  sets 12 hours idle in its own drop-in. No bench-only door left in the code:
+  `UI_TESTING_OPEN` (the testing reads and the AI switch without a sign-in,
+  also on the LAN), `LIVE_TRUSTED_MACS` and the bench consoles
+  (`edge/static/ui-testing/`, now ignored by git, kept on the bench only) are
+  gone. One care recipient per device: another email is refused ("remove them
+  first"); the same person under a new email (the app server sends them the
+  code, their details match) keeps the device and account.json takes the new
+  email (the app server, for its part, sends a code for a new email on an
+  assigned device only to the same user); the typed-yes hand-over is removed. `GET /api/v1/setup/state` no
+  longer fails on a set-up device (a name clash). Routes no screen used are
+  removed: the hotspot page and its three routes (the hotspot itself stays,
+  `setup/install_hotspot.sh`), metrics, events, recipients, `cloud/outbox`,
+  `ai/stillness`, and the per-camera GET / PUT / status / frame / time.
+  Test: `tests/test_api_auth.py`, `tests/test_login_otp.py`,
+  `tests/test_recipient_reset.py`, `tests/test_access_tokens.py`.
+- **3B — the header shows who the device serves; Setup only while it is open.**
+  The care recipient's initials (first and last name) beside the clock (the
+  "Edge device" badge is gone) open a menu: their name, email, mobile, gender,
+  tier and the device ID, "Remove care recipient" (the same code-confirmed
+  dialog as Setup's button) and "Sign out". Setup is shown only while a new
+  care recipient's setup is open: their first sign-in marks it open
+  (`setupDone` false in account.json), the wizard's Finish closes it
+  (`POST /api/v1/account/setup-done`), and from then on the menu hides Setup
+  and `setup.html` opens the Live Wall. Removing the care recipient erases
+  account.json, so the next one starts with Setup again; a device set up before
+  the mark counts as finished.
+- **3B — removing the care recipient releases the cameras.** After the code,
+  and before `unassignDevice`, each of the device's rooms is deleted from the
+  care recipient on the app server (`PUT /v1/ai/cameras/delete`), so the next
+  care recipient can be given the cameras (their Setup sends them again). A
+  camera the server never had does not hold the removal back; a server that
+  cannot be reached stops it, nothing is removed, and the cameras already
+  deleted are sent back. Test: `tests/test_login_otp.py` (8).
+- **3B — the sign-in page and the header, finished.** The sign-in card's left
+  half is the Edge AI picture (`login-edge-ai.webp`, 134 KB, its power light brightened: the Ceravis |
+  EDGE AI header, the device with its antennas, its links to the cloud, the
+  cameras and care) across the full width, and beneath it, never over it, the
+  "Healthcare Management, Reimagined." headline and its line; the old logo
+  card and the small logo are gone (their files kept). The header's auto sign-out
+  is a pill with a clock (red, softly pulsing, in its last two minutes). The
+  profile menu: the care recipient's avatar (a green dot), name and email in
+  one card, then mobile ("—" when none), gender, tier and device ID.
 - **4G — the central server's edge_id is final.** The edge_id the central server's
   agent delivers after the install (`setup/install_central_agent.sh` marks when
   it starts) is SETTLED by `setup/sync_edge_id.sh`: `/etc/ceravis/edge_id.settled`
@@ -250,10 +345,10 @@ phase is listed here by its code as it lands.
   camera with no picture, a blank or covered picture (black, flat grey), or an
   AI that stops analysing while the cameras deliver raises one "System
   problem: …" event after 60 s, and one "System back to normal: …" when it is
-  over (`rules/system_rule.py`). Stored and shown on the device; **not sent to
-  the app server** until the Java team adds a SYSTEM alert type
-  (`system_alerts_to_cloud`, off). One setting turns it off
-  (`system_alerts_enabled`).
+  over (`rules/system_rule.py`). Kept on the device only (owner, 2026-12-14):
+  the service log and `logs/system.jsonl` (`GET /api/v1/logs/system`), never
+  sent to the app server — `system_alerts_to_cloud` and the "SYSTEM" alert type
+  are removed. One setting turns it off (`system_alerts_enabled`).
 
 - **P0 — the AI switch, and the AI only with a signed-in care recipient.**
   The AI monitor page (`ui-testing/monitor.html`) has an orange on/off switch
@@ -311,6 +406,23 @@ phase is listed here by its code as it lands.
 - **1F — power mode 15W.** `tune_os.sh` and `install.sh` set the 15W mode
   unless told otherwise (`--power-mode`): the bench counted ~10,800
   over-current events in 3 days at 25W, the board slowing itself.
+
+- **1F — swap in two tiers: zram first, a file on the SSD as the backstop.**
+  Until now the device had only the compressed swap in RAM that NVIDIA's image
+  ships (zram, 3.8 GB) and nothing behind it: once that filled, the kernel
+  killed a process. `setup/tune_swap.sh` (step 8 of `tune_os.sh`, and run alone
+  on a device already installed) keeps NVIDIA's zram as it is and enabled
+  (priority 5), and adds a swap file on the NVMe (16 GB since 1.2.0.1) at priority 1, which is
+  used only once zram is full. A spike (an engine build, an upgrade beside the
+  running AI, a leak) then slows the device instead of killing a service. The
+  file is never made on an SD card, an eMMC or a spinning disk, never beside
+  another swap, never over a file the script did not make, and never when it
+  would leave less than 20 GB for recordings. `vm.page-cluster = 0`: a swapped
+  page comes back alone instead of with the 7 after it (each one a zram
+  decompression). `vm.swappiness` stays the kernel's 60. `--status`,
+  `--dry-run` (no root, changes nothing), `--undo`; `seal.sh` writes the file
+  over with zeros before a master image is copied (`--wipe`: its pages are
+  the device's memory); `check_jetson.sh` reports both tiers.
 
 - **1G — the device keeps its own load history.** Once a minute the app
   writes one journal line: CPU (average and busiest core), GPU, RAM, the

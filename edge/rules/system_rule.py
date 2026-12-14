@@ -14,18 +14,19 @@ settings.system_blind_secs, and ONE `system_restored` when it is over:
   picture lost     pictures arrive, but none can be judged (covered, grey, black)
   AI stalled       the AI is switched on but has analysed nothing
 
-They are stored on the device and shown on its console like any event. They
-are NOT sent to the app server until settings.system_alerts_to_cloud: the app
-server has no SYSTEM alert type yet — the owner confirms it with the Java team
-(CLAUDE.md, "Reminders for the owner"). To take the whole check out, remove
-this rule from the RuleEngine and its settings (system_alerts_*,
-system_blind_secs).
+They stay on the device (owner, 2026-12-14): never an alert, a snapshot or
+any message to the app server or the carer. Each is written to the service log
+and to <data>/logs/system.jsonl (GET /api/v1/logs/system, the bench monitor's
+System card). To take the whole check out, remove this rule from the
+RuleEngine and its settings (system_alerts_enabled, system_blind_secs).
 """
 
+import logging
 import time
 import uuid
 
 from common import ai_switch, clock
+from common.logbook import Logbook, log_dir
 from config.camera_config import CameraConfig
 from config.settings import settings
 from ingestion import illumination
@@ -36,6 +37,9 @@ _FRAME_FRESH_SECS = 10.0      # a camera's last picture older than this: no pict
 _ANALYSIS_FRESH_SECS = 30.0   # the detector's last result older than this: stalled
 _MEASURE_EVERY_SECS = 5.0     # how often a camera's picture is judged (160 px, cheap)
 AI = "__ai__"                 # the problem key of the AI itself (not a camera)
+LOG_NAME = "system.jsonl"     # <data>/logs/ — what this rule saw, on the device only
+
+logger = logging.getLogger("system")
 
 
 class SystemRule:
@@ -46,6 +50,7 @@ class SystemRule:
         self._since: dict[tuple[str, str], float] = {}   # (camera, kind) -> onset (monotonic)
         self._raised: set[tuple[str, str]] = set()
         self._judged: dict[str, tuple[float, bool]] = {}  # camera -> (measured at, judgeable)
+        self._book: Logbook | None = None
 
     def evaluate(self, ctx: RuleContext) -> list[Event]:
         if not settings.system_alerts_enabled:
@@ -65,7 +70,21 @@ class SystemRule:
                 self._raised.discard(key)
                 events.append(self._event("system_restored", key, _RESTORED[key[1]](self._room(key[0])),
                                           now, None))
+        for ev in events:
+            self._record(ev)
         return events
+
+    def _record(self, ev: Event) -> None:
+        """The device's own record of a problem: the service log and logs/system.jsonl."""
+        raised = ev.event_type == "system_alert"
+        (logger.warning if raised else logger.info)(
+            "SYSTEM %s: %s", "problem" if raised else "back to normal", ev.detail)
+        if self._book is None:
+            self._book = Logbook(log_dir(settings.data_path) / LOG_NAME,
+                                 max_bytes=1024 * 1024, backups=3)
+        self._book.write({"ts": ev.timestamp, "state": "problem" if raised else "restored",
+                          "camera": ev.camera_id or None, "text": ev.detail,
+                          "held_secs": round(ev.duration_secs, 1) if ev.duration_secs else None})
 
     # ---- what is wrong right now -----------------------------------------
     def _problems(self, ctx: RuleContext, mono: float, now) -> dict[tuple[str, str], str]:

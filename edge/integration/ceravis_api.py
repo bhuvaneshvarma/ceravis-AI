@@ -305,10 +305,10 @@ def _headers() -> dict[str, str]:
 # server confirms the code it replaces the device key (<data>/edge_api.key,
 # mode 0600) and signs every call after. Until then the old key stays. So the
 # API key signs only a device's very first sendOtp, and the key changes only
-# when the device gets a new care recipient: its first sign-in, a sign-in after
-# the care recipient was removed, a hand-over to another one. A sign-in by the
-# care recipient already assigned here keeps the key: a randomId the server
-# sends then anyway is ignored (send_otp, `assigned_here`), so a server that
+# when the device gets a new care recipient: its first sign-in, or a sign-in
+# after the care recipient was removed. While a care recipient is assigned here
+# every sign-in keeps the key: a randomId the server sends then anyway is
+# ignored (send_otp, `assigned_here`), so a server that
 # renews without keeping the new key can never strand the device. The key
 # belongs to the device: removing the care recipient keeps it, setup/seal.sh
 # removes it. A randomId, a code and a key never reach a log.
@@ -786,11 +786,11 @@ def send_otp(email: str, *, assigned_here: bool) -> tuple[bool, str | None]:
     key before its first sign-in. The reply's randomId makes the device's next
     key from that same key, held until the code checks out (verify_otp).
 
-    `assigned_here`: `email` is the care recipient this device already serves
-    (account.json). Then the device keeps its key: a randomId in the reply is
-    ignored and the code is checked with the key the device has. A randomId is
-    taken only for a new care recipient — the first sign-in, a sign-in after
-    the care recipient was removed, a hand-over — or by a device with no key yet.
+    `assigned_here`: this device already serves a care recipient (account.json).
+    Then the device keeps its key: a randomId in the reply is ignored and the
+    code is checked with the key the device has. A randomId is taken only for a
+    new care recipient — the first sign-in, a sign-in after the care recipient
+    was removed — or by a device with no key yet.
 
     Returns (True, None) when the server takes it, (False, reason) when it
     refuses — a 4xx, or a 2xx whose body says it failed or whose signature does

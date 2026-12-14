@@ -65,23 +65,11 @@ class Settings(BaseSettings):
 
     # ---- Web sign-in (api/auth) -------------------------------------
     # A browser is signed out after this many minutes without a click or key
-    # press; 0 = never (the dev branch, so testing is not interrupted).
+    # press (0 = never). Every device: 15; the bench alone sets 720 (12 hours)
+    # in its own systemd drop-in, never in git (owner, 2026-12-14).
     ui_session_idle_minutes: int = 15
-    # BENCH / TEST DEVICES ONLY. On: the /ui/ui-testing consoles (recordings.html,
-    # monitor.html) work without the email sign-in, on the LAN and through the
-    # fleet tunnel — the READ routes they need open (api/auth _TESTING), and the
-    # camera list they read leaves every credential out. The AI switch then
-    # needs no sign-in from any network, the tunnel too (owner, 2026-12-01).
-    # Every other screen and every other change still needs sign-in. Off by
-    # default; switched on per device
-    # with a systemd drop-in (Environment=UI_TESTING_OPEN=true), never jetson.env.
-    ui_testing_open: bool = False
-    # BENCH ONLY, with the same drop-in: MAC addresses (comma list) of laptops
-    # that get the console's live token without a sign-in — only while DIRECTLY
-    # on this device's own network (LAN / hotspot), never through the tunnel;
-    # the MAC is read from the kernel's neighbour table for the connection's
-    # own address (owner, 2026-12-10). Empty = nobody. Never jetson.env.
-    live_trusted_macs: str = ""
+    # No sign-in lasts longer than this, idle limit or not.
+    ui_session_max_hours: float = 12.0
     # FastAPI's /docs and /openapi.json list every endpoint — off unless asked.
     api_docs_enabled: bool = False
     # Other web origins allowed to call this API from a browser (comma list).
@@ -448,6 +436,22 @@ class Settings(BaseSettings):
     # room indefinitely and be inherited by the next person at that spot.
     tracker_lost_secs: float = 2.0
     tracker_match_thresh: float = 0.8
+    # A person who goes down keeps their id (owner, 2026-12-14: in a quick
+    # fall the person was lost and came back as a new one, read as standing).
+    # tracker_continue_low: boxes under the camera's person bar, down to
+    # tracker_low_thresh, may CONTINUE a person already tracked — a body
+    # mid-fall or lying scores low — never start one (ByteTrack's low stage;
+    # the bar used to throw them away first). tracker_down_reach: a box no
+    # overlap could claim — a standing box became a lying one — is that
+    # person when it lies where they just stood and nobody else can own it
+    # (BoTSORT._went_down).
+    # tracker_down_lost_secs: a person lost while DOWN (their box well under
+    # their standing height) is waited for this long at that spot, not
+    # tracker_lost_secs: lying low, they often show no box at all for
+    # seconds (11-29 F2: 3.5 s) and must come back as themselves.
+    tracker_continue_low: bool = True
+    tracker_down_reach: bool = True
+    tracker_down_lost_secs: float = 6.0
 
     # ---- Night vision (ingestion/illumination.py) -------------------
     # When a room goes dark the camera streams INFRARED: monochrome, and its
@@ -742,12 +746,10 @@ class Settings(BaseSettings):
     # ---- SYSTEM problems (rules/system_rule.py, plan 1E) --------------
     # A camera with no picture, a blank / covered picture, or an AI that stops
     # analysing raises ONE system_alert after this long, and one
-    # system_restored when it is over — stored and shown on the device.
+    # system_restored when it is over — kept on the device only (the service
+    # log, logs/system.jsonl), never sent to the app server (owner, 2026-12-14).
     system_alerts_enabled: bool = True
     system_blind_secs: float = 60.0
-    # Send them to the app server as a "SYSTEM" alert. OFF until the Java team
-    # confirms the SYSTEM alert type (CLAUDE.md, "Reminders for the owner").
-    system_alerts_to_cloud: bool = False
 
     # ---- CERAVIS application server (cloud) ------------------------
     # The Spring app that owns user accounts. Setup verifies the operator's email

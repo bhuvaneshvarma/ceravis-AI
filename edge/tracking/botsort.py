@@ -13,6 +13,9 @@ functionally equivalent:
   * Lost-track buffer: a track that vanishes (full occlusion) is kept "lost" for
     `lost_secs` and re-associated by position when it reappears — so the
     original ID is restored once the occluder moves away.
+  * Where a person went down (_went_down): a box no overlap could claim — the
+    body changed shape, a standing box becoming a lying one — is still that
+    person when it lies where they just stood and nobody else could own it.
 
 Movement only: no appearance model (2.0 — everyone is "a person"; nothing is
 recognised).
@@ -58,6 +61,8 @@ class STrack:
         self.tracklet_len = 0
         self.last_seen = 0.0                 # monotonic time of the last match
         self.weak_born = False               # born from a weak box that held its place
+        self.last_box = self.xyxy            # the box it was last matched to (xyxy)
+        self.stood_h = 0.0                   # its recent tallest box height (_note_box)
 
     # ---- id ----------------------------------------------------------
     @staticmethod
@@ -96,6 +101,7 @@ class STrack:
     # ---- lifecycle ---------------------------------------------------
     def activate(self, frame_id: int) -> None:
         self.mean, self.covariance = self.shared_kalman.initiate(self._xywh)
+        self._note_box(self.xyxy)
         self.tracklet_len = 0
         self.state = TrackState.TRACKED
         self.is_activated = frame_id == 1       # first frame activates immediately
@@ -113,8 +119,22 @@ class STrack:
         self.frame_id = frame_id
         self.last_seen = time.monotonic()
         self.score = det.score
+        self._note_box(det.xyxy)
         if new_id:
             self.track_id = self.next_id()
+
+    def went_down(self, det: "STrack", frame_id: int) -> None:
+        """The same person in a new shape (BoTSORT._went_down): the motion
+        state starts again from this box — the standing box's size and speed
+        say nothing about a body lying on the floor — and the id stays."""
+        self.mean, self.covariance = self.shared_kalman.initiate(det._xywh)
+        self.tracklet_len = 0
+        self.state = TrackState.TRACKED
+        self.is_activated = True
+        self.frame_id = frame_id
+        self.last_seen = time.monotonic()
+        self.score = det.score
+        self._note_box(det.xyxy)
 
     def update(self, det: "STrack", frame_id: int) -> None:
         self.frame_id = frame_id
@@ -125,6 +145,21 @@ class STrack:
         self.state = TrackState.TRACKED
         self.is_activated = True
         self.score = det.score
+        self._note_box(det.xyxy)
+
+    # The tallest recent box fades this much a match (10 a second: about
+    # half in 13 s), so a person who sat down long ago stands at their seat.
+    _STOOD_FADE = 0.995
+
+    def _note_box(self, box) -> None:
+        self.last_box = box
+        self.stood_h = max(float(box[3] - box[1]), self.stood_h * self._STOOD_FADE)
+
+    @property
+    def down(self) -> bool:
+        """Last seen with a box well under its recent standing height: on the
+        way down, or on the floor."""
+        return float(self.last_box[3] - self.last_box[1]) < 0.6 * self.stood_h
 
     def mark_lost(self) -> None:
         self.state = TrackState.LOST
@@ -198,7 +233,8 @@ class BoTSORT:
 
     def __init__(self, *, track_high_thresh: float, track_low_thresh: float,
                  new_track_thresh: float, match_thresh: float,
-                 lost_secs: float = 2.0, persist_frames: int = 5) -> None:
+                 lost_secs: float = 2.0, persist_frames: int = 5,
+                 down_reach: bool = True, down_lost_secs: float | None = None) -> None:
         self.track_high_thresh = track_high_thresh
         self.track_low_thresh = track_low_thresh
         self.new_track_thresh = new_track_thresh
@@ -216,10 +252,23 @@ class BoTSORT:
         # a person first seen lying (see _persistent).
         self.persist_frames = max(1, int(persist_frames))
         self._weak: list[_Candidate] = []
+        self.down_reach = bool(down_reach)        # stage 3 (_went_down) on
+        # A person lost while DOWN (STrack.down — their box well under their
+        # standing height: falling, or on the floor) is waited for this long
+        # at that spot instead: the detector often sees nobody lying low for
+        # several seconds, and they must come back as themselves, never as a
+        # new person found "standing" as they get up.
+        self.down_lost_secs = max(self.lost_secs, float(down_lost_secs or 0.0))
 
-    def update(self, dets_xywh: np.ndarray, scores: np.ndarray) -> list[STrack]:
+    def update(self, dets_xywh: np.ndarray, scores: np.ndarray,
+               start_floor: float = 0.0) -> list[STrack]:
         """
         dets_xywh: (N, 4) [cx, cy, w, h]; scores: (N,).
+        start_floor: a box scoring below it may only CONTINUE a person already
+        tracked (the low stage, _went_down) — it never starts or grows a track
+        of its own. The detection runner passes the camera's person bar, so a
+        box the detector is unsure of (a body mid-fall, lying, half hidden)
+        keeps its person's id, and a chair or a coat never becomes one.
         Returns the currently active tracks.
         """
         self.frame_id += 1
@@ -279,8 +328,22 @@ class BoTSORT:
                 track.mark_lost()
                 lost.append(track)
 
-        # ---- unconfirmed tracks (single-detection) vs remaining high dets ----
+        # ---- stage 3: a body gone down where a person just stood ----
         detections = [detections[i] for i in u_det]
+        detections_low = [detections_low[i] for i in u_low]
+        if self.down_reach:
+            taken = {id(t) for t in activated + refind}
+            missing = [t for t in strack_pool if id(t) not in taken]
+            for track, det in self._went_down(missing, detections + detections_low,
+                                              activated + refind):
+                if track in lost:
+                    lost.remove(track)
+                track.went_down(det, self.frame_id)
+                (refind if track in self.lost_stracks else activated).append(track)
+                detections = [d for d in detections if d is not det]
+                detections_low = [d for d in detections_low if d is not det]
+
+        # ---- unconfirmed tracks (single-detection) vs remaining high dets ----
         dists = matching.iou_distance(unconfirmed, detections)
         matches, u_unconf, u_det = matching.linear_assignment(dists, 0.7)
         for it, idet in matches:
@@ -291,7 +354,7 @@ class BoTSORT:
             removed.append(unconfirmed[it])
 
         # ---- init new tracks from strong leftover detections ----
-        weak = [detections_low[i] for i in u_low]
+        weak = [d for d in detections_low if d.score >= start_floor]
         for idet in u_det:
             det = detections[idet]
             if det.score < self.new_track_thresh:
@@ -306,7 +369,8 @@ class BoTSORT:
 
         # ---- expire lost tracks past their time ----
         for track in self.lost_stracks:
-            if now - track.last_seen > self.lost_secs:
+            wait = self.down_lost_secs if track.down else self.lost_secs
+            if now - track.last_seen > wait:
                 track.mark_removed()
                 removed.append(track)
 
@@ -327,6 +391,50 @@ class BoTSORT:
         return [t for t in self.tracked_stracks if t.is_activated]
 
     _INSIDE = 0.5        # share of a weak box inside a tracked person's box
+
+    # Where a body can land, from the box a person was last seen standing in
+    # (height H, feet at its bottom centre): its centre within _DOWN_SIDE H of
+    # the feet sideways; its bottom no higher than half-way up the standing
+    # box and at most _DOWN_NEAR H below the feet (falling toward a high
+    # camera moves the body down the picture); its top at most _DOWN_FAR H
+    # above the standing head (falling away from it); no taller than the
+    # person stood.
+    _DOWN_SIDE = 1.2
+    _DOWN_NEAR = 0.7
+    _DOWN_FAR = 0.25
+
+    def _went_down(self, missing: list[STrack], dets: list[STrack],
+                   people: list[STrack]) -> list[tuple[STrack, STrack]]:
+        """(track, box) pairs: a person whose box no overlap could claim this
+        frame, and the one box lying where their body can land (_DOWN_*).
+
+        A quick fall turns a tall box into a wide, low one in a frame or two;
+        their overlap falls under what the first stage needs (IoU 0.2), so the
+        person was lost and a new id began — already lying, with no history:
+        no standing height, no descent, and the posture read afresh (owner,
+        2026-12-14: "it takes him as a new person, standing"). Only an
+        unambiguous pair is joined: the box the only one in that person's
+        reach, the person the only one whose reach holds it, and the box not
+        mostly inside someone already matched (a carer bending over them)."""
+        if not missing or not dets:
+            return []
+        reach: dict[int, list[int]] = {}
+        owners: dict[int, list[int]] = {}
+        for i, t in enumerate(missing):
+            x1, y1, x2, y2 = t.last_box
+            h = max(y2 - y1, 1.0)
+            foot = (x1 + x2) / 2.0
+            for j, d in enumerate(dets):
+                dx1, dy1, dx2, dy2 = d.xyxy
+                if (abs((dx1 + dx2) / 2.0 - foot) <= self._DOWN_SIDE * h
+                        and y1 + 0.5 * h <= dy2 <= y2 + self._DOWN_NEAR * h
+                        and dy1 >= y1 - self._DOWN_FAR * h
+                        and dy2 - dy1 <= h
+                        and _inside(d, people) < self._INSIDE):
+                    reach.setdefault(i, []).append(j)
+                    owners.setdefault(j, []).append(i)
+        return [(missing[i], dets[js[0]]) for i, js in reach.items()
+                if len(js) == 1 and len(owners[js[0]]) == 1]
 
     def _persistent(self, weak: list[STrack], people: list[STrack],
                     now: float) -> list[STrack]:
