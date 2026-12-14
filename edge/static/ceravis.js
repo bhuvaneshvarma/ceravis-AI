@@ -267,9 +267,9 @@ function cvArmIdle() {
       if (el) {
         el.hidden = left > 3600;                       // a long limit shows its last hour only
         const h = Math.floor(left / 3600), m = Math.floor(left % 3600 / 60), sec = left % 60;
-        el.textContent = "Auto sign-out " + (h ? `${h}:${String(m).padStart(2, "0")}` : m)
-                       + `:${String(sec).padStart(2, "0")}`;
-        el.classList.toggle("warn", left <= 60);
+        el.querySelector(".st-time").textContent = (h ? `${h}:${String(m).padStart(2, "0")}` : m)
+                                                 + `:${String(sec).padStart(2, "0")}`;
+        el.classList.toggle("warn", left <= 120);
       }
       setTimeout(tick, 1000);
     };
@@ -310,8 +310,11 @@ function renderNav(active) {
     ["cameras.html",   "Cameras",    NAV_ICONS.cam],
     ["zones.html",     "Zones",      NAV_ICONS.zones],
   ];
+  // Setup shows only while a new care recipient's setup is open (cvProfile
+  // reveals it from the account's setupDone) — or on the Setup page itself.
   const nav = items.map(([href, label, icon]) =>
-    `<a href="${href}" class="side-item ${active === href ? "active" : ""}" title="${label}">${icon}<span>${label}</span></a>`
+    `<a href="${href}" class="side-item ${active === href ? "active" : ""}" title="${label}"${
+      href === "setup.html" && active !== href ? " hidden" : ""}>${icon}<span>${label}</span></a>`
   ).join("");
   const aside = document.createElement("aside");
   aside.className = "sidebar";
@@ -337,7 +340,10 @@ function renderNav(active) {
     </button>
     <div class="app-eyebrow">Edge Console</div>
     <div class="spacer"></div>
-    <span class="session-timer" id="cv-session" hidden></span>
+    <span class="session-timer" id="cv-session" hidden title="Signs this browser out after this long without activity">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>
+      <span class="st-label">Auto sign-out</span><b class="st-time"></b>
+    </span>
     <span class="clock" id="cv-clock"></span>
     <div class="cv-profile" id="cv-profile" hidden></div>`;
 
@@ -430,6 +436,8 @@ async function cvProfile(root) {
   try { a = await api("/api/v1/account"); } catch (_) { return; }
   const u = a && a.user;
   if (!u) return;
+  const setupLink = document.querySelector('.side-nav a[href="setup.html"]');
+  if (setupLink && a.setupDone === false) setupLink.hidden = false;
   const name = [u.firstName, u.lastName].filter(Boolean).join(" ") || u.email || "Care recipient";
   root.innerHTML = `
     <button type="button" class="cv-avatar-btn" aria-haspopup="menu" aria-expanded="false">
@@ -438,13 +446,11 @@ async function cvProfile(root) {
     </button>
     <div class="cv-menu" role="menu" hidden>
       <div class="cv-menu-head">
-        <span class="cv-avatar lg"></span>
+        <span class="cv-avatar-wrap"><span class="cv-avatar lg"></span><span class="cv-online" title="Care recipient on this device"></span></span>
         <div class="cv-menu-who"><div class="cv-menu-name"></div><div class="cv-menu-sub"></div></div>
       </div>
-      <div class="cv-menu-tag"><span class="dev-dot"></span>Care recipient on this device</div>
       <dl class="cv-menu-rows"></dl>
       <div class="cv-menu-sep"></div>
-      <a class="cv-menu-item" role="menuitem" href="setup.html">${NAV_ICONS.person}<span>Care recipient details</span></a>
       <button type="button" class="cv-menu-item danger" role="menuitem" data-m="remove">${NAV_ICONS.removeUser}<span>Remove care recipient</span></button>
       <div class="cv-menu-sep"></div>
       <button type="button" class="cv-menu-item" role="menuitem" data-m="out">${NAV_ICONS.signout}<span>Sign out</span></button>
@@ -454,9 +460,10 @@ async function cvProfile(root) {
   btn.title = name;
   btn.setAttribute("aria-label", `Care recipient: ${name}`);
   root.querySelector(".cv-menu-name").textContent = name;
-  root.querySelector(".cv-menu-sub").textContent = u.email || "";
+  const sub = root.querySelector(".cv-menu-sub");
+  sub.textContent = sub.title = u.email || "";
   const rows = root.querySelector(".cv-menu-rows");
-  [["Mobile", u.phone], ["Gender", prettyValue(u.gender)], ["Tier", prettyValue(u.tier)],
+  [["Mobile", u.phone || "—"], ["Gender", prettyValue(u.gender)], ["Tier", prettyValue(u.tier)],
    ["Device ID", a.device_id]].forEach(([k, v]) => {
     if (!v) return;
     const dt = document.createElement("dt"), dd = document.createElement("dd");
@@ -491,7 +498,7 @@ function cvRemoveRecipient(email) {
     <div class="cv-dialog rm-dialog" role="dialog" aria-modal="true" aria-labelledby="rm-title">
       <div class="rm-ic" aria-hidden="true">${NAV_ICONS.removeUser}</div>
       <div class="cv-dialog-title" id="rm-title">Remove care recipient</div>
-      <div class="rm-warn">Permanently deletes all care recipient data on this device and signs you out.</div>
+      <div class="rm-warn">Permanently deletes all care recipient data on this device, releases its cameras from them and signs you out.</div>
       <div class="cv-dialog-msg rm-to"></div>
       <div class="otp-boxes rm-otp">${'<input maxlength="1" inputmode="numeric" aria-label="Code digit" />'.repeat(5)}</div>
       <div class="rm-msg" aria-live="polite"></div>

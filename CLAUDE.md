@@ -52,6 +52,13 @@ its `system_alerts_enabled` / `system_blind_secs` settings on request.
   for a new email to an assigned device, unless it is the same user whose
   email changed (it checks by deviceId); then the edge signs them in once
   userDetails names the same person and account.json takes the new email.
+- Setup is shown only while a new care recipient's setup is open: their first
+  sign-in writes `setupDone: false` to account.json, the wizard's Finish
+  (`POST /api/v1/account/setup-done`) sets it true; after that the menu hides
+  Setup and `setup.html` opens the Live Wall. The care recipient's details and
+  "Remove care recipient" are in the header's profile menu (initials, top
+  right) on every page. A removal erases account.json: Setup returns for the
+  next one. An account without the mark counts as set up.
 - The bench's own consoles (`edge/static/ui-testing/`: monitor, recordings)
   are NOT in git (ignored) and never in a release: they live on the bench only,
   behind the same sign-in. A `dev_update.sh` pull leaves them alone.
@@ -301,12 +308,19 @@ Pages under `edge/static` need no restart at all (served from disk).
   recipient is recognised by email, and refused while one is held. Java still to do: drop `ceravisUserId` and
   `deviceToken` from the verifyOtp / userDetails replies and the ids from its
   request objects; later remove the old X-API-Key path.
-- **Removing the care recipient** (Setup header, top right): sendOtp to their
-  email → verifyOtp → `POST /v1/ai/unassignDevice {email, deviceId}` → the
-  account leaves, every browser is signed out, the service restarts and erases
-  their data; their logs move to `<data>/logs/earlier_recipients/<when>/`.
-  Nothing changes unless the code AND the unassign succeed. The device key,
-  cameras and fleet enrollment stay; `seal.sh` removes the key.
+- **Removing the care recipient** (the header's profile menu, or Setup's
+  button while it is open): sendOtp to their email → verifyOtp → the device's
+  cameras deleted from them on the app server (`PUT /v1/ai/cameras/delete
+  {room}`, one per room, owner 2026-12-14 — while still assigned, so the next
+  care recipient can be given them) → `POST /v1/ai/unassignDevice {email,
+  deviceId}` → the account leaves, every browser is signed out, the service
+  restarts and erases their data; their logs move to
+  `<data>/logs/earlier_recipients/<when>/`. Nothing changes unless the code,
+  the camera deletes AND the unassign succeed (a camera the server refuses —
+  it never had it — counts as gone; a server not reached stops it and the
+  cameras already deleted are sent back with saveCamera). On the device the
+  key, cameras and fleet enrollment stay; the next care recipient's Setup sends
+  the cameras again; `seal.sh` removes the key.
 - A device signed in before signing existed has no `edge_api.key`: it must
   sign in once (with the API key) before its uploads go out (they stay queued;
   `/system/status` says so).

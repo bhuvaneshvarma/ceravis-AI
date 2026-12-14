@@ -18,8 +18,8 @@ Covered:
   the routes: remove-recipient needs the code AND the app server's unassign;
   then it clears the account at once, marks the rest, queues the restart;
   wiring: main.py finishes a removal before the pipeline opens a file; ONE
-  removal dialog (ceravis.js), opened from Setup's header button and from the
-  header's profile menu on every page.
+  removal dialog (ceravis.js), opened from the header's profile menu on every
+  page and, while Setup is open, from its header button.
 
     python tests/test_recipient_reset.py
 """
@@ -138,6 +138,7 @@ account_routes.verify_otp = lambda email, otp: (asked.append(("verifyOtp", email
                                                 ((True, None, {}) if otp == "24680"
                                                  else (False, "Invalid OTP", None)))
 account_routes.unassign_device = lambda email: asked.append(("unassignDevice", email)) or (True, None)
+account_routes._free_cameras = lambda: (asked.append(("cameras/delete", "all")) or (True, "", []))
 tasks = BackgroundTasks()
 r = account_routes.remove_recipient(account_routes.RemoveRecipientRequest(), req, tasks)
 check("without a code nothing happens, nothing is asked",
@@ -150,10 +151,11 @@ check("a wrong code: nothing happens, the app server is not asked to unassign",
 old_a, old_b = sessions.issue("old@example.com"), sessions.issue("carer@example.com")
 r = account_routes.remove_recipient(account_routes.RemoveRecipientRequest(otp="24680"),
                                     req, tasks)
-check("the code, then the app server's unassign: the account goes at once, the rest is "
-      "marked (with whose it was), the restart queued",
+check("the code, the cameras released on the app server, then its unassign: the account "
+      "goes at once, the rest is marked (with whose it was), the restart queued",
       r["removed"] is True and r["restarting"] is True
-      and asked[-2:] == [("verifyOtp", "old@example.com"), ("unassignDevice", "old@example.com")]
+      and asked[-3:] == [("verifyOtp", "old@example.com"), ("cameras/delete", "all"),
+                         ("unassignDevice", "old@example.com")]
       and rr.pending()["earlier"]["email"] == "old@example.com"
       and "ceravisUserId" not in rr.pending()["earlier"]
       and not (D / "account.json").exists() and rr.pending() is not None
@@ -244,7 +246,7 @@ check("ONE removal dialog: it asks for the emailed code, then waits out the rest
       "function cvRemoveRecipient(" in shared and "/api/v1/account/remove-recipient/code" in shared
       and "cvOtpBoxes(" in shared and "cvWaitForRestart(" in shared
       and shared.count("/api/v1/account/remove-recipient\"") == 1)
-check("...opened from Setup's header button and from the header's profile menu",
+check("...opened from the header's profile menu and Setup's header button",
       'class="ph-actions"' in setup and "cvRemoveRecipient(ACCOUNT.user" in setup
       and "remove-recipient" not in setup and "cvRemoveRecipient(u.email)" in shared)
 check("the profile menu sets every value from the server as text, never HTML",

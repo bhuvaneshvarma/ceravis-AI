@@ -7,7 +7,7 @@ import threading
 import time
 from collections import deque
 
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel
 
 from common.device_identity import identity
@@ -18,6 +18,7 @@ from config.camera_config import CameraConfig
 from maintenance import recipient_reset
 from integration.ceravis_api import (
     CeravisApiError,
+    delete_camera as cloud_delete_camera,
     get_user_details,
     is_configured,
     room_to_enum,
@@ -39,7 +40,8 @@ _BOOTED_AT = time.time()
 # is handed to someone else only after Setup's "Remove care recipient" (their
 # code + the app server's unassign).
 ANOTHER_RECIPIENT = ("This device is set up for another care recipient. Remove them "
-                     "first (Setup, Remove care recipient), then sign in with the new email.")
+                     "first (the profile menu, top right: Remove care recipient), then sign in "
+                     "with the new email.")
 
 
 def _keep_tunnel_keyed(background_tasks: BackgroundTasks) -> tuple[bool, dict | None]:
@@ -365,7 +367,9 @@ def verify(req: VerifyRequest, request: Request, background_tasks: BackgroundTas
     if not user:
         return {"verified": False,
                 "reason": "No CERAVIS account found for this email"}
-    account = _account_from(user, email, req.phone)
+    # setupDone: false until the Setup wizard's Finish — the console shows
+    # Setup only until then (a new care recipient's first sign-in only).
+    account = {**_account_from(user, email, req.phone), "setupDone": False}
     account_config.save(account)
     logger.info("account verified (fresh): %s", account["email"])
     return _signed_in(account, background_tasks, fresh=True)
@@ -404,13 +408,63 @@ class RemoveRecipientRequest(BaseModel):
     otp: str = ""
 
 
+def _free_cameras() -> tuple[bool, str, list[str]]:
+    """Delete this device's cameras from the care recipient on the app server
+    (PUT /v1/ai/cameras/delete, one call per room), so the next care recipient
+    can be given them. Runs while the device is still assigned: after
+    unassignDevice the server no longer knows whose cameras they are. The
+    cameras stay on the device; the next care recipient's Setup sends them
+    again (saveCamera).
+
+    A camera the server refuses (4xx: e.g. it never had it) is already gone and
+    logged; a server that cannot be reached or fails (no answer, 5xx) stops
+    the removal; the cameras it had already deleted are sent back (saveCamera)
+    so the care recipient keeps them all. Returns (ok, reason, rooms freed)."""
+    try:
+        cams = CameraConfig().get_all()
+    except Exception as exc:                    # noqa: BLE001 — an unreadable list frees nothing
+        logger.warning("care recipient removal: the camera list cannot be read (%s) — no "
+                       "camera deleted on the app server", exc)
+        cams = []
+    rooms = sorted({room_to_enum(c.room_name) for c in cams})
+    freed = []
+    for room in rooms:
+        try:
+            cloud_delete_camera(room)
+            freed.append(room)
+        except CeravisApiError as exc:
+            if exc.status is None or exc.status >= 500:
+                logger.warning("care recipient removal stopped: camera %s not deleted "
+                               "on the app server: %s", room, exc)
+                _restore_cameras([c for c in cams if room_to_enum(c.room_name) in freed])
+                return False, _login_error(exc), []
+            logger.warning("camera %s: the app server refused its delete (taken as "
+                           "already gone): %s", room, exc)
+    return True, "", freed
+
+
+def _restore_cameras(cams: list) -> None:
+    """A stopped removal: send back the cameras it had deleted (best effort)."""
+    if not cams:
+        return
+    try:
+        save_cameras([_cloud_camera(c) for c in cams])
+        logger.info("removal stopped: %d camera(s) sent back to the app server", len(cams))
+    except Exception as exc:                    # noqa: BLE001 — best effort, never fails the answer
+        logger.warning("removal stopped: %d camera(s) could not be sent back (%s) — "
+                       "the next Setup or the Cameras page sends them again", len(cams), exc)
+
+
 @router.post("/remove-recipient")
 def remove_recipient(req: RemoveRecipientRequest, request: Request,
                      background_tasks: BackgroundTasks):
     """Step 2: the code checks out, the app server unassigns the device, then
     the care recipient leaves it — the account at once (every browser signed
-    out), the rest when the service restarts. Cameras, the fleet enrollment,
-    the device's key and settings stay. `codeUsed` = ask for a new code."""
+    out), the rest when the service restarts. Before the unassign, the
+    device's cameras are deleted from the care recipient on the app server
+    (_free_cameras) so the next one can be given them; on the device the
+    cameras, the fleet enrollment, the key and settings stay. `codeUsed` = ask
+    for a new code."""
     acct = account_config.get()
     email = (acct.get("email") or "").strip()
     if not email:
@@ -427,6 +481,11 @@ def remove_recipient(req: RemoveRecipientRequest, request: Request,
         code_limits.checked(email, ok)
         if ok:
             code_used = True
+            ok, reason, freed = _free_cameras()
+            if freed:
+                logger.info("cameras deleted on the app server for %s: %s",
+                            email, ", ".join(freed))
+        if ok:
             ok, reason = unassign_device(email)
     except CeravisApiError as exc:
         logger.warning("care recipient removal stopped for %s: %s", email, exc)
@@ -482,6 +541,25 @@ def sync_cameras(camera_id: str | None = None):
     return {"synced": True, "count": len(cameras), "cameras": cameras, "server": result}
 
 
+def setup_done(acct: dict) -> bool:
+    """Setup is finished unless a new care recipient's sign-in marked it open
+    (an account saved before the mark existed counts as finished)."""
+    return acct.get("setupDone") is not False
+
+
+@router.post("/setup-done")
+def finish_setup() -> dict:
+    """The Setup wizard's Finish: from now on the console hides Setup, until
+    the care recipient is removed (account.json goes with them)."""
+    acct = account_config.get()
+    if not acct.get("email"):
+        raise HTTPException(409, _NO_RECIPIENT)
+    if not setup_done(acct):
+        account_config.save({**acct, "setupDone": True})
+        logger.info("setup finished for %s", acct.get("email"))
+    return {"setupDone": True}
+
+
 @router.get("")
 def get_account(request: Request):
     """Return the stored verified account (so the wizard can resume) plus
@@ -511,6 +589,7 @@ def get_account(request: Request):
         "device_id": identity().name,           # what the screens show
         "edge_id": effective_edge_id(),         # routing only (live paths), never shown
         "configured": is_configured(),
+        "setupDone": setup_done(acct),
         "remote": provisioning_report(),
         "bootedAt": _BOOTED_AT,
     }

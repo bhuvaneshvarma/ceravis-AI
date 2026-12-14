@@ -33,12 +33,32 @@ phase is listed here by its code as it lands.
   `ai/stillness`, and the per-camera GET / PUT / status / frame / time.
   Test: `tests/test_api_auth.py`, `tests/test_login_otp.py`,
   `tests/test_recipient_reset.py`, `tests/test_access_tokens.py`.
-- **3B — the header shows who the device serves.** The care recipient's
-  initials (first and last name) beside the clock (the "Edge device" badge is
-  gone) open a menu: their name,
-  email, mobile, gender, tier and the device ID, "Care recipient details"
-  (Setup, step 1), "Remove care recipient" (the same code-confirmed dialog as
-  Setup's button) and "Sign out".
+- **3B — the header shows who the device serves; Setup only while it is open.**
+  The care recipient's initials (first and last name) beside the clock (the
+  "Edge device" badge is gone) open a menu: their name, email, mobile, gender,
+  tier and the device ID, "Remove care recipient" (the same code-confirmed
+  dialog as Setup's button) and "Sign out". Setup is shown only while a new
+  care recipient's setup is open: their first sign-in marks it open
+  (`setupDone` false in account.json), the wizard's Finish closes it
+  (`POST /api/v1/account/setup-done`), and from then on the menu hides Setup
+  and `setup.html` opens the Live Wall. Removing the care recipient erases
+  account.json, so the next one starts with Setup again; a device set up before
+  the mark counts as finished.
+- **3B — removing the care recipient releases the cameras.** After the code,
+  and before `unassignDevice`, each of the device's rooms is deleted from the
+  care recipient on the app server (`PUT /v1/ai/cameras/delete`), so the next
+  care recipient can be given the cameras (their Setup sends them again). A
+  camera the server never had does not hold the removal back; a server that
+  cannot be reached stops it, nothing is removed, and the cameras already
+  deleted are sent back. Test: `tests/test_login_otp.py` (8).
+- **3B — the sign-in page and the header, finished.** The sign-in card's left
+  half is the Edge AI picture (`login-edge-ai.webp`, 71 KB: the device, its
+  links to the cloud, the cameras and care, on a clean light canvas) with the
+  real Ceravis wordmark and "EDGE AI" in its corner; the old hero, headline
+  and duplicate logo are gone (their files kept). The header's auto sign-out
+  is a pill with a clock (red, softly pulsing, in its last two minutes). The
+  profile menu: the care recipient's avatar (a green dot), name and email in
+  one card, then mobile ("—" when none), gender, tier and device ID.
 - **4G — the central server's edge_id is final.** The edge_id the central server's
   agent delivers after the install (`setup/install_central_agent.sh` marks when
   it starts) is SETTLED by `setup/sync_edge_id.sh`: `/etc/ceravis/edge_id.settled`

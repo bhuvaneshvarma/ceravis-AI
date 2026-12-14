@@ -121,6 +121,10 @@ let camPanel = null, zonePanel = null;
 async function initSetup() {
   try {
     const a = await api("/api/v1/account");
+    // Setup is finished: its details and removal live in the header's profile
+    // menu, cameras and zones on their own pages — Setup returns only for the
+    // next care recipient.
+    if (a && a.user && a.setupDone !== false) { location.replace("live.html"); return; }
     if (a && a.user) { ACCOUNT.verified = !!a.verified; ACCOUNT.user = a.user; }
     if (a) ACCOUNT.device_id = a.device_id || "";
   } catch (_) {}
@@ -171,7 +175,10 @@ document.getElementById("w-back").onclick = () => show(step - 1);
 document.getElementById("w-next").onclick = async () => {
   if (step === 2 && camPanel) await camPanel.syncCameras();   // saveCamera + top-right popup
   if (step === 3 && zonePanel) await zonePanel.finalize();
-  if (step === STEPS.length) { location.href = "live.html"; return; }
+  if (step === STEPS.length) {
+    try { await api("/api/v1/account/setup-done", { method: "POST" }); } catch (_) {}
+    location.href = "live.html"; return;
+  }
   show(step + 1);
 };
 

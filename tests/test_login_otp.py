@@ -32,7 +32,8 @@ Checked, against a stand-in HTTP session (no network):
      refused on an assigned device, never handed it; a lost verifyOtp reply never locks the
      device out; a forged, unsigned or altered reply never acted on; a device
      that lost its key cannot fall back to the API key;
-  8. removing the care recipient: a code to their email, then unassignDevice;
+  8. removing the care recipient: a code to their email, the device's cameras
+     deleted from them on the app server (one per room), then unassignDevice;
      nothing changes on the device unless both succeed; the device keeps its
      key, and the next care recipient signs in with it.
 
@@ -288,6 +289,28 @@ check("...while the reply and every route use the FMS edge_id",
       r["edgeId"] == "ce7k2m9xq4w8n3", str(r.get("edgeId")))
 check("...and the account answer carries this process's boot time (a removal waits on it)",
       account_routes.get_account(_LOCAL)["bootedAt"] == account_routes._BOOTED_AT)
+check("a new care recipient's first sign-in opens Setup (setupDone false)",
+      saved.get("setupDone") is False and acct["setupDone"] is False, str(saved))
+check("Setup's Finish closes it, and it stays closed",
+      account_routes.finish_setup() == {"setupDone": True}
+      and account_routes.account_config.get()["setupDone"] is True
+      and account_routes.get_account(_LOCAL)["setupDone"] is True
+      and account_routes.finish_setup() == {"setupDone": True})
+account_routes.account_config = _Account(dict(STORED))
+check("an account saved before the mark existed counts as set up (Setup stays hidden)",
+      account_routes.get_account(_LOCAL)["setupDone"] is True)
+account_routes.account_config = _Account({})
+try:
+    account_routes.finish_setup(); _fin = None
+except Exception as exc:                                  # HTTPException 409
+    _fin = getattr(exc, "status_code", None)
+check("no care recipient: nothing to finish (409)", _fin == 409, str(_fin))
+_pages = {n: (ROOT / "edge/static" / n).read_text(encoding="utf-8") for n in ("setup.html", "ceravis.js")}
+check("Setup leaves for the Live Wall once finished; its Finish marks it; the nav shows it only while open",
+      'a.setupDone !== false) { location.replace("live.html")' in _pages["setup.html"]
+      and '"/api/v1/account/setup-done"' in _pages["setup.html"]
+      and 'a.setupDone === false) setupLink.hidden = false' in _pages["ceravis.js"]
+      and 'href="setup.html">${NAV_ICONS.person}' not in _pages["ceravis.js"])
 account_routes.account_config = _Account({})
 r, tasks, calls = _login(None)
 check("...and a new device without one falls back to userDetails",
@@ -920,12 +943,49 @@ check("a removal code while the server sends a randomId anyway: ignored, nothing
       "removal is checked with the device's own key",
       r["sent"] is True and ceravis_api._pending_key("care@example.com") is None
       and APP.pending[DEVICE]["next_key"] != _key() == key_before, str(r))
+# The device's cameras, deleted from the care recipient on the app server
+# before the unassign (PUT cameras/delete, one per room).
+_real_cams, _real_cloud_delete = account_routes.CameraConfig, account_routes.cloud_delete_camera
+account_routes.CameraConfig = lambda: SimpleNamespace(get_all=lambda: [
+    SimpleNamespace(room_name="Living Room"), SimpleNamespace(room_name="Lounge"),
+    SimpleNamespace(room_name="living room")])
+_cam_fail = {}
+def _fake_cloud_delete(room):
+    APP.calls.append(("cameras/delete", room))
+    if room in _cam_fail:
+        raise ceravis_api.CeravisApiError("camera delete failed", status=_cam_fail[room])
+    return True
+account_routes.cloud_delete_camera = _fake_cloud_delete
+_real_save_cams, _resent = account_routes.save_cameras, []
+_real_cloud_cam = account_routes._cloud_camera
+account_routes._cloud_camera = lambda c: {"room": account_routes.room_to_enum(c.room_name)}
+account_routes.save_cameras = lambda cams: _resent.append([c.get("room") for c in cams])
+account_routes.remove_recipient_code()
+_cam_fail["LOUNGE"] = None                                 # the app server cannot be reached
+r, tasks = _remove(APP.pending[DEVICE]["otp"])
+check("a camera delete that cannot reach the app server: NOTHING removed, nothing unassigned, "
+      "a new code asked for",
+      r["removed"] is False and r["codeUsed"] is True and not tasks and not marks
+      and "Nothing was removed" in r["reason"]
+      and ("unassignDevice", "device key") not in APP.calls[-3:]
+      and account_routes.account_config.get().get("email") == "care@example.com"
+      and APP.patient[DEVICE] == 5012, f"{r} {APP.calls[-4:]}")
+check("...and the camera it had already deleted is sent back (saveCamera), so the care "
+      "recipient keeps every camera", len(_resent) == 1 and len(_resent[0]) == 2, str(_resent))
+_cam_fail["LOUNGE"] = 404                                  # the server never had it
 account_routes.remove_recipient_code()
 r, tasks = _remove(APP.pending[DEVICE]["otp"])
-check("the right code: unassignDevice signed with the device key, the server lets the device go",
+check("the right code: each room's camera deleted on the app server ONCE, then unassignDevice "
+      "signed with the device key, the server lets the device go",
       r["removed"] is True and r["restarting"] is True
-      and APP.calls[-2:] == [("verifyOtp", "ok"), ("unassignDevice", "device key")]
-      and APP.patient[DEVICE] is None, f"{r} {APP.calls[-3:]}")
+      and APP.calls[-4:] == [("verifyOtp", "ok"), ("cameras/delete", "LIVING_ROOM"),
+                             ("cameras/delete", "LOUNGE"), ("unassignDevice", "device key")]
+      and APP.patient[DEVICE] is None, f"{r} {APP.calls[-5:]}")
+check("...a camera the server refuses (it never had it) does not hold the removal back",
+      _cam_fail == {"LOUNGE": 404})
+account_routes.CameraConfig, account_routes.cloud_delete_camera = _real_cams, _real_cloud_delete
+account_routes.save_cameras = _real_save_cams
+account_routes._cloud_camera = _real_cloud_cam
 check("...the account leaves at once, the rest is marked for the restart (logs set apart "
       "under the earlier recipient), the restart queued",
       account_routes.account_config.get() == {} and tasks == ["restart_soon"]
