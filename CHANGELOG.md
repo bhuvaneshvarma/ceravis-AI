@@ -52,7 +52,7 @@ phase is listed here by its code as it lands.
   cannot be reached stops it, nothing is removed, and the cameras already
   deleted are sent back. Test: `tests/test_login_otp.py` (8).
 - **3B — the sign-in page and the header, finished.** The sign-in card's left
-  half is the Edge AI picture (`login-edge-ai.webp`, 133 KB: the Ceravis |
+  half is the Edge AI picture (`login-edge-ai.webp`, 134 KB, its power light brightened: the Ceravis |
   EDGE AI header, the device with its antennas, its links to the cloud, the
   cameras and care) across the full width, and beneath it, never over it, the
   "Healthcare Management, Reimagined." headline and its line; the old logo
