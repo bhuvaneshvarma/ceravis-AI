@@ -4,20 +4,7 @@
     de.classList.add("cv-shell");
     if (localStorage.getItem("cv-sidebar-collapsed") === "1")
       de.classList.add("cv-shell-collapsed");
-
-    var s = JSON.parse(localStorage.getItem("cv-session") || "null");
-    var authed = !!(s && s.ts);
-    var onLogin = /login\.html$/.test(location.pathname);
-    // Pages anyone may open: the sign-in page itself, the first-run setup
-    // status screen and the standalone diagnostics console. (The diagnostics
-    // console's data still needs a signed-in browser — the server decides.)
-    var ungated = /(?:login|monitor|welcome)\.html$/.test(location.pathname);
-    if (authed) {
-      de.classList.add("cv-authed");
-      if (onLogin) location.replace("live.html");
-    } else if (!ungated) {
-      location.replace("login.html");
-    }
+    localStorage.removeItem("cv-session");     // an older version's note: unused now
   } catch (e) {}
 })();
 
@@ -25,15 +12,18 @@
   var m = location.pathname.match(/^(\/[^/]+)\/ui(?:\/|$)/);
   var PREFIX = (m && m[1]) || "";
   window.CERAVIS_PREFIX = PREFIX;
-  // The server is the authority on sign-in (api/auth): when its sign-in gate
-  // answers 401 {signin: true} the browser's own note is stale — drop it and go
-  // to the sign-in page. Any other 401 (a wrong reboot password, a cloud check)
-  // is the page's own business and signs nobody out.
+  // The sign-in page, wherever a page sits (the same /<edge_id> through the tunnel).
+  window.CERAVIS_LOGIN = PREFIX + "/ui/login.html";
+  // The SERVER decides who is signed in (api/auth): a page opens only for a
+  // signed-in browser, and when its gate answers 401 {signin: true} this
+  // browser's session has ended (idle, another sign-in, a removal) — go to the
+  // sign-in page, with the reason when the server gives one. Any other 401 (a
+  // wrong reboot password, a cloud check) is the page's own business.
   var signInPage = /(?:login|welcome)\.html$/.test(location.pathname);
 
   function signedOut(r) {
-    return r.clone().json().then(function (b) { return !!(b && b.signin === true); },
-                                 function () { return false; });
+    return r.clone().json().then(function (b) { return b && b.signin === true ? b : null; },
+                                 function () { return null; });
   }
 
   function needs(p) {
@@ -49,8 +39,8 @@
       if (r.status !== 401 || signInPage) return r;
       return signedOut(r).then(function (out) {
         if (out) {
-          try { localStorage.removeItem("cv-session"); } catch (e) {}
-          location.replace("login.html");
+          try { if (out.reason) sessionStorage.setItem("cv-signout-reason", out.reason); } catch (e) {}
+          location.replace(window.CERAVIS_LOGIN);
         }
         return r;
       });

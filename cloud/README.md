@@ -175,9 +175,9 @@ internally, so it serves both forms.)
 
 - **Console pages (`/<edge_id>/ui/*`)** — gated by the app's OWN login: every
   page requires the family's CERAVIS email + one-time-code sign-in (`login.html`,
-  held as a per-browser session); unauthenticated pages redirect to it. There is
-  **no** Caddy Basic-Auth / admin password anymore. The only ungated pages are
-  the removable diagnostics consoles under `/ui/ui-testing/`.
+  held as a session cookie the device checks); a page asked for without one is
+  redirected to it. There is **no** Caddy Basic-Auth / admin password anymore.
+  Only the login page and the first-run status page (`welcome.html`) are public.
 - **API (`/<edge_id>/api/*`)** — **no** Basic Auth, so the app server calls it
   freely. Instead each control request (PTZ, recording playback) must carry this
   device's `edgeId`, and the edge verifies it **matches** the provisioned value

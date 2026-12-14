@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 
-from api.auth import signed_in
+from api.auth import signed_in as browser_signed_in
 from api.control_auth import FLEET_EDGE_KEY
 from common import hotspot
 from common.device_identity import identity
@@ -143,7 +143,7 @@ def _checks(request: Request, hs_ssid: str, hs_on: bool) -> list[dict]:
 @router.get("/state")
 def setup_state(request: Request) -> dict:
     done = commissioned()
-    if done and not signed_in(request):
+    if done and not browser_signed_in(request):
         return {"commissioned": True}
     ident = identity()
     hs_ssid = hotspot.configured_ssid()                  # asked once per answer

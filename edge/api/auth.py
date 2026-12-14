@@ -1,5 +1,6 @@
 """
-Who may call this device's API — enforced on the SERVER, for every request.
+Who may call this device's API and open its pages — enforced on the SERVER, for
+every request.
 
 Before this, the email + one-time-code sign-in existed only in the browser (a
 note in localStorage), and the API answered anyone who could reach it: on the
@@ -18,26 +19,32 @@ the URL. Now one gate in front of every /api route decides, closed by default:
                            (api/control_auth.media_auth): from this device
                            itself only, never through the tunnel or the LAN;
   * the PUBLIC routes    — the sign-in endpoints themselves, the health check,
-                           the session check and the first-run setup status;
-  * the TESTING reads    — only with UI_TESTING_OPEN (a bench's systemd drop-in,
-                           off by default): what the /ui/ui-testing consoles
-                           read, on the LAN and through the tunnel — and the
-                           AI switch, from any network;
-  * the AI SWITCH        — on any device, from its own LAN or hotspot.
+                           the session check and the first-run setup status.
 
 Everything else gets 401. A new route is protected without anyone remembering
-to protect it.
+to protect it. No device opens anything more than this — not the bench either
+(owner, 2026-12-14: what only a bench needs never lives in the code).
+
+The PAGES under /ui are gated the same way: a page (.html, or a folder) opens
+only for a signed-in browser — the sign-in page and the first-run status screen
+(_PUBLIC_PAGES) excepted; any other page answers with a redirect to the sign-in
+page. Scripts, styles and pictures stay public (the sign-in page needs them;
+they hold no data). Pages are sent no-store, so the Back button after a
+sign-out asks the server again instead of showing a copy.
 
 The sign-in flow itself is untouched: the session is attached to the verify
 endpoint's own answer, so how the edge_id is fetched, saved and applied does not
 change at all.
 
 Sessions: a random 256-bit token in an HttpOnly, SameSite=Strict cookie, stored
-only as its SHA-256 (data/ui_sessions.json, 0600), surviving the service restart
-a care-recipient switch performs. After UI_SESSION_IDLE_MINUTES without an
-action on the page (a click, key, touch, scroll or mouse move — polling and a
-playing video are not actions), the page asks "Are you still watching?" for
-PROMPT_SECS; no answer signs the browser out (0 = never asks).
+only as its SHA-256 (data/ui_sessions.json, 0600), surviving a service restart.
+ONE sign-in at a time: a new sign-in ends every other browser's session (that
+browser is told why). A session ends after UI_SESSION_MAX_HOURS whatever
+happens, and after UI_SESSION_IDLE_MINUTES without an action on the page (a
+click, key, touch, scroll or mouse move — polling and a playing video are not
+actions): the page asks "Are you still watching?" for PROMPT_SECS; no answer
+signs the browser out (0 = never asks). Every device: 15 minutes idle, 12 hours
+at most; the bench alone sets 12 hours idle in its own systemd drop-in.
 """
 from __future__ import annotations
 
@@ -62,7 +69,6 @@ from config.settings import settings
 logger = logging.getLogger("auth")
 
 COOKIE = "ceravis_session"
-_MAX_AGE_SECS = 30 * 86400          # hard ceiling on any session, idle limit or not
 _SAVE_EVERY_SECS = 60.0             # activity bumps are written at most this often
 # The idle limit as the page and this server share it: the page asks for
 # PROMPT_SECS once the limit is reached, and reports actions at most every
@@ -75,6 +81,16 @@ REPORT_SECS = 30
 def _idle_secs() -> float:
     """No action for this long = the page asks; 0 = never."""
     return max(0.0, float(settings.ui_session_idle_minutes) * 60.0)
+
+
+def _max_age_secs() -> int:
+    """The hard ceiling on any session, idle limit or not."""
+    return max(60, int(float(settings.ui_session_max_hours) * 3600))
+
+
+# What a browser that was signed out by ANOTHER sign-in is told, for an hour.
+REPLACED = "Signed out: this console was signed in on another browser."
+_REPLACED_KEEP_SECS = 3600.0
 
 _PUBLIC = [
     ("GET", r"/api/v1/session"), ("POST", r"/api/v1/session/activity"),
@@ -100,38 +116,21 @@ _CLOUD = [
 # What a loopback caller WITHOUT the local key may still read: the health
 # surface (for a device agent) and the pipeline's own metrics
 # (an operator measuring on the device) — read-only, nothing else.
-_LOCAL_READ = [("GET", r"/api/v1/system/(status|health)"),
-               ("GET", r"/api/v1/metrics(/(system|pipelines|postures))?")]
-# BENCH / TEST DEVICES ONLY (UI_TESTING_OPEN): the reads the /ui/ui-testing
-# consoles — recordings.html, monitor.html (its AI switch's state too) — make,
-# open without a session, on the LAN and through the tunnel. Reads only, with
-# ONE change: switching the AI on and off (below). No other screen. The
-# camera list then leaves the credentials out (api/camera_routes). Their
-# recordings, snapshot and talk-back calls are already _CLOUD.
-_TESTING = [("GET", r"/api/v1/cameras(/status)?"),
-            ("GET", r"/api/v1/system/status"),
-            ("GET", r"/api/v1/(ai|recordings)/state"),
-            ("GET", r"/api/v1/ai/switch"),
-            ("GET", r"/api/v1/cloud/activity"),
-            ("GET", r"/api/v1/logs/(incoming|mediamtx|viewers|playback)")]
+_LOCAL_READ = [("GET", r"/api/v1/system/(status|health)")]
 _PUBLIC_RE = [(m, re.compile(p + r"/?")) for m, p in _PUBLIC]
-_TESTING_RE = [(m, re.compile(p + r"/?")) for m, p in _TESTING]
 _LOCAL_READ_RE = [(m, re.compile(p + r"/?")) for m, p in _LOCAL_READ]
 _CLOUD_RE = [(m, re.compile(p + r"/?")) for m, p in _CLOUD]
 # MediaMTX's question "may this viewer watch?" (authHTTPAddress) — it comes from
 # this device itself; _loopback already refuses a tunnel or LAN caller.
 _MEDIA_HOOK_RE = [("POST", re.compile(r"/api/v1/media/auth/?"))]
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
-# The AI switch opens WITHOUT a sign-in to someone on one of this device's own
-# networks — the home's / office's LAN or the camera hotspot (owner, 2026-11-30:
-# a busy office switches it off and on). Through the tunnel (a phone on mobile
-# data) it still needs a sign-in: a carrier's public address is shared by many
-# strangers and changes, so it can never be trusted.
-# BENCH / TEST DEVICES ONLY (UI_TESTING_OPEN): the AI switch opens with no
-# sign-in from ANY network, the tunnel too (owner, 2026-12-01: the owner works
-# from many networks and needs the switch most when a sign-in is in the way).
-# A device without the bench drop-in keeps the rule above.
-_SWITCH_OPEN_RE = [(m, re.compile(r"/api/v1/ai/switch/?")) for m in ("GET", "PUT")]
+# Pages anyone may open: the sign-in page and the first-run status screen
+# (welcome.html reads only GET /setup/state, reduced once the device is set up).
+_PUBLIC_PAGES = {"/ui/login.html", "/ui/welcome.html"}
+# What under /ui is not a page: public, it holds no data.
+# A page the sign-in page may return to: a plain relative name on this device.
+_NEXT_RE = re.compile(r"(?:[a-z0-9-]+/)?[a-z0-9-]+\.html")
+_ASSET_RE = re.compile(r".+\.(js|css|png|svg|ico|jpg|jpeg|webp|woff2?)", re.IGNORECASE)
 _SUBNETS_TTL_SECS = 60.0
 _subnets: tuple[float, list] = (0.0, [])
 
@@ -151,6 +150,9 @@ class SessionStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._sessions: dict[str, dict] = {}
+        # Digests ended by a newer sign-in -> when (memory only, an hour): what
+        # that browser is told when it next asks.
+        self._replaced: dict[str, float] = {}
         self._loaded = False
         self._dirty_since = 0.0
 
@@ -179,20 +181,35 @@ class SessionStore:
 
     def _expired(self, s: dict, now: float) -> bool:
         idle = _idle_secs()
-        return (now - s["created"] > _MAX_AGE_SECS
+        return (now - s["created"] > _max_age_secs()
                 or (idle > 0 and now - s["active"] > idle + PROMPT_SECS + REPORT_SECS))
 
     def issue(self, email: str = "") -> str:
+        """A new sign-in — the ONLY one: every other browser's session ends."""
         token = secrets.token_urlsafe(32)
         now = time.time()
         with self._lock:
             self._load()
-            self._sessions = {k: v for k, v in self._sessions.items()
-                              if not self._expired(v, now)}
-            self._sessions[_digest(token)] = {"created": now, "active": now,
-                                              "email": email}
+            self._replaced = {k: t for k, t in self._replaced.items()
+                              if now - t < _REPLACED_KEEP_SECS}
+            for k, v in self._sessions.items():
+                if not self._expired(v, now):
+                    self._replaced[k] = now
+            ended = len(self._sessions)
+            self._sessions = {_digest(token): {"created": now, "active": now,
+                                               "email": email}}
             self._save()
+        if ended:
+            logger.info("a new sign-in ended %d other session(s)", ended)
         return token
+
+    def replaced(self, token: str | None) -> bool:
+        """Was this browser signed out by a newer sign-in (within the hour)?"""
+        if not token:
+            return False
+        with self._lock:
+            t = self._replaced.get(_digest(token))
+        return t is not None and time.time() - t < _REPLACED_KEEP_SECS
 
     def check(self, token: str | None) -> dict | None:
         """The live session for this token, or None. Reading never extends it."""
@@ -234,16 +251,12 @@ class SessionStore:
             if self._sessions.pop(_digest(token), None) is not None:
                 self._save()
 
-    def revoke_all(self, keep_email: str | None = None) -> int:
-        """End every sign-in except those of `keep_email` (the care account now on
-        the device); the number ended."""
-        keep = (keep_email or "").strip().lower()
+    def revoke_all(self) -> int:
+        """End every sign-in (the care recipient left the device); the number ended."""
         with self._lock:
             self._load()
-            before = len(self._sessions)
-            self._sessions = {k: v for k, v in self._sessions.items()
-                              if keep and (v.get("email") or "").strip().lower() == keep}
-            ended = before - len(self._sessions)
+            ended = len(self._sessions)
+            self._sessions = {}
             if ended:
                 self._save()
             return ended
@@ -359,18 +372,32 @@ def _cookie_header(scope: dict, token: str, max_age: int) -> bytes:
 
 
 # ---- the gate (pure ASGI, inside the fleet-prefix strip) ---------------
+def _page(path: str) -> bool:
+    """A request under /ui for a PAGE (or a folder) rather than an asset."""
+    return (path == "/ui" or path.startswith("/ui/")) and not _ASSET_RE.fullmatch(path)
+
+
+def _no_store(send):
+    """Send a page with Cache-Control: no-store."""
+    async def wrapped(message):
+        if message["type"] == "http.response.start":
+            headers = [(k, v) for k, v in message.get("headers") or []
+                       if k.lower() != b"cache-control"]
+            message = {**message, "headers": headers + [(b"cache-control", b"no-store")]}
+        await send(message)
+    return wrapped
+
+
 class SessionGate:
     def __init__(self, app):
         self.app = app
-        if settings.ui_testing_open:
-            logger.warning("UI_TESTING_OPEN is on: the AI switch and the /ui/ui-testing consoles' reads "
-                           "(cameras, status, recordings) are open WITHOUT sign-in, on the "
-                           "LAN and through the fleet tunnel — a bench or test device only.")
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
+        if _page(path):
+            return await self._page(scope, receive, send, path)
         if not path.startswith("/api/"):
             return await self.app(scope, receive, send)
         method = scope.get("method", "GET") if scope["type"] == "http" else "GET"
@@ -380,15 +407,15 @@ class SessionGate:
                    or (_loopback(scope) and _matches(_MEDIA_HOOK_RE, method, path))
                    or _matches(_PUBLIC_RE, method, path)
                    or _matches(_CLOUD_RE, method, path)
-                   or (_matches(_SWITCH_OPEN_RE, method, path)
-                       and (settings.ui_testing_open or on_device_network(scope)))
-                   or (settings.ui_testing_open and _matches(_TESTING_RE, method, path))
                    or sessions.check(_cookie(scope)) is not None)
         if not allowed:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 4401})
                 return
-            body = b'{"detail":"Sign in required","signin":true}'
+            answer = {"detail": "Sign in required", "signin": True}
+            if sessions.replaced(_cookie(scope)):
+                answer["reason"] = REPLACED
+            body = json.dumps(answer).encode()
             await send({"type": "http.response.start", "status": 401,
                         "headers": [(b"content-type", b"application/json"),
                                     (b"content-length", str(len(body)).encode())]})
@@ -397,6 +424,26 @@ class SessionGate:
         if method == "POST" and path.rstrip("/") == "/api/v1/account/verify":
             return await self._verify(scope, receive, send)
         return await self.app(scope, receive, send)
+
+    async def _page(self, scope, receive, send, path):
+        """A page opens for a signed-in browser (or the device itself); anyone
+        else is sent to the sign-in page — the same /<edge_id> prefix through
+        the tunnel. The public pages open for everyone."""
+        if (path.casefold() in _PUBLIC_PAGES or is_local(scope)
+                or sessions.check(_cookie(scope)) is not None):
+            return await self.app(scope, receive, _no_store(send))
+        if scope["type"] != "http":
+            return
+        eid = scope.get(FLEET_EDGE_KEY)
+        dest = f"/{eid}/ui/login.html" if eid else "/ui/login.html"
+        page = path[len("/ui/"):]
+        if _NEXT_RE.fullmatch(page):             # back to this page after sign-in
+            dest += "?next=" + page
+        await send({"type": "http.response.start", "status": 302,
+                    "headers": [(b"location", dest.encode("latin-1")),
+                                (b"cache-control", b"no-store"),
+                                (b"content-length", b"0")]})
+        await send({"type": "http.response.body", "body": b""})
 
     async def _verify(self, scope, receive, send):
         """Pass the sign-in through unchanged; if it answers verified: true,
@@ -425,7 +472,7 @@ class SessionGate:
                         email = user.get("email", "") if isinstance(user, dict) else ""
                         token = sessions.issue(email)
                         headers.append((b"set-cookie",
-                                        _cookie_header(scope, token, _MAX_AGE_SECS)))
+                                        _cookie_header(scope, token, _max_age_secs())))
                         logger.info("signed in: %s", email or "(no email)")
                 await send({**start, "headers": headers})
                 await send({"type": "http.response.body", "body": body})
@@ -439,23 +486,27 @@ class SessionGate:
 router = APIRouter(prefix="/api/v1/session", tags=["session"])
 
 
-def _state(s: dict | None, local: bool) -> dict:
-    return {"signedIn": bool(s) or local,
-            "idleMinutes": settings.ui_session_idle_minutes,
-            "promptSecs": PROMPT_SECS, "reportSecs": REPORT_SECS,
-            "remainingSecs": remaining_secs(s) if s else None}
+def _state(request: Request, s: dict | None) -> dict:
+    local = is_local(request.scope)
+    answer = {"signedIn": bool(s) or local,
+              "idleMinutes": settings.ui_session_idle_minutes,
+              "promptSecs": PROMPT_SECS, "reportSecs": REPORT_SECS,
+              "remainingSecs": remaining_secs(s) if s else None}
+    if not answer["signedIn"] and sessions.replaced(_cookie(request.scope)):
+        answer["reason"] = REPLACED
+    return answer
 
 
 @router.get("")
 def session_state(request: Request) -> dict:
-    return _state(session_of(request), is_local(request.scope))
+    return _state(request, session_of(request))
 
 
 @router.post("/activity")
 def session_activity(request: Request) -> dict:
     """The page saw an action, or "still watching?" was answered — the idle
     clock starts over."""
-    return _state(sessions.touch(_cookie(request.scope)), is_local(request.scope))
+    return _state(request, sessions.touch(_cookie(request.scope)))
 
 
 @router.delete("")

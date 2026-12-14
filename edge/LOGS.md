@@ -24,7 +24,7 @@ The data folder is `/var/lib/ceravis` on an installed device, or
 | `mediamtx.log` | data folder | video server | the video server's own log; the monitor also shows it in plain words | 5 MB × 3 files (`.1`, `.2`): about a week |
 | `boot_state.json` | data folder | edge app | this boot's id, why the device started, whether the app stopped cleanly | — |
 | `edge_api.key` | data folder | edge app | this device's **app-server key**: signs every app-server call; made at the first confirmed sign-in, renewed at a sign-in after the device was unassigned, mode 0600 — never print it | for the device's life |
-| `earlier_recipients/<when>/` | `logs/` | edge app | the call, wire, talk-back and live viewer logs of a care recipient removed from this device (or handed over), with `recipient.json` saying whose — out of the console the next recipient sees, never sent anywhere | kept until deleted by hand |
+| `earlier_recipients/<when>/` | `logs/` | edge app | the call, wire, talk-back and live viewer logs of a care recipient removed from this device, with `recipient.json` saying whose — out of the console the next recipient sees, never sent anywhere | kept until deleted by hand |
 | `identity.json` | `/var/lib/ceravis-fleet-agent` | the old fleet agent (removed) | where an enrolled device's `edge_id` came from; `setup/sync_edge_id.sh` still reads the edge_id in it. Holds a key — never print it | until the image is sealed |
 | system journal | `journalctl` | every service | text logs: the app, frpc, NetworkManager, the kernel | 500 MB |
 
@@ -33,9 +33,9 @@ Every file in `logs/` follows one rule: past its size a file becomes `.1`,
 
 ## How to read them
 
-On a bench or test device, the monitor console shows every log live, by
-category, each call with its request and response:
-`http://<device>:8000/ui/ui-testing/monitor.html` (it reads
+On the bench, its own monitor console (kept on the bench only, never in a
+release; signed in like every page) shows every log live, by category, each
+call with its request and response: `/ui/ui-testing/monitor.html` (it reads
 `GET /api/v1/logs/{incoming|mediamtx|viewers|playback}`, the app-server call log and the
 talk-back log). Its video server card reads `mediamtx.log` in plain words
 (`GET /api/v1/logs/mediamtx?plain=1`): one event per happening — a camera

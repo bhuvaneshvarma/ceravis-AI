@@ -107,18 +107,6 @@ def cloud_activity(request: Request, limit: int = 100, direction: str | None = N
             "outbox": ob.stats() if ob is not None else None}
 
 
-@router.get("/api/v1/cloud/outbox")
-def cloud_outbox(request: Request, limit: int = 50):
-    """The upload queue itself — every job with its state, attempts and last
-    error, newest first. The detail level behind the console's queue counter,
-    for answering "what exactly is stuck, and why"."""
-    ob = getattr(request.app.state, "outbox", None)
-    if ob is None:
-        return {"available": False, "jobs": []}
-    return {"available": True, **ob.stats(),
-            "jobs": ob.recent(limit=min(int(limit), 300))}
-
-
 # =====================================================================
 # LIVE SYSTEM STATUS — the one health surface for the ceravis-status CLI
 # and the monitor. Everything here is best-effort so it also answers on a

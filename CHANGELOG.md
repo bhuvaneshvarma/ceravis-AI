@@ -9,6 +9,34 @@ Everyone is "a person": a fall by anyone on any camera alerts, with no ReID,
 no face recognition and no enrolment (they stay on `dev_ceravis1.1`). Each
 phase is listed here by its code as it lands.
 
+- **3B — the console is the device's to guard, page by page** (owner, 2026-12-14).
+  A page opens only for a signed-in browser: the device itself redirects any
+  other request to the sign-in page (the same `/<edge_id>` prefix through the
+  tunnel, back to the page asked for after the sign-in); only `login.html` and
+  `welcome.html` are public, pages are sent `no-store`. The browser's own
+  sign-in note (never expired) is gone. ONE sign-in at a time: a new one signs
+  every other browser out, and that browser's page leaves within 30 s saying
+  why. Every device signs out after 15 idle minutes and after 12 hours at most
+  (`UI_SESSION_IDLE_MINUTES=15`, `UI_SESSION_MAX_HOURS=12`); the bench alone
+  sets 12 hours idle in its own drop-in. No bench-only door left in the code:
+  `UI_TESTING_OPEN` (the testing reads and the AI switch without a sign-in,
+  also on the LAN), `LIVE_TRUSTED_MACS` and the bench consoles
+  (`edge/static/ui-testing/`, now ignored by git, kept on the bench only) are
+  gone. One care recipient per device: another email is refused ("remove them
+  first"); the same person under a new email (the app server sends them the
+  code, their details match) keeps the device and account.json takes the new
+  email; the typed-yes hand-over is removed. `GET /api/v1/setup/state` no
+  longer fails on a set-up device (a name clash). Routes no screen used are
+  removed: the hotspot page and its three routes (the hotspot itself stays,
+  `setup/install_hotspot.sh`), metrics, events, recipients, `cloud/outbox`,
+  `ai/stillness`, and the per-camera GET / PUT / status / frame / time.
+  Test: `tests/test_api_auth.py`, `tests/test_login_otp.py`,
+  `tests/test_recipient_reset.py`, `tests/test_access_tokens.py`.
+- **3B — the header shows who the device serves.** The care recipient's
+  initials (first and last name) beside the clock open a menu: their name,
+  email, mobile, gender, tier and the device ID, "Care recipient details"
+  (Setup, step 1), "Remove care recipient" (the same code-confirmed dialog as
+  Setup's button) and "Sign out".
 - **4G — the central server's edge_id is final.** The edge_id the central server's
   agent delivers after the install (`setup/install_central_agent.sh` marks when
   it starts) is SETTLED by `setup/sync_edge_id.sh`: `/etc/ceravis/edge_id.settled`

@@ -597,51 +597,18 @@ _CONSOLE_LIVE_SECS = 60
 _WHEP_PATH = re.compile(r"(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+/whep")
 
 
-def _neighbour_mac(ip: str) -> str | None:
-    """The MAC the kernel holds for a directly connected address (its ARP
-    table) — None off this device's own networks, or where it cannot be read."""
-    try:
-        with open("/proc/net/arp", encoding="ascii") as table:
-            for row in table.read().splitlines()[1:]:
-                cols = row.split()
-                if len(cols) >= 4 and cols[0] == ip:
-                    return cols[3].lower()
-    except OSError:
-        pass
-    return None
-
-
-def _trusted_laptop(scope: dict) -> str | None:
-    """BENCH ONLY (LIVE_TRUSTED_MACS): the MAC of a caller DIRECTLY on this
-    device's own network when the list names it — judged by the connection's
-    own address, never a header, never through the tunnel."""
-    from api import auth
-    trusted = {m.strip().lower().replace("-", ":")
-               for m in settings.live_trusted_macs.split(",") if m.strip()}
-    if not trusted or not auth.on_device_network(scope):
-        return None
-    mac = _neighbour_mac((scope.get("client") or ("", 0))[0])
-    return mac if mac in trusted else None
-
-
 @router.post("/token")
 def console_live_token(request: Request, body: dict = Body(default={})) -> dict:
     """A `live` token for this device's OWN signed-in console (its live wall
     plays over WebRTC, which MediaMTX checks without the console's cookie):
     `live` only, one stream start, a minute — the same rule as the app server's
-    stream token, so the player asks for a fresh one before every start. On a
-    bench, a laptop LIVE_TRUSTED_MACS names gets one too while it is on this
-    device's own network (its `sub` names the laptop). Anyone else: 403 —
-    never the gate's "sign in" 401, which would sign a page out (the AI monitor
-    opens without a sign-in on a bench); its player then starts nothing."""
+    stream token, so the player asks for a fresh one before every start.
+    Anyone else: 403; its player then starts nothing."""
     from common.device_identity import identity
     from integration.ceravis_api import _now
-    if _signed_in_here(request.scope):
-        sub = "console"
-    elif (mac := _trusted_laptop(request.scope)):
-        sub = f"laptop {mac}"
-    else:
+    if not _signed_in_here(request.scope):
         raise HTTPException(403, "sign in on this device's console first")
+    sub = "console"
     now = int(_now())
     claims = {"aud": identity().name, "act": "live", "iat": now,
               "exp": now + _CONSOLE_LIVE_SECS, "jti": secrets.token_hex(16), "sub": sub}

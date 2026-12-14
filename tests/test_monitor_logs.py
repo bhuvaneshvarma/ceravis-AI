@@ -6,10 +6,8 @@ The monitor's logs: GET /api/v1/logs/{name} and the reader behind it.
 2. the endpoint: newest first; only the allowed logs; `since` answers
    "unchanged" without reading; a line cut mid-write is skipped; limit capped;
    the video server's log comes as text lines (or, asked, as plain events)
-3. who may read it: the bench consoles (UI_TESTING_OPEN) open exactly these
-   names — nothing else
-4. the page: a card for every category, in the owner's pairs, each fed by its endpoint; the video
-   server's card reads plain or raw, filters by kind, searches
+3. who may read it: a signed-in browser only — not public, not a cloud route,
+   on every device (the bench's monitor page, kept only on the bench, signs in)
 
     python tests/test_monitor_logs.py
 """
@@ -109,48 +107,10 @@ check("any other name — a path, the wire or talk-back log — is a 404", refus
 print("\n3. who may read it")
 from api import auth                                        # noqa: E402
 
-opened = [n for n in lr._FILES if auth._matches(auth._TESTING_RE, "GET", f"/api/v1/logs/{n}")]
-check("the bench consoles may read exactly these logs",
-      opened == list(lr._FILES) and not auth._matches(auth._TESTING_RE, "GET", "/api/v1/logs/secrets")
-      and not auth._matches(auth._TESTING_RE, "POST", "/api/v1/logs/incoming"), opened)
-check("...and never without UI_TESTING_OPEN: not public, not a cloud route",
+check("a signed-in browser only: not public, not a cloud route, no testing door",
       not auth._matches(auth._PUBLIC_RE, "GET", "/api/v1/logs/incoming")
-      and not auth._matches(auth._CLOUD_RE, "GET", "/api/v1/logs/incoming"))
-
-print("\n4. the monitor page")
-page = (ROOT / "edge/static/ui-testing/monitor.html").read_text(encoding="utf-8")
-cats = ["out", "in", "video", "viewers", "talk", "playback"]      # the owner's order, 2026-12-09
-check("a card, a dot, counters and a list for every category",
-      all(f'data-cat="{c}"' in page and f'id="{c}-dot"' in page and f'id="{c}-stats"' in page
-          and f'id="{c}-log"' in page for c in cats))
-check("in pairs, two columns: sent | received, video server | live viewers, talk-back | playback "
-      "viewers — and no 'requests into the device' card (owner, 2026-12-09)",
-      [page.index(f'data-cat="{c}"') for c in cats] == sorted(page.index(f'data-cat="{c}"') for c in cats)
-      and 'data-cat="incoming"' not in page and "pollIncoming" not in page
-      and "grid-template-columns: repeat(2, minmax(0, 1fr))" in page)
-check("each fed by its source",
-      all(s in page for s in ('deviceLog("playback"', 'deviceLog("mediamtx"', 'deviceLog("viewers"',
-                              "/api/v1/cloud/activity", "/api/v1/talkback/log")))
-check("the video server's card: plain events by default, its own lines one switch away, "
-      "filtered by kind and by words",
-      '"&plain=1"' in page and 'id="video-mode"' in page and 'id="video-kinds"' in page
-      and 'id="video-find"' in page and "renderVideo()" in page
-      and 'localStorage.getItem("mon.video") === "raw" ? "raw" : "plain"' in page)
-check("a refusal says what the viewer's app must change; one row per run of the same refusal",
-      '"no access token": "No token was sent.' in page and "p.n += 1" in page)
-check("every request and response opens from its entry", page.count("ioPanel(e.req, e.res") == 1)
-check("no card for the removed fleet agent's logs",
-      not any(f'data-cat="{c}"' in page for c in ("health", "fleet", "events")))
-side = page[page.index('class="mon-side"'):page.index('<section class="lg">')]
-check("beside the main camera: only the other cameras' tiles",
-      'id="m-thumbs"' in side and "hc-body" not in side, side[:120])
-check("each other camera streams once: the main camera's tile is given up, a gone camera's stopped",
-      "filter(c => c !== mainCam)" in page and "t.stream.stop()" in page and "syncThumbs(camId)" in page)
-check("a click watches a camera large; the main camera never follows people by itself",
-      "el.onclick = () => chooseCamera(cam)" in page
-      and "reg.includes(M.chosen) ? M.chosen : reg.includes(M.cam) ? M.cam" in page
-      and "followCamera" not in page and "m-follow" not in page and "follow them" not in page)
-check("switched-off cameras get no tile", "cams.filter(c => c.is_enabled !== false)" in page)
+      and not auth._matches(auth._CLOUD_RE, "GET", "/api/v1/logs/incoming")
+      and not hasattr(auth, "_TESTING_RE"))
 
 shutil.rmtree(DATA, ignore_errors=True)
 print()

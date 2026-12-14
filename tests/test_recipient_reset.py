@@ -13,12 +13,13 @@ Covered:
     nothing; the device's own files stay byte-identical (cameras, zones,
     talk-back password, hotspot, local key, app-server key, reboot password,
     recording mode);
-  sign-ins: after a removal every browser is signed out; after a hand-over the
-    NEW recipient's own sign-ins stay, the previous ones end;
+  sign-ins: after a removal every browser is signed out (a device is never
+    handed over to another person — only a removal frees it);
   the routes: remove-recipient needs the code AND the app server's unassign;
   then it clears the account at once, marks the rest, queues the restart;
-  wiring: main.py finishes a removal before the pipeline opens a file; the
-  Setup page asks for the code in its header's Remove button.
+  wiring: main.py finishes a removal before the pipeline opens a file; ONE
+  removal dialog (ceravis.js), opened from Setup's header button and from the
+  header's profile menu on every page.
 
     python tests/test_recipient_reset.py
 """
@@ -183,19 +184,6 @@ check("every browser is signed out (no account on the device)",
 check("the removal is noted on the sync console",
       "Care recipient data removed" in call_log._file().read_text(encoding="utf-8"))
 
-print("\na hand-over keeps only the NEW recipient's sign-ins")
-put("recipients/5012/photos/2.jpg")
-put("account.json", json.dumps({"ceravisUserId": 6001, "email": "New@Example.com"}).encode())
-rr.request("handed over to another care recipient", "new@example.com",
-           {"email": "old@example.com"})
-new_s, old_s = sessions.issue("new@example.com"), sessions.issue("old@example.com")
-rr.complete_pending()
-check("the previous recipient's data is erased, the new account stays",
-      not (D / "recipients").exists()
-      and json.loads((D / "account.json").read_text())["ceravisUserId"] == 6001)
-check("the new recipient stays signed in (email case aside); the old one is out",
-      sessions.check(new_s) is not None and sessions.check(old_s) is None)
-
 print("\na marker that cannot be read is still finished")
 put("recipients/1/photos/a.jpg")
 put(rr.MARKER, b"{not json")
@@ -251,13 +239,17 @@ check("main.py finishes a removal before the pipeline opens any file",
       "recipient_reset.complete_pending()" in life
       and life.index("complete_pending") < life.index("Pipeline()"))
 setup = (ROOT / "edge/static/setup.html").read_text(encoding="utf-8")
-check("the Setup page's header button asks for the emailed code, then waits out the restart",
-      'class="ph-actions"' in setup and "/api/v1/account/remove-recipient/code" in setup
-      and "cvOtpBoxes(" in setup and "cvWaitForRestart(" in setup
-      and "recipient-data" not in setup and 'typeToConfirm: "REMOVE"' not in setup)
 shared = (ROOT / "edge/static/ceravis.js").read_text(encoding="utf-8")
-check("the confirm dialog builds its lists as text, never HTML",
-      "li.textContent = t" in shared and "head.textContent = sec.title" in shared)
+check("ONE removal dialog: it asks for the emailed code, then waits out the restart",
+      "function cvRemoveRecipient(" in shared and "/api/v1/account/remove-recipient/code" in shared
+      and "cvOtpBoxes(" in shared and "cvWaitForRestart(" in shared
+      and shared.count("/api/v1/account/remove-recipient\"") == 1)
+check("...opened from Setup's header button and from the header's profile menu",
+      'class="ph-actions"' in setup and "cvRemoveRecipient(ACCOUNT.user" in setup
+      and "remove-recipient" not in setup and "cvRemoveRecipient(u.email)" in shared)
+check("the profile menu sets every value from the server as text, never HTML",
+      "dd.textContent = v" in shared and '.cv-menu-name").textContent = name' in shared
+      and "e.textContent = cvInitials(u)" in shared)
 
 shutil.rmtree(_TMP, ignore_errors=True)
 print()

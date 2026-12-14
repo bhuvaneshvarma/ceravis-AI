@@ -130,4 +130,4 @@ if command -v nmcli >/dev/null 2>&1 \
         && echo "  Hotspot power saving OFF (applies at the hotspot's next start / reboot)."
 fi
 
-echo "Configure it at: http://<jetson-ip>:8000/ui/hotspot.html"
+echo "Change it: run this script again with the new name and password."

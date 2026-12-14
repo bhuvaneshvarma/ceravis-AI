@@ -249,12 +249,11 @@ Pages under `edge/static` need no restart at all (served from disk).
   randomId and keeps its key. So the API key signs only a device's very first
   sendOtp, and the key is renewed after each unassign.
 - **The edge enforces it** (owner, 2026-11-29): a randomId is taken only for
-  a NEW care recipient — the first sign-in, a sign-in after the care
-  recipient was removed, a hand-over to another one — or by a device with no
-  key yet. A sign-in (or a removal code) by the care recipient account.json
-  already holds keeps the device key: a randomId sent then anyway is ignored
-  and logged, and the code is checked with the key the device has
-  (`ceravis_api.send_otp(assigned_here=…)`, `account_routes._serves`). So a
+  a NEW care recipient — the first sign-in, or a sign-in after the care
+  recipient was removed — or by a device with no key yet. While account.json
+  holds a care recipient, every sign-in (or removal code) keeps the device key:
+  a randomId sent then anyway is ignored and logged, and the code is checked
+  with the key the device has (`ceravis_api.send_otp(assigned_here=…)`). So a
   server that renews without keeping the new key (2026-11-28) can no longer
   strand a device; such a server refuses that sign-in instead.
 - Live app server (verified 2026-11-20 with the edge's own code): window
@@ -346,11 +345,8 @@ Pages under `edge/static` need no restart at all (served from disk).
   HLS request, and a live token starts ONE stream. The device's own signed-in
   console gets a one-minute, one-start token (`POST /api/v1/media/token`); a
   console that is not signed in asks for no live video.
-- **The bench's trusted laptop** (owner, 2026-12-10): `LIVE_TRUSTED_MACS` in
-  the bench's drop-in (`bench.conf`, never jetson.env, never a release) names
-  the owner's laptop; on the device's own LAN / hotspot only (never the
-  tunnel), its console gets the same live token without a sign-in (`sub` =
-  `laptop <mac>`). A MAC can be copied by anyone on that Wi-Fi: bench only.
+- The bench's trusted laptop (`LIVE_TRUSTED_MACS`, 2026-12-10) is REMOVED
+  (owner, 2026-12-14): live video needs the console's sign-in on every device.
   The 8443 console reaches a plain-HTTP MediaMTX through
   `POST /api/v1/media/whep/…` (own network only; MediaMTX checks the token).
 - **Who watched** (owner, 2026-12-07): every viewer MediaMTX asks about is
@@ -398,7 +394,7 @@ Pages under `edge/static` need no restart at all (served from disk).
   (`X-Ceravis-Timestamp` is not read) nor the clock (owner, 2026-12-08) — on
   every answer after the token was accepted (the 200, and a 400 / 404 / 503
   from the work), never on a refusal, never to the console (no token). The
-  ui-testing consoles need the console sign-in for them, as for live video.
+  bench's own consoles need the console sign-in for them, as for live video.
 - **Recorded video takes a ticket, always, and plays in a SESSION** (owner,
   2026-12-09; `recording/playback_sessions.py`): `GET /recordings/{cam}/
   playback.m3u8` with a `playback` token for that camera (≤ 1 min, `jti` used

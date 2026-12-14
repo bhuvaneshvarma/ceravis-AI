@@ -11,10 +11,15 @@ raw ASGI requests (no web server, no browser):
   * the sign-in answer {verified: true} gets a session cookie, {verified: false}
     does not — and the cookie then opens protected routes
   * through the tunnel the cookie is Secure and bound to /<edge_id>/
+  * ONE sign-in at a time: a newer one ends the others, which are told why
   * the idle limit signs a browser out; polling does not keep it alive, a user
-    action does
+    action does; no session outlives UI_SESSION_MAX_HOURS
   * sign-out revokes; a websocket without a session is closed with 4401
   * the session file holds only token digests, never a token
+  * the PAGES: only the sign-in and first-run pages open without a sign-in;
+    any other page redirects to the sign-in page (same /<edge_id> prefix)
+  * no bench-only open door (UI_TESTING_OPEN, the AI switch from the LAN,
+    LIVE_TRUSTED_MACS) exists on any device any more (owner, 2026-12-14)
 
 Run:  PYTHONPATH=edge python tests/test_api_auth.py
 """
@@ -99,7 +104,6 @@ def token_of(set_cookie: str) -> str:
 print("\n1. closed by default")
 check("a protected route without a session -> 401",
       call("/api/v1/cameras")[0] == 401)
-check("the UI pages themselves are not API — served", call("/ui/live.html")[0] == 200)
 for p, m in (("/api/v1/account/request-otp", "POST"), ("/api/v1/account/verify", "POST"),
              ("/api/v1/session", "GET"), ("/api/v1/setup/state", "GET"),
              ("/api/v1/account", "GET")):
@@ -125,9 +129,6 @@ check("loopback with a wrong key -> 401",
            headers=[(KEY[0][0], b"x" * 43)])[0] == 401)
 check("loopback without the key may still READ the health surface (a local agent)",
       call("/api/v1/system/status", client="127.0.0.1")[0] == 200)
-check("…and the pipeline metrics (measuring on the device)",
-      call("/api/v1/metrics", client="127.0.0.1")[0] == 200
-      and call("/api/v1/metrics/pipelines", client="127.0.0.1")[0] == 200)
 check("…read only", call("/api/v1/system/status", "POST", client="127.0.0.1")[0] == 401)
 check("the LAN never gets that read", call("/api/v1/system/status")[0] == 401)
 check("loopback THROUGH the tunnel (/<edge_id> prefix) -> 401, key or not",
@@ -165,6 +166,8 @@ check("on the LAN it is not marked Secure (plain http)", "Secure" not in cookie)
 tok = token_of(cookie)
 check("the cookie opens a protected route", call("/api/v1/cameras", cookie=tok)[0] == 200)
 check("a made-up token does not", call("/api/v1/cameras", cookie="x" * 43)[0] == 401)
+check("the cookie lives UI_SESSION_MAX_HOURS (12 h by default), never 30 days",
+      f"Max-Age={12 * 3600}" in cookie and settings.ui_session_max_hours == 12, cookie)
 st, h, _ = call("/api/v1/account/verify", "POST", fleet="EDGE42",
                 answer={"verified": True, "user": {}})
 fc = h.get("set-cookie", "")
@@ -172,6 +175,37 @@ check("through the tunnel: Secure, bound to /<edge_id>/",
       "Secure" in fc and "Path=/EDGE42/" in fc, fc)
 lan_tls = auth._cookie_header({"scheme": "https"}, "t", 60).decode()
 check("on the LAN's HTTPS listener: Secure too", "Secure" in lan_tls and "Path=/;" in lan_tls)
+
+print("\n4b. one sign-in at a time (owner, 2026-12-14)")
+check("the newer sign-in (through the tunnel) ended the first browser's session",
+      call("/api/v1/cameras", cookie=tok)[0] == 401
+      and call("/api/v1/cameras", cookie=token_of(fc))[0] == 200)
+import asyncio as _aio                                       # noqa: E402
+_sent = []
+
+
+async def _rx():
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+async def _tx(m):
+    _sent.append(m)
+_aio.run(gate({"type": "http", "path": "/api/v1/cameras", "method": "GET",
+               "client": ("192.168.0.20", 1),
+               "headers": [(b"cookie", f"{auth.COOKIE}={tok}".encode())]}, _rx, _tx))
+told = json.loads(b"".join(m.get("body", b"") for m in _sent if m["type"] == "http.response.body"))
+check("…and that browser is told why (its page shows it on the sign-in screen)",
+      told.get("signin") is True and told.get("reason") == auth.REPLACED, str(told))
+from starlette.requests import Request          # noqa: E402
+st = auth.session_state(Request({"type": "http", "client": ("192.168.0.20", 1),
+                                 "headers": [(b"cookie", f"{auth.COOKIE}={tok}".encode())]}))
+check("…the session check says so too", st["signedIn"] is False and st["reason"] == auth.REPLACED)
+check("a browser never signed in gets no such reason",
+      "reason" not in auth.session_state(Request({"type": "http", "client": ("1.1.1.1", 1),
+                                                  "headers": []})))
+check("the session file holds ONE sign-in", len(auth.sessions._sessions) == 1)
+st, h, _ = call("/api/v1/account/verify", "POST", answer={"verified": True, "user": {"email": "a@b.c"}})
+tok = token_of(h["set-cookie"])
 
 print("\n5. idle limit")
 settings.ui_session_idle_minutes = 1
@@ -190,7 +224,8 @@ check("past the limit but inside the 'still watching?' window -> still signed in
       call("/api/v1/cameras", cookie=tok)[0] == 200)
 check("…and the page is told it is time to ask",
       auth.remaining_secs(auth.sessions._sessions[digest]) == 0)
-st = auth._state(auth.sessions._sessions[digest], False)
+st = auth._state(Request({"type": "http", "client": ("192.168.0.20", 1), "headers": []}),
+                 auth.sessions._sessions[digest])
 check("the page learns the question's length and the report interval",
       st["promptSecs"] == 15 and st["reportSecs"] == 30 and st["idleMinutes"] == 1)
 auth.sessions._sessions[digest]["active"] = time.time() - 60 - grace - 1
@@ -199,8 +234,19 @@ settings.ui_session_idle_minutes = 0
 st, h, _ = call("/api/v1/account/verify", "POST", answer={"verified": True})
 tok2 = token_of(h["set-cookie"])
 auth.sessions._sessions[auth._digest(tok2)]["active"] = time.time() - 86400
-check("limit 0 (dev) -> a day idle still signed in",
+check("limit 0 -> a day idle still signed in",
       call("/api/v1/cameras", cookie=tok2)[0] == 200)
+auth.sessions._sessions[auth._digest(tok2)]["created"] = time.time() - 12 * 3600 - 1
+check("…but never past UI_SESSION_MAX_HOURS", call("/api/v1/cameras", cookie=tok2)[0] == 401)
+st, h, _ = call("/api/v1/account/verify", "POST", answer={"verified": True})
+tok2 = token_of(h["set-cookie"])
+settings.ui_session_idle_minutes = 15
+_env_idle = _env.get("UI_SESSION_IDLE_MINUTES")
+check("every device: 15 idle minutes, 12 hours at most (jetson.env and the defaults; the "
+      "bench's 12 h idle lives only in its own drop-in)",
+      _env_idle == "15" and _env.get("UI_SESSION_MAX_HOURS") == "12"
+      and type(settings).model_fields["ui_session_idle_minutes"].default == 15
+      and type(settings).model_fields["ui_session_max_hours"].default == 12, str(_env_idle))
 
 print("\n6. sign-out, websockets, storage")
 auth.sessions.revoke(tok2)
@@ -218,85 +264,90 @@ tok3 = token_of(h["set-cookie"])
 check("sessions survive a restart (a new store reads them back)",
       fresh.check(tok3) is not None)
 
-print("\n7. UI_TESTING_OPEN (bench / test devices only)")
-from api.camera_routes import list_cameras      # noqa: E402
-from fastapi.encoders import jsonable_encoder   # noqa: E402
-from schemas.cameras import Camera              # noqa: E402
-from starlette.requests import Request          # noqa: E402
-READS = ("/api/v1/cameras", "/api/v1/cameras/status", "/api/v1/system/status",
-         "/api/v1/ai/state", "/api/v1/recordings/state", "/api/v1/cloud/activity",
-         "/api/v1/ai/switch")
-check("off by default", settings.ui_testing_open is False)
-check("off: the testing reads -> 401", all(call(p)[0] == 401 for p in READS))
-settings.ui_testing_open = True
-check("on: the testing reads open on the LAN", all(call(p)[0] == 200 for p in READS))
-check("on: …and through the tunnel (/<edge_id> prefix)",
-      all(call(p, client="127.0.0.1", fleet="E1")[0] == 200 for p in READS))
-auth._device_subnets = lambda: []                 # judged without the LAN rule
-check("on: the AI switch changes with no sign-in, from ANY network (owner, 2026-12-01)",
-      call("/api/v1/ai/switch", "PUT", client="152.57.157.165", answer={"on": False})[0] == 200
-      and call("/api/v1/ai/switch", "PUT", client="127.0.0.1", fleet="E1")[0] == 200
-      and call("/api/v1/ai/switch", "PUT", client="127.0.0.1",
-               headers=[(b"x-forwarded-for", b"152.57.157.165")])[0] == 200)
-check("on: every other change is still 401 (recording on/off, a camera edit)",
-      call("/api/v1/recordings/toggle", "POST")[0] == 401
-      and call("/api/v1/recordings/toggle", "POST", fleet="E1")[0] == 401
-      and call("/api/v1/cameras", "POST")[0] == 401
-      and call("/api/v1/cameras/LOUNGE", "PUT", fleet="E1")[0] == 401)
-check("on: every other screen's data is still 401",
-      all(call(p, fleet="E1")[0] == 401
-          for p in ("/api/v1/events", "/api/v1/recipients", "/api/v1/cloud/outbox",
-                    "/api/v1/system/settings", "/api/v1/cameras/LOUNGE")))
-check("on: the account answer stays the reduced one (no email, no edge_id)",
-      not auth.signed_in(Request({"type": "http", "headers": [],
-                                  "client": ("192.168.0.20", 1), FLEET_EDGE_KEY: "E1"})))
-cam = Camera(room_name="Lounge", camera_id="LOUNGE", camera_name="Lounge cam",
-             rtsp_url="rtsp://admin:S3cret@10.42.0.250:554/s0",
-             ai_rtsp_url="rtsp://admin:S3cret@10.42.0.250:554/s1",
-             record_rtsp_url="rtsp://admin:S3cret@10.42.0.250:554/s0",
-             onvif_username="admin", onvif_password="S3cret", ptz_supported=True)
-import api.camera_routes as _cr                 # noqa: E402
-_real = _cr.camera_config.get_all
-_cr.camera_config.get_all = lambda: [cam]
-anon = list_cameras(Request({"type": "http", "headers": [], "client": ("1.2.3.4", 1),
-                             FLEET_EDGE_KEY: "E1"}))
-wire = json.dumps(jsonable_encoder(anon))       # what FastAPI would send
-check("on: the open camera list has no credential in it",
-      "S3cret" not in wire and "rtsp" not in wire and "onvif" not in wire, wire)
-check("on: …but what the consoles need is there",
-      anon == [{"camera_id": "LOUNGE", "camera_name": "Lounge cam", "room_name": "Lounge",
-                "device_label": "", "ptz_supported": True, "is_enabled": True}])
-st, h, _ = call("/api/v1/account/verify", "POST", answer={"verified": True})
-mine = list_cameras(Request({"type": "http", "client": ("192.168.0.20", 1),
-                             "headers": [(b"cookie", f"{auth.COOKIE}={token_of(h['set-cookie'])}".encode())]}))
-check("signed in: the full camera record, exactly as before", mine == [cam])
-_cr.camera_config.get_all = _real
-settings.ui_testing_open = False
-check("off again: back to 401", all(call(p)[0] == 401 for p in READS))
-seal = (ROOT / "setup" / "seal.sh").read_text(encoding="utf-8")
-check("seal.sh strips it from the unit's drop-ins (no golden image ships it)",
-      "sed -i '/UI_TESTING_OPEN/d' /etc/systemd/system/ceravis.service.d/*.conf" in seal)
+print("\n7. the pages (S1, owner 2026-12-14)")
+st, h, _ = call("/ui/live.html")
+check("a page without a sign-in -> a redirect to the sign-in page, back here after",
+      st == 302 and h.get("location") == "/ui/login.html?next=live.html", str((st, h)))
+st, h, _ = call("/ui/live.html", client="127.0.0.1", fleet="E7")
+check("…through the tunnel, to this home's own sign-in page",
+      st == 302 and h.get("location") == "/E7/ui/login.html?next=live.html", str(h))
+for page in ("/ui/setup.html", "/ui/cameras.html", "/ui/zones.html", "/ui/", "/ui",
+             "/ui/ui-testing/monitor.html", "/ui/x/../live.html", "/ui/LIVE.HTML",
+             "/ui/live.html.bak", "/ui/data.json"):
+    check(f"gated: {page}", call(page)[0] == 302)
+st, h, _ = call("/ui/ui-testing/monitor.html")
+check("a bench console returns to itself after sign-in",
+      h.get("location") == "/ui/login.html?next=ui-testing/monitor.html", str(h))
+check("an odd page name is never handed to the sign-in page",
+      call("/ui/a%22b.html")[1].get("location") == "/ui/login.html")
+for page in ("/ui/login.html", "/ui/welcome.html"):
+    st, h, _ = call(page)
+    check(f"public: {page}, sent no-store", st == 200 and h.get("cache-control") == "no-store")
+for asset in ("/ui/ceravis.js", "/ui/fleet-prefix.js", "/ui/ceravis.css", "/ui/favicon.png",
+              "/ui/login-hero-ai.svg"):
+    check(f"asset, no data: {asset}", call(asset)[0] == 200)
+st, h, _ = call("/ui/live.html", cookie=tok3)
+check("signed in: the page opens, sent no-store (Back after a sign-out asks again)",
+      st == 200 and h.get("cache-control") == "no-store")
+check("the device itself (its local key) opens a page",
+      call("/ui/live.html", client="127.0.0.1", headers=KEY)[0] == 200)
+check("a signed-out browser is sent away again",
+      auth.sessions.revoke(tok3) is None and call("/ui/live.html", cookie=tok3)[0] == 302)
 
-print("\n8. the AI switch opens on the device's OWN networks only (owner, 2026-11-30)")
+print("\n8. no bench-only open door on any device (S2, S3, owner 2026-12-14)")
 import ipaddress                                      # noqa: E402
-settings.ui_testing_open = False
 auth._device_subnets = lambda: [ipaddress.ip_network("192.168.0.0/24"),
                                 ipaddress.ip_network("10.42.0.0/24")]
-check("office LAN: switched without a sign-in",
-      call("/api/v1/ai/switch", "PUT", client="192.168.0.20", answer={"on": False})[0] == 200
-      and call("/api/v1/ai/switch", client="192.168.0.20")[0] == 200)
-check("camera hotspot: too", call("/api/v1/ai/switch", "PUT", client="10.42.0.7")[0] == 200)
-check("a phone on mobile data, through the tunnel: sign-in still needed",
-      call("/api/v1/ai/switch", "PUT", client="127.0.0.1", fleet="E1")[0] == 401)
-check("a LAN address claimed in X-Forwarded-For opens nothing",
-      call("/api/v1/ai/switch", "PUT", client="127.0.0.1",
-           headers=[(b"x-forwarded-for", b"192.168.0.20")])[0] == 401)
-check("an address outside the device's networks: sign-in needed",
-      call("/api/v1/ai/switch", "PUT", client="152.57.157.165")[0] == 401)
-check("only the switch opens: other changes from the LAN still need a sign-in",
-      call("/api/v1/recordings/toggle", "POST", client="192.168.0.20")[0] == 401
-      and call("/api/v1/cameras", "POST", client="192.168.0.20")[0] == 401)
+for p, m in (("/api/v1/ai/switch", "PUT"), ("/api/v1/ai/switch", "GET"),
+             ("/api/v1/ai/state", "GET"), ("/api/v1/recordings/state", "GET"),
+             ("/api/v1/cloud/activity", "GET"), ("/api/v1/logs/incoming", "GET"),
+             ("/api/v1/cameras/status", "GET"), ("/api/v1/system/status", "GET")):
+    check(f"needs a sign-in, from the device's own LAN and hotspot too: {m} {p}",
+          call(p, m, client="192.168.0.20")[0] == 401 and call(p, m, client="10.42.0.7")[0] == 401
+          and call(p, m, client="127.0.0.1", fleet="E1")[0] == 401)
 auth._device_subnets = lambda: []
+fields = type(settings).model_fields
+check("the switches are gone from the code (UI_TESTING_OPEN, LIVE_TRUSTED_MACS)",
+      "ui_testing_open" not in fields and "live_trusted_macs" not in fields)
+src = "".join(f.read_text(encoding="utf-8") for f in (ROOT / "edge").rglob("*.py"))
+check("…and from every module", "ui_testing_open" not in src and "live_trusted_macs" not in src)
+check("the bench consoles are not in git: the folder is ignored",
+      "/edge/static/ui-testing/" in (ROOT / ".gitignore").read_text(encoding="utf-8"))
+seal = (ROOT / "setup" / "seal.sh").read_text(encoding="utf-8")
+check("seal.sh strips a bench's own settings from the unit's drop-ins",
+      "/UI_SESSION_IDLE_MINUTES|UI_TESTING_OPEN|LIVE_TRUSTED_MACS/d" in seal)
+from api.camera_routes import list_cameras      # noqa: E402
+from schemas.cameras import Camera              # noqa: E402
+import api.camera_routes as _cr                 # noqa: E402
+cam = Camera(room_name="Lounge", camera_id="LOUNGE", camera_name="Lounge cam",
+             rtsp_url="rtsp://admin:S3cret@10.42.0.250:554/s0")
+_real = _cr.camera_config.get_all
+_cr.camera_config.get_all = lambda: [cam]
+check("signed in: the full camera record, exactly as before", list_cameras() == [cam])
+_cr.camera_config.get_all = _real
+
+print("\n9. the routes no screen uses are gone (S7, owner 2026-12-14)")
+from main import app                                         # noqa: E402
+_spec = app.openapi()["paths"]                               # every HTTP route, by method
+paths = set(_spec)
+for gone in ("/api/v1/network/hotspot", "/api/v1/metrics", "/api/v1/events",
+             "/api/v1/recipients", "/api/v1/cloud/outbox", "/api/v1/ai/stillness",
+             "/api/v1/cameras/{camera_id}/status", "/api/v1/cameras/{camera_id}/frame",
+             "/api/v1/cameras/{camera_id}/time"):
+    check(f"gone: {gone}", gone not in paths)
+methods = {(m.upper(), path) for path, ops in _spec.items() for m in ops}
+check("gone: GET and PUT /api/v1/cameras/{camera_id} (DELETE stays: the Cameras page)",
+      ("GET", "/api/v1/cameras/{camera_id}") not in methods
+      and ("PUT", "/api/v1/cameras/{camera_id}") not in methods
+      and ("DELETE", "/api/v1/cameras/{camera_id}") in methods)
+for kept in ("/api/v1/setup/state", "/api/v1/cameras/{camera_id}/snapshot",
+             "/api/v1/cameras/{camera_id}/ptz", "/api/v1/recordings/timeline",
+             "/api/v1/talkback/health", "/api/v1/system/reboot", "/api/v1/ai/switch"):
+    check(f"kept: {kept}", kept in paths)
+check("the hotspot page is gone, the hotspot itself stays (setup/install_hotspot.sh)",
+      not (ROOT / "edge/static/hotspot.html").exists()
+      and (ROOT / "setup/install_hotspot.sh").exists()
+      and "hotspot" not in (ROOT / "edge/static/ceravis.js").read_text(encoding="utf-8"))
 
 print("\nthe edge_id check never tells a caller the device's edge_id")
 from fastapi import HTTPException                           # noqa: E402

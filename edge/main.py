@@ -26,12 +26,8 @@ from api.setup_routes import router as setup_router
 from api.account_routes import router as account_router
 from api.camera_routes import router as camera_router
 from api.zone_routes import router as zone_router
-from api.recipient_routes import router as recipient_router
-from api.metrics_routes import router as metrics_router
-from api.event_routes import router as event_router
 from api.ai_routes import router as ai_router
 from api.discovery_routes import router as discovery_router
-from api.network_routes import router as network_router
 from api.recording_routes import router as recording_router
 from api.system_routes import router as system_router
 from api.talkback_routes import router as talkback_router
@@ -412,9 +408,9 @@ app.add_middleware(_FleetEdgePrefix)
 
 
 for _router in (session_router, setup_router,
-                account_router, camera_router, zone_router, recipient_router,
-                metrics_router, event_router, ai_router, recording_router,
-                discovery_router, network_router, system_router,
+                account_router, camera_router, zone_router,
+                ai_router, recording_router,
+                discovery_router, system_router,
                 talkback_router, log_router, media_router):
     app.include_router(_router)
 

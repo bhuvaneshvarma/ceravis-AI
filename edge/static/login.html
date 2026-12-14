@@ -361,71 +361,33 @@ document.getElementById("lg-verify").onclick = async () => {
   }
   btn.disabled = false;
   if (view !== lgView) return;
-  if (r && r.confirmReset) {
-    r = await confirmHandOver(email, r, msg, btn);
-    if (!r || view !== lgView) return;
-  }
   if (!r || r.verified !== true) {
     lgFail(msg, (r && r.reason) || "Not verified");
     boxes[0].focus();
     return;
   }
-  cvStartSession(r.user);
   clearInterval(resendTimer);
   loginToast("Signed in");
-  // Fresh registration -> onboarding wizard; returning sign-in -> straight to
-  // the Live Wall (no userDetails re-fetch happened on the device).
-  const next = r.fresh ? "setup.html" : "live.html";
-  if (r.restarting) {
-    // A care-recipient switch: the device restarts itself so everything runs on
-    // the new recipient. Through the fleet tunnel the address is the edge_id, so
-    // wait on — and go to — the new one.
-    const prefix = window.CERAVIS_PREFIX && r.edgeId ? "/" + r.edgeId : "";
-    btn.disabled = true;
-    const done = cvBusy("Setting up the new care recipient",
-      "The previous care recipient's data is being deleted and the device restarts. "
-      + "This takes about 30 seconds.");
-    await cvWaitForRestart(prefix, r.bootedAt);
-    done();
-    location.replace(prefix ? `${prefix}/ui/${next}` : next);
-    return;
-  }
-  location.replace(next);
+  // A new care recipient -> the onboarding wizard; a returning sign-in -> the
+  // page that sent the browser here, else the Live Wall.
+  location.replace(r.fresh ? "setup.html" : nextPage());
 };
 
-// The device serves another care recipient: hand it over only on a deliberate
-// yes, which erases everything it holds of them. The answer to the second
-// sign-in call, or null when the person keeps the current recipient.
-async function confirmHandOver(email, r, msg, btn) {
-  const yes = await cvConfirm(
-    "This device is set up for another care recipient. Continuing hands it over "
-    + "to " + email + " and permanently deletes everything it holds of the current "
-    + "care recipient. This cannot be undone.",
-    { title: "Hand this device over?", danger: true, typeToConfirm: "DELETE",
-      confirmText: "Delete and continue", cancelText: "Keep current recipient",
-      sections: [{ title: "Deleted from this device", tone: "bad", items: r.erased || [] },
-                 { title: "Kept", tone: "ok", items: r.kept || [] }] });
-  if (!yes) {
-    lgMsg(msg, "muted", "Not signed in — the device still serves its current care recipient.");
-    return null;
-  }
-  btn.disabled = true; lgMsg(msg, "muted", "Handing the device over…");
-  try {
-    return await api("/api/v1/account/verify",
-      { method: "POST", body: JSON.stringify({ email, reset_token: r.resetToken }) });
-  } catch (e) {
-    return { verified: false, reason: "Couldn't reach the device. Sign in again." };
-  } finally { btn.disabled = false; }
+// Where a signed-in browser goes: the page the device sent it here from
+// (?next=, a plain page name on this device only), else the Live Wall.
+function nextPage() {
+  const next = new URLSearchParams(location.search).get("next") || "";
+  return /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.html$/.test(next) && next !== "login.html"
+    ? next : "live.html";
 }
 
 async function initLogin() {
-  // The server knows whether this browser is signed in; the local note may be
-  // stale (an idle sign-out, a sign-out on another tab).
+  // The server knows whether this browser is signed in.
   try {
     const s = await (await fetch("/api/v1/session", { cache: "no-store" })).json();
-    if (s && s.signedIn && cvSessionValid()) { location.replace("live.html"); return; }
+    if (s && s.signedIn) { location.replace(nextPage()); return; }
+    if (s && s.reason) sessionStorage.setItem("cv-signout-reason", s.reason);
   } catch (_) {}
-  try { localStorage.removeItem(CV_SESSION_KEY); } catch (_) {}
   let why = "";
   try { why = sessionStorage.getItem("cv-signout-reason") || "";
         sessionStorage.removeItem("cv-signout-reason"); } catch (_) {}

@@ -27,10 +27,8 @@ event store, the recorder and the outbox all hold their files open):
                       away at once (AccountConfig.clear) and restarts the
                       service (restart_soon).
   complete_pending()  at service start, BEFORE any component opens a file:
-                      sets the logs apart, erases the rest, keeps only the
-                      sign-ins of the account
-                      now on the device (none after a removal; the new
-                      recipient's own after a switch), then drops the marker.
+                      sets the logs apart, erases the rest, ends every
+                      browser's sign-in, then drops the marker.
                       A start interrupted half-way finishes on the next one.
 """
 from __future__ import annotations
@@ -50,13 +48,6 @@ logger = logging.getLogger("recipient")
 MARKER = "recipient_reset.json"
 
 EARLIER = "earlier_recipients"           # under <data>/logs/
-
-# What stays, in the words the confirmation shows.
-KEPT = ("Cameras, their room zones and the talk-back camera password",
-        "The fleet enrollment, this device's edge_id and its app-server key",
-        "The camera hotspot, the reboot password and every service",
-        "The logs, set apart under the earlier care recipient")
-
 
 @dataclass(frozen=True)
 class Part:
@@ -140,14 +131,6 @@ def _set_logs_apart(marker: dict) -> Path | None:
     return folder
 
 
-ACCOUNT_LABEL = "The care account, and every browser signed in for it"
-
-
-def erased_labels() -> list[str]:
-    """What a removal erases, in words (no counts — for a page not signed in)."""
-    return [ACCOUNT_LABEL] + [p.label for p in parts()]
-
-
 def pending() -> dict | None:
     f = _data() / MARKER
     try:
@@ -203,9 +186,7 @@ def complete_pending() -> dict | None:
                              "on the next start", part.key)
             return removed
     from api.auth import sessions
-    from config.account_config import AccountConfig
-    keep = (AccountConfig().get().get("email") or "").strip()
-    signed_out = sessions.revoke_all(keep_email=keep or None)
+    signed_out = sessions.revoke_all()
     (_data() / MARKER).unlink(missing_ok=True)
     logger.warning("care recipient data erased (%s): %s; %d browser sign-in(s) ended; "
                    "logs kept in %s", marker.get("reason", "?"),

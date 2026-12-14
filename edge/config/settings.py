@@ -65,23 +65,11 @@ class Settings(BaseSettings):
 
     # ---- Web sign-in (api/auth) -------------------------------------
     # A browser is signed out after this many minutes without a click or key
-    # press; 0 = never (the dev branch, so testing is not interrupted).
+    # press (0 = never). Every device: 15; the bench alone sets 720 (12 hours)
+    # in its own systemd drop-in, never in git (owner, 2026-12-14).
     ui_session_idle_minutes: int = 15
-    # BENCH / TEST DEVICES ONLY. On: the /ui/ui-testing consoles (recordings.html,
-    # monitor.html) work without the email sign-in, on the LAN and through the
-    # fleet tunnel — the READ routes they need open (api/auth _TESTING), and the
-    # camera list they read leaves every credential out. The AI switch then
-    # needs no sign-in from any network, the tunnel too (owner, 2026-12-01).
-    # Every other screen and every other change still needs sign-in. Off by
-    # default; switched on per device
-    # with a systemd drop-in (Environment=UI_TESTING_OPEN=true), never jetson.env.
-    ui_testing_open: bool = False
-    # BENCH ONLY, with the same drop-in: MAC addresses (comma list) of laptops
-    # that get the console's live token without a sign-in — only while DIRECTLY
-    # on this device's own network (LAN / hotspot), never through the tunnel;
-    # the MAC is read from the kernel's neighbour table for the connection's
-    # own address (owner, 2026-12-10). Empty = nobody. Never jetson.env.
-    live_trusted_macs: str = ""
+    # No sign-in lasts longer than this, idle limit or not.
+    ui_session_max_hours: float = 12.0
     # FastAPI's /docs and /openapi.json list every endpoint — off unless asked.
     api_docs_enabled: bool = False
     # Other web origins allowed to call this API from a browser (comma list).

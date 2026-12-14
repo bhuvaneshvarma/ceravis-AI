@@ -2,6 +2,11 @@
 # only — never in git, on any branch (owner, 2026-11-30).
 /docs/
 
+# The bench's own diagnostics consoles (monitor, recordings) live ONLY on the
+# bench, never in git (owner, 2026-12-14): edge/static/ui-testing/ there, signed
+# in like every other page.
+/edge/static/ui-testing/
+
 # Python
 __pycache__/
 *.pyc

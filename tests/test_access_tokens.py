@@ -443,46 +443,28 @@ try:
 except HTTPException as exc:
     unsigned = exc.status_code
 check("the console's live token needs the console's sign-in: without it 403, never the gate's "
-      "'sign in' 401 (that signs a page out — the AI monitor opens without a sign-in on a bench)",
+      "'sign in' 401",
       gate("/api/v1/media/token", client="192.168.0.50") == 200 and unsigned == 403, str(unsigned))
 
-# A bench's trusted laptop (LIVE_TRUSTED_MACS): the console's live token without
-# a sign-in, only DIRECTLY on this device's own network and only for its MAC.
+# The console's live token: a signed-in console only, on every device — the
+# bench's trusted laptop (LIVE_TRUSTED_MACS) is gone (owner, 2026-12-14).
 import ipaddress                                                     # noqa: E402
 from api import auth as auth_mod                                     # noqa: E402
-LAPTOP, OTHER = "02:00:00:00:00:01", "02:00:00:00:00:02"
-_arp = {"10.42.0.66": LAPTOP, "10.42.0.10": OTHER}
-_saved = (auth_mod._subnets, ca._neighbour_mac)
+_saved = auth_mod._subnets
 auth_mod._subnets = (time.monotonic() + 3600, [ipaddress.ip_network("10.42.0.0/24")])
-ca._neighbour_mac = _arp.get
 
 
-def laptop_token(client: str, *, fleet=False, xff=False):
-    h = [(b"x-forwarded-for", b"10.42.0.66")] if xff else []
+def laptop_token(client: str, *, fleet=False):
     try:
-        return ca.console_live_token(Request(scope(client=client, fleet=fleet, headers=h)),
+        return ca.console_live_token(Request(scope(client=client, fleet=fleet)),
                                      {"camera": "LIVING_ROOM"})
     except HTTPException as exc:
         return exc.status_code
 
 
-settings.live_trusted_macs = ""
-check("no LIVE_TRUSTED_MACS (every device but the bench): a laptop on the hotspot gets no token",
-      laptop_token("10.42.0.66") == 403)
-settings.live_trusted_macs = " 02-00-00-00-00-01 "
-got = laptop_token("10.42.0.66")
-check("the listed laptop on the hotspot gets the console's minute token, named by its MAC, "
-      "and it starts ONE stream",
-      isinstance(got, dict) and got["expiresIn"] == 60
-      and ca.token_facts(got["token"]).get("sub") == f"laptop {LAPTOP}"
-      and D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
-             "query": f"jwt={got['token']}"})
-      and not D({"action": "read", "protocol": "webrtc", "path": f"{EDGE}/LIVING_ROOM",
-                 "query": f"jwt={got['token']}"}))
-check("...another device on the same hotspot, the laptop's address through the tunnel, a proxied "
-      "request naming it, an address off this device's networks: 403",
-      laptop_token("10.42.0.10") == 403 and laptop_token("10.42.0.66", fleet=True) == 403
-      and laptop_token("10.42.0.66", xff=True) == 403 and laptop_token("203.0.113.9") == 403)
+check("a laptop on the device's own hotspot without a sign-in gets no live token (403)",
+      laptop_token("10.42.0.66") == 403 and laptop_token("10.42.0.66", fleet=True) == 403
+      and not hasattr(ca, "_trusted_laptop") and not hasattr(settings, "live_trusted_macs"))
 check("the console's WHEP path is open at the gate (MediaMTX judges the token) and answers only "
       "this device's own network",
       gate("/api/v1/media/whep/x/LIVING_ROOM/whep", client="10.42.0.66") == 200
@@ -495,8 +477,7 @@ try:
 except HTTPException as exc:
     via_tunnel = exc.status_code
 check("...through the tunnel it is refused (403)", via_tunnel == 403, str(via_tunnel))
-settings.live_trusted_macs = ""
-auth_mod._subnets, ca._neighbour_mac = _saved
+auth_mod._subnets = _saved
 
 from livestream import mediamtx_supervisor as sup                    # noqa: E402
 settings.access_tokens = "off"

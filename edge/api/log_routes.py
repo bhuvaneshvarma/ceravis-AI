@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 """
-The device's own logs, newest first, for the monitor console (ui-testing/
-monitor.html) — read-only, and only these files (edge/LOGS.md explains each):
+The device's own logs, newest first, for a signed-in console (the bench's own
+monitor page) — read-only, and only these files (edge/LOGS.md explains each):
 
     incoming   every request into the device
     mediamtx   the video server's own log: its text lines, or with `plain=1`

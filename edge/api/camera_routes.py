@@ -11,7 +11,6 @@ from fastapi.responses import Response
 
 from api import ptz_control
 from api.control_auth import authorize, canon, field
-from common import clock
 from common.rtsp import normalize_rtsp_url
 from config.camera_config import CameraConfig
 from ingestion.camera_manager import CameraManager
@@ -59,20 +58,11 @@ def _mtx_remove(request: Request, camera_id: str) -> None:
 # STATIC PATHS FIRST (required so they don't collide with /{camera_id})
 # =====================================================================
 
-# What a caller that is NOT signed in may see of a camera — only UI_TESTING_OPEN
-# lets one here (api/auth). An allowlist: the RTSP URLs (their user:password)
-# and the ONVIF login are never in it, nor any field added later.
-_OPEN_FIELDS = ("camera_id", "camera_name", "room_name", "device_label",
-                "ptz_supported", "is_enabled")
-
-
 @router.get("")
-def list_cameras(request: Request):
-    from api.auth import signed_in
-    cameras = camera_config.get_all()
-    if signed_in(request):
-        return cameras
-    return [c.model_dump(include=set(_OPEN_FIELDS)) for c in cameras]
+def list_cameras():
+    """Every camera with its full record — the gate lets only a signed-in
+    browser (or this device itself) this far."""
+    return camera_config.get_all()
 
 
 def _normalize_urls(camera: Camera) -> None:
@@ -305,25 +295,6 @@ def ptz_by_label(body: dict, request: Request):
 # PATH-PARAM ROUTES AFTER
 # =====================================================================
 
-@router.get("/{camera_id}")
-def get_camera(camera_id: str):
-    camera = camera_config.get_by_id(camera_id)
-    if camera is None:
-        raise HTTPException(404, "Camera not found")
-    return camera
-
-
-@router.put("/{camera_id}")
-def update_camera(camera_id: str, camera: Camera, request: Request):
-    _normalize_urls(camera)
-    _enrich_device_info(camera)
-    _set_links(request, camera)
-    if not camera_config.update(camera_id, camera):
-        raise HTTPException(404, "Camera not found")
-    _mtx_sync(request, camera)
-    return {"status": "updated", "camera_id": camera_id}
-
-
 @router.delete("/{camera_id}")
 def delete_camera(camera_id: str, request: Request):
     cam = camera_config.get_by_id(camera_id)   # read the room BEFORE removing it
@@ -353,14 +324,6 @@ def _cloud_forget_camera(cam) -> None:
     except Exception as exc:                    # noqa: BLE001 — never fail delete
         logging.getLogger("cameras").warning(
             "cloud camera delete failed (local delete kept): %s", exc)
-
-
-@router.get("/{camera_id}/status")
-def camera_status(camera_id: str, request: Request):
-    status = _mgr(request).get_camera_status(camera_id)
-    if status is None:
-        raise HTTPException(404, "Camera not found")
-    return asdict(status)
 
 
 def _mtx_safe(fn, backbone: bool, what: str) -> None:
@@ -450,21 +413,6 @@ def camera_control(body: dict, request: Request):
             "camera_id": cam.camera_id, "cameraLabel": canon(label)}
 
 
-@router.get("/{camera_id}/frame")
-def latest_frame_metadata(camera_id: str, request: Request):
-    frame = _mgr(request).get_frame(camera_id)
-    if frame is None:
-        raise HTTPException(404, "No frame available")
-    return {
-        "camera_id": frame.camera_id,
-        "frame_id": frame.frame_id,
-        "timestamp": frame.timestamp,
-        "width": frame.width,
-        "height": frame.height,
-        "fps": frame.fps,
-    }
-
-
 @router.get("/{camera_id}/snapshot")
 def latest_snapshot(camera_id: str, request: Request, quality: int = 80):
     """JPEG snapshot of the most recent frame — used by the zone labeler."""
@@ -477,42 +425,6 @@ def latest_snapshot(camera_id: str, request: Request, quality: int = 80):
     if not ok:
         raise HTTPException(500, "Encode failed")
     return Response(content=buf.tobytes(), media_type="image/jpeg")
-
-
-@router.get("/{camera_id}/time")
-def camera_time(camera_id: str):
-    """Compare the camera's OWN clock (ONVIF GetSystemDateAndTime) with the edge
-    clock. The camera burns its clock into the video as the OSD timestamp, while
-    a snapshot's reported time comes from the EDGE clock — so a large skew means
-    the two won't line up. This is the diagnostic to confirm they do (both should
-    track the same NTP source). Read-only, unauthenticated ONVIF call."""
-    cam = camera_config.get_by_id(camera_id)
-    if cam is None:
-        raise HTTPException(404, "Camera not found")
-    if not cam.onvif_xaddr:
-        raise HTTPException(400, "Camera has no ONVIF endpoint (added manually) — "
-                                 "no camera clock to read")
-    from onvif.client import OnvifCamera
-    from onvif.soap import OnvifError
-    edge = clock.now()
-    try:
-        cam_utc = OnvifCamera(cam.onvif_xaddr, cam.onvif_username or "",
-                              cam.onvif_password or "").system_datetime()
-    except OnvifError as exc:
-        raise HTTPException(502, f"could not read camera clock: {exc}")
-    skew = (edge - cam_utc).total_seconds()       # aware subtraction, tz-correct
-    return {
-        "cameraId": camera_id,
-        "edgeTime": edge.isoformat(),
-        "cameraTime": cam_utc.astimezone(clock.local_tz()).isoformat(),
-        "skewSeconds": round(skew, 3),
-        "skewMs": round(skew * 1000),
-        "inSync": abs(skew) <= 2.0,
-        "note": ("edge is ahead of the camera" if skew > 0 else
-                 "camera is ahead of the edge" if skew < 0 else "aligned")
-                + " — the OSD burned into frames follows the CAMERA clock; keep "
-                  "both on the same NTP server so snapshot timestamps match it",
-    }
 
 
 @router.post("/{camera_id}/ptz")

@@ -48,10 +48,7 @@ function prettyValue(s) {
 
 /* Premium in-app confirm dialog (replaces the browser confirm()). Returns a
    Promise<boolean>. `message` is plain text; opts: {title, confirmText,
-   cancelText, danger, sections, typeToConfirm}. `sections` = [{title, items,
-   tone: "bad"|"ok"}] lists shown under the message (plain text). With
-   `typeToConfirm` the confirm button stays off until that word is typed — for
-   what cannot be undone. Esc / click-outside = cancel, Enter = confirm. */
+   cancelText, danger}. Esc / click-outside = cancel, Enter = confirm. */
 function cvConfirm(message, opts = {}) {
   return new Promise(resolve => {
     document.querySelectorAll(".cv-dialog-scrim").forEach(d => d.remove());
@@ -61,8 +58,6 @@ function cvConfirm(message, opts = {}) {
       <div class="cv-dialog" role="dialog" aria-modal="true">
         <div class="cv-dialog-title"></div>
         <div class="cv-dialog-msg"></div>
-        <div class="cv-dialog-sections"></div>
-        <label class="cv-dialog-type" hidden><span></span><input autocomplete="off" spellcheck="false" /></label>
         <div class="cv-dialog-actions">
           <button class="btn btn-ghost" data-cv="cancel"></button>
           <button class="btn ${opts.danger ? "btn-danger" : "btn-primary"}" data-cv="ok"></button>
@@ -72,34 +67,10 @@ function cvConfirm(message, opts = {}) {
     scrim.querySelector(".cv-dialog-msg").textContent = message;
     scrim.querySelector('[data-cv="cancel"]').textContent = opts.cancelText || "Cancel";
     scrim.querySelector('[data-cv="ok"]').textContent = opts.confirmText || "Confirm";
-    const box = scrim.querySelector(".cv-dialog-sections");
-    (opts.sections || []).forEach(sec => {
-      const wrap = document.createElement("div");
-      wrap.className = "cv-dialog-sec " + (sec.tone || "");
-      const head = document.createElement("div");
-      head.className = "cv-dialog-sec-title";
-      head.textContent = sec.title;
-      const list = document.createElement("ul");
-      (sec.items || []).forEach(t => {
-        const li = document.createElement("li");
-        li.textContent = t;
-        list.appendChild(li);
-      });
-      wrap.append(head, list);
-      box.appendChild(wrap);
-    });
     const okBtn = scrim.querySelector('[data-cv="ok"]');
-    const typed = scrim.querySelector(".cv-dialog-type input");
-    if (opts.typeToConfirm) {
-      const row = scrim.querySelector(".cv-dialog-type");
-      row.hidden = false;
-      row.querySelector("span").textContent = `Type ${opts.typeToConfirm} to confirm`;
-      okBtn.disabled = true;
-      typed.oninput = () => { okBtn.disabled = typed.value.trim() !== opts.typeToConfirm; };
-    }
     document.body.appendChild(scrim);
     const done = (v) => { scrim.remove(); document.removeEventListener("keydown", onKey); resolve(v); };
-    okBtn.onclick = () => { if (!okBtn.disabled) done(true); };
+    okBtn.onclick = () => done(true);
     scrim.querySelector('[data-cv="cancel"]').onclick = () => done(false);
     scrim.addEventListener("click", e => { if (e.target === scrim) done(false); });
     const onKey = (e) => {
@@ -109,8 +80,7 @@ function cvConfirm(message, opts = {}) {
       else if (e.key === "Enter" && !opts.danger) { e.preventDefault(); done(true); }
     };
     document.addEventListener("keydown", onKey);
-    (opts.typeToConfirm ? typed
-      : scrim.querySelector(opts.danger ? '[data-cv="cancel"]' : '[data-cv="ok"]')).focus();
+    scrim.querySelector(opts.danger ? '[data-cv="cancel"]' : '[data-cv="ok"]').focus();
   });
 }
 
@@ -187,40 +157,24 @@ function cvBusy(title, text) {
 }
 
 /* Sign-in. The SERVER decides (api/auth): the session is an HttpOnly cookie it
-   sets at sign-in, and its sign-in 401 sends the browser back to login.html
-   (fleet-prefix.js). The localStorage note below only lets a page redirect
-   without waiting for the first API answer. When the device has an idle limit
+   sets at sign-in, a page opens only for a signed-in browser, and one sign-in
+   at a time — a newer one ends this one. Every open page asks the server every
+   SESSION_CHECK_MS whether it is still signed in and goes to the sign-in page
+   (with the reason) the moment it is not, so a live wall never plays on for a
+   browser that was signed out. When the device has an idle limit
    (UI_SESSION_IDLE_MINUTES), the header shows the time left. A click, key,
    touch, scroll or mouse move on ANY open CERAVIS tab starts it over; polling
    and a playing video do not. When it runs out, "Are you still watching?" asks
    for promptSecs (15 s): Continue keeps the session, no answer signs out. */
-const CV_SESSION_KEY = "cv-session";
+const CV_SESSION_CHECK_MS = 30000;
 
-function cvSessionValid() {
-  try {
-    const s = JSON.parse(localStorage.getItem(CV_SESSION_KEY) || "null");
-
-    return !!(s && s.ts);
-  } catch (_) { return false; }
-}
-function cvStartSession(user) {
-  try {
-    localStorage.setItem(CV_SESSION_KEY,
-      JSON.stringify({ ts: Date.now(), email: (user && user.email) || "" }));
-  } catch (_) {}
-  cvArmIdle();
+function cvLoginUrl() {
+  return window.CERAVIS_LOGIN || "/ui/login.html";
 }
 async function cvSignOut(reason) {
   try { await fetch("/api/v1/session", { method: "DELETE" }); } catch (_) {}
-  try { localStorage.removeItem(CV_SESSION_KEY); } catch (_) {}
   if (reason) try { sessionStorage.setItem("cv-signout-reason", reason); } catch (_) {}
-  location.replace("login.html");
-}
-
-function cvRequireAuth() {
-  if (cvSessionValid()) { cvArmIdle(); return true; }
-  location.replace("login.html");
-  return false;
+  location.replace(cvLoginUrl());
 }
 
 /* "Are you still watching?" — resolves true on Continue, false on Sign out or
@@ -259,8 +213,17 @@ let _cvIdleArmed = false;
 function cvArmIdle() {
   if (_cvIdleArmed) return;
   _cvIdleArmed = true;
+  const ended = (s) => {
+    try { if (s && s.reason) sessionStorage.setItem("cv-signout-reason", s.reason); } catch (_) {}
+    location.replace(cvLoginUrl());
+  };
+  const watch = () => fetch("/api/v1/session", { cache: "no-store" })
+    .then(r => r.json()).then(s => { if (s && s.signedIn === false) ended(s); })
+    .catch(() => {});                  // the device restarting: ask again next time
+  setInterval(watch, CV_SESSION_CHECK_MS);
   fetch("/api/v1/session", { cache: "no-store" }).then(r => r.json()).then(s => {
-    if (!s || !s.signedIn || !(s.idleMinutes > 0)) return;     // no idle limit
+    if (s && s.signedIn === false) { ended(s); return; }
+    if (!s || !(s.idleMinutes > 0)) return;     // no idle limit
     const idleMs = s.idleMinutes * 60000;
     const reportMs = (s.reportSecs || 30) * 1000;
     const SHARED = "cv-last-action";                   // every tab's latest action
@@ -292,7 +255,7 @@ function cvArmIdle() {
         q.answer.then(stay => {
           asking = null;
           if (!stay) {
-            cvSignOut(`Signed out after ${s.idleMinutes} minute${s.idleMinutes === 1 ? "" : "s"} without activity.`);
+            cvSignOut(`Signed out after ${cvSpan(s.idleMinutes)} without activity.`);
             return;
           }
           lastReport = lastShared = 0;                 // Continue: tell the server now
@@ -302,14 +265,22 @@ function cvArmIdle() {
       const left = Math.max(0, Math.round((last + idleMs - Date.now()) / 1000));
       const el = document.getElementById("cv-session");
       if (el) {
-        el.hidden = false;
-        el.textContent = `Auto sign-out ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+        el.hidden = left > 3600;                       // a long limit shows its last hour only
+        const h = Math.floor(left / 3600), m = Math.floor(left % 3600 / 60), sec = left % 60;
+        el.textContent = "Auto sign-out " + (h ? `${h}:${String(m).padStart(2, "0")}` : m)
+                       + `:${String(sec).padStart(2, "0")}`;
         el.classList.toggle("warn", left <= 60);
       }
       setTimeout(tick, 1000);
     };
     tick();
   }).catch(() => {});
+}
+
+/* "15 minutes", "12 hours" — a duration in minutes, in words. */
+function cvSpan(mins) {
+  if (mins % 60 === 0 && mins >= 60) { const h = mins / 60; return `${h} hour${h === 1 ? "" : "s"}`; }
+  return `${mins} minute${mins === 1 ? "" : "s"}`;
 }
 
 const CERAVIS_LOGO = `<img class="logo-img" src="ceravis-logo.png" alt="Ceravis Health" />`;
@@ -326,7 +297,8 @@ const NAV_ICONS = {
   live:    `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`,
   cam:     `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>`,
   zones:   `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 20 3 17V4l6 3 6-3 6 3v13l-6-3-6 3Z"/><path d="M9 7v13M15 4v13"/></svg>`,
-  hotspot: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 15.8a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/></svg>`,
+  person:  `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>`,
+  removeUser: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="22" y1="11" x2="16" y2="11"/></svg>`,
   signout: `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>`,
 };
 
@@ -337,7 +309,6 @@ function renderNav(active) {
     ["live.html",      "Live Wall",  NAV_ICONS.live],
     ["cameras.html",   "Cameras",    NAV_ICONS.cam],
     ["zones.html",     "Zones",      NAV_ICONS.zones],
-    ["hotspot.html",   "Hotspot",    NAV_ICONS.hotspot],
   ];
   const nav = items.map(([href, label, icon]) =>
     `<a href="${href}" class="side-item ${active === href ? "active" : ""}" title="${label}">${icon}<span>${label}</span></a>`
@@ -368,12 +339,14 @@ function renderNav(active) {
     <div class="spacer"></div>
     <span class="session-timer" id="cv-session" hidden></span>
     <span class="dev-pill"><span class="dev-dot"></span>Edge device</span>
-    <span class="clock" id="cv-clock"></span>`;
+    <span class="clock" id="cv-clock"></span>
+    <div class="cv-profile" id="cv-profile" hidden></div>`;
 
   document.body.prepend(header);
   document.body.prepend(aside);
   document.body.classList.add("has-sidebar");
   cvArmIdle();
+  cvProfile(document.getElementById("cv-profile"));
 
   const activeIcon = (items.find(i => i[0] === active) || [])[2] || NAV_ICONS.setup;
   const ph = document.querySelector(".page-head");
@@ -392,10 +365,7 @@ function renderNav(active) {
   }
 
   const signout = document.getElementById("cv-signout");
-  if (signout) signout.onclick = async () => {
-    if (await cvConfirm("You'll need to sign in again to access this console.",
-      { title: "Sign out?", confirmText: "Sign out", danger: true })) cvSignOut();
-  };
+  if (signout) signout.onclick = cvAskSignOut;
 
   // Mobile off-canvas sidebar: a scrim backdrop makes it reliable — tapping
   // outside, choosing an item, or Esc all close it (previously only the toggle
@@ -438,6 +408,186 @@ function renderNav(active) {
     if (el) el.textContent = cvDateTime();
   };
   tick(); setInterval(tick, 1000);
+}
+
+async function cvAskSignOut() {
+  if (await cvConfirm("You'll need to sign in again to access this console.",
+    { title: "Sign out?", confirmText: "Sign out", danger: true })) cvSignOut();
+}
+
+/* The care recipient's initials: first name's and last name's first letters. */
+function cvInitials(u) {
+  const first = String((u && u.firstName) || "").trim(), last = String((u && u.lastName) || "").trim();
+  const two = (first.charAt(0) + last.charAt(0)) || String((u && u.email) || "C").charAt(0);
+  return two.toUpperCase();
+}
+
+/* The header's profile: the care recipient's initials; its menu shows who this
+   device serves, opens their details (Setup, step 1) and removes them. Every
+   value from the server is set as text. */
+async function cvProfile(root) {
+  if (!root) return;
+  let a = null;
+  try { a = await api("/api/v1/account"); } catch (_) { return; }
+  const u = a && a.user;
+  if (!u) return;
+  const name = [u.firstName, u.lastName].filter(Boolean).join(" ") || u.email || "Care recipient";
+  root.innerHTML = `
+    <button type="button" class="cv-avatar-btn" aria-haspopup="menu" aria-expanded="false">
+      <span class="cv-avatar"></span>
+      <svg class="cv-caret" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <div class="cv-menu" role="menu" hidden>
+      <div class="cv-menu-head">
+        <span class="cv-avatar lg"></span>
+        <div class="cv-menu-who"><div class="cv-menu-name"></div><div class="cv-menu-sub"></div></div>
+      </div>
+      <div class="cv-menu-tag"><span class="dev-dot"></span>Care recipient on this device</div>
+      <dl class="cv-menu-rows"></dl>
+      <div class="cv-menu-sep"></div>
+      <a class="cv-menu-item" role="menuitem" href="setup.html">${NAV_ICONS.person}<span>Care recipient details</span></a>
+      <button type="button" class="cv-menu-item danger" role="menuitem" data-m="remove">${NAV_ICONS.removeUser}<span>Remove care recipient</span></button>
+      <div class="cv-menu-sep"></div>
+      <button type="button" class="cv-menu-item" role="menuitem" data-m="out">${NAV_ICONS.signout}<span>Sign out</span></button>
+    </div>`;
+  root.querySelectorAll(".cv-avatar").forEach(e => { e.textContent = cvInitials(u); });
+  const btn = root.querySelector(".cv-avatar-btn"), menu = root.querySelector(".cv-menu");
+  btn.title = name;
+  btn.setAttribute("aria-label", `Care recipient: ${name}`);
+  root.querySelector(".cv-menu-name").textContent = name;
+  root.querySelector(".cv-menu-sub").textContent = u.email || "";
+  const rows = root.querySelector(".cv-menu-rows");
+  [["Mobile", u.phone], ["Gender", prettyValue(u.gender)], ["Tier", prettyValue(u.tier)],
+   ["Device ID", a.device_id]].forEach(([k, v]) => {
+    if (!v) return;
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = k; dd.textContent = v;
+    rows.append(dt, dd);
+  });
+  const open = (on) => {
+    menu.hidden = !on;
+    btn.setAttribute("aria-expanded", String(on));
+    root.classList.toggle("open", on);
+  };
+  btn.onclick = (e) => { e.stopPropagation(); open(menu.hidden); };
+  document.addEventListener("click", (e) => { if (!root.contains(e.target)) open(false); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !menu.hidden) { open(false); btn.focus(); }
+  });
+  root.querySelector('[data-m="remove"]').onclick = () => { open(false); cvRemoveRecipient(u.email); };
+  root.querySelector('[data-m="out"]').onclick = () => { open(false); cvAskSignOut(); };
+  root.hidden = false;
+}
+
+/* Remove the care recipient. A code sent to their email confirms it; the app
+   server then unassigns the device, this device erases their data (their logs
+   are set apart), restarts and signs everyone out. Nothing changes before the
+   code AND the unassign succeed. Every text set from a reply is set as text. */
+function cvRemoveRecipient(email) {
+  email = email || "";
+  document.querySelectorAll(".cv-dialog-scrim").forEach(d => d.remove());
+  const scrim = document.createElement("div");
+  scrim.className = "cv-dialog-scrim";
+  scrim.innerHTML = `
+    <div class="cv-dialog rm-dialog" role="dialog" aria-modal="true" aria-labelledby="rm-title">
+      <div class="rm-ic" aria-hidden="true">${NAV_ICONS.removeUser}</div>
+      <div class="cv-dialog-title" id="rm-title">Remove care recipient</div>
+      <div class="rm-warn">Permanently deletes all care recipient data on this device and signs you out.</div>
+      <div class="cv-dialog-msg rm-to"></div>
+      <div class="otp-boxes rm-otp">${'<input maxlength="1" inputmode="numeric" aria-label="Code digit" />'.repeat(5)}</div>
+      <div class="rm-msg" aria-live="polite"></div>
+      <div class="cv-dialog-actions">
+        <button type="button" class="btn btn-ghost" data-rm="cancel">Cancel</button>
+        <button type="button" class="btn btn-danger" data-rm="ok" disabled>Remove</button>
+      </div>
+      <div class="rm-resend"></div>
+    </div>`;
+  const $ = (sel) => scrim.querySelector(sel);
+  const okBtn = $('[data-rm="ok"]'), to = $(".rm-to"), msg = $(".rm-msg"), resend = $(".rm-resend");
+  let busy = false, timer = null;
+  const say = (text, tone) => { msg.textContent = text || ""; msg.className = "rm-msg " + (tone || ""); };
+  const boxes = cvOtpBoxes($(".rm-otp"), {
+    onEnter: () => okBtn.click(),
+    onChange: (code) => { okBtn.disabled = busy || code.length !== 5; },
+  });
+  const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+  const close = () => {
+    if (busy) return;
+    clearInterval(timer);
+    document.removeEventListener("keydown", onKey);
+    scrim.remove();
+  };
+  const offerResend = (secs) => {
+    clearInterval(timer);
+    let left = secs;
+    const tick = () => {
+      if (left > 0) { resend.innerHTML = `New code in <b>${left--}s</b>`; return; }
+      clearInterval(timer);
+      resend.innerHTML = `<a href="#">Send a new code</a>`;
+      resend.querySelector("a").onclick = (e) => { e.preventDefault(); sendCode(); };
+    };
+    tick();
+    timer = setInterval(tick, 1000);
+  };
+  const sendCode = async () => {
+    to.textContent = `Sending a code to ${email}…`;
+    resend.textContent = "";
+    say("");
+    boxes.disable(true);
+    let r;
+    try { r = await api("/api/v1/account/remove-recipient/code", { method: "POST" }); }
+    catch (_) { r = { sent: false, reason: "Couldn't reach the device. Try again." }; }
+    if (!scrim.isConnected) return;
+    if (r && r.sent === true) {
+      to.textContent = `Enter the code sent to ${email}`;
+      boxes.disable(false);
+      boxes.clear();
+      boxes.focus();
+      offerResend(30);
+    } else {
+      to.textContent = `The code could not be sent to ${email}.`;
+      say((r && r.reason) || "Couldn't send the code.", "bad");
+      offerResend(0);
+    }
+  };
+  okBtn.onclick = async () => {
+    const code = boxes.code();
+    if (busy || code.length !== 5) return;
+    busy = true;
+    okBtn.disabled = true;
+    boxes.disable(true);
+    say("Removing…");
+    let r;
+    try {
+      r = await api("/api/v1/account/remove-recipient",
+        { method: "POST", body: JSON.stringify({ otp: code }) });
+    } catch (e) {
+      r = { removed: false, reason: (e && typeof e.reason === "string" && e.reason)
+        || "Couldn't reach the device. Try again." };
+    }
+    busy = false;
+    if (!r || r.removed !== true) {
+      say((r && r.reason) || "Not removed.", "bad");
+      boxes.disable(false);
+      boxes.clear();
+      boxes.focus();
+      if (r && r.codeUsed) offerResend(0);
+      return;
+    }
+    close();
+    cvBusy("Removing care recipient", "Deleting their data and restarting. This takes about 30 seconds.");
+    await cvWaitForRestart(window.CERAVIS_PREFIX || "", r.bootedAt);
+    try {
+      sessionStorage.setItem("cv-signout-reason",
+        "The care recipient was removed. Sign in with the next care recipient's email.");
+    } catch (_) {}
+    location.replace(cvLoginUrl());
+  };
+  $('[data-rm="cancel"]').onclick = close;
+  scrim.addEventListener("click", (e) => { if (e.target === scrim) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(scrim);
+  sendCode();
 }
 
 /* Header date-time: dd Mon yyyy · HH:MM:SS (month in text, 24-hour). */

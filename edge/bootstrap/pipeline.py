@@ -272,7 +272,7 @@ class Pipeline:
             "mediamtx_active": via_mediamtx,
             "mediamtx": mediamtx,          # its uptime and restarts, for /system/health
             "recording_controller": recording_controller,
-            "rule_engine": rule_engine,   # /ai/stillness reads its live verdict
+            "rule_engine": rule_engine,   # its stillness rule keeps the live verdict
             "outbox": outbox,
         }
         # stopped in this order on shutdown (reverse of dependency). The

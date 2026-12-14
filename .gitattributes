@@ -16,7 +16,6 @@ VERSION   text eol=lf
 /tests/                          export-ignore
 /docs/                           export-ignore
 /.github/                        export-ignore
-/edge/static/ui-testing/         export-ignore
 /setup/diagnose_reboot.sh        export-ignore
 /setup/upgrade.sh                export-ignore
 /setup/dev_update.sh             export-ignore

@@ -9,10 +9,10 @@
 # The video itself stays peer-to-peer (UDP) and never passes through here.
 #
 # AUTH MODEL — no Caddy Basic-Auth (removed):
-#   The UI pages gate THEMSELVES. Every /ui page requires the family's CERAVIS
-#   email + one-time-code sign-in (login.html), held as a per-browser session;
-#   unauthenticated pages redirect to the login. The only ungated pages are the
-#   removable diagnostics consoles under /ui/ui-testing/ (deleted for production).
+#   The device gates its pages ITSELF (api/auth): every /ui page needs the
+#   family's CERAVIS email + one-time-code sign-in (login.html), held as a
+#   session cookie; a page asked for without one is redirected to the login.
+#   Only the login page and the first-run status page are public.
 #   The API verifies the edgeId carried in each request, and live links are the
 #   per-camera URLs the app already gates behind the account. So there is no
 #   separate admin/password anymore — Caddy just terminates TLS and proxies.
