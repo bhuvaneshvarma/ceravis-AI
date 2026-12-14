@@ -74,8 +74,7 @@ else
 fi
 # It holds the tunnel token: root writes it, the service's group may only read
 # it (integration/edge_provision checks the routes), nobody else.
-sudo chown "root:$(id -gn "$CERAVIS_USER")" "$CONF"
-sudo chmod 0640 "$CONF"
+frpc_private_config "$CONF"
 NAME="$(device_name)"
 frpc_set_user "$CONF" "$NAME"
 echo "proxies prefixed with this device's name: $NAME"

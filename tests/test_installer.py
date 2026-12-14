@@ -150,8 +150,25 @@ check("no layout file -> the development clone",
 
 print("\n3. the tunnel starts only on a real config")
 unit = (ROOT / "cloud/systemd/frpc.service").read_text()
-cond = re.search(r'^ExecCondition=/bin/sh -c "(.*)"$', unit, re.M)
-check("frpc.service has an ExecCondition", cond is not None)
+cond = re.search(r'^ExecCondition=\+/bin/sh -c "(.*)"$', unit, re.M)
+check("frpc.service has an ExecCondition (run as root: it can read a private config)",
+      cond is not None)
+pre = re.search(r"^ExecStartPre=\+/bin/sh -c '(.*)'$", unit, re.M)
+check("frpc.service makes its config private before every start",
+      pre is not None and 'chown root:"$$(id -gn %u)" /etc/frp/frpc.toml' in pre.group(1)
+      and "chmod 0640 /etc/frp/frpc.toml" in pre.group(1)
+      and pre.start() < unit.index("ExecStart=/usr/local/bin/frpc"))
+lib = (ROOT / "setup/lib.sh").read_text(encoding="utf-8")
+check("install_frpc.sh and upgrade.sh make the config private (lib.sh)",
+      "frpc_private_config()" in lib and "chmod 0640" in lib
+      and 'frpc_private_config "$CONF"' in (ROOT / "cloud/install_frpc.sh").read_text(encoding="utf-8")
+      and "frpc_private_config /etc/frp/frpc.toml" in (ROOT / "setup/upgrade.sh").read_text(encoding="utf-8"))
+helper = (ROOT / "cloud/apply_edge_id.sh").read_text(encoding="utf-8")
+nochange = helper[helper.index('if cmp -s "$TMP" "$FRPC"'):]
+check("the edge_id helper sets owner + 0640 on every run, the no-change one too",
+      "systemctl show -p User --value frpc" in helper
+      and nochange.index("make_private") < nochange.index("exit 0")
+      and 'chown "root:$GROUP" "$FRPC" && chmod 0640 "$FRPC"' in helper)
 if cond:
     conf = out / "frpc.toml"
     probe = cond.group(1).replace("/etc/frp/frpc.toml", posix(conf))

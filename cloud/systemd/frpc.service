@@ -8,7 +8,13 @@ Wants=network-online.target
 # or no care account yet (its routes still say /EDGE_ID), stays off instead of
 # registering placeholder routes that every other unclaimed device would also
 # claim. ceravis-apply-edge-id starts it the moment the account is verified.
-ExecCondition=/bin/sh -c "! grep -Ev '^[[:space:]]*#' /etc/frp/frpc.toml | grep -Eq 'EC2_PUBLIC_IP_OR_DOMAIN|CHANGE_ME_TO_A|/EDGE_ID'"
+#
+# Both run as root ("+"), the tunnel itself as User=: the config holds the fleet
+# tunnel token, so before every start it is made root-owned, readable by the
+# service's own group only (0640) - a device whose file was left readable by
+# everyone, or in root's group, is put right here, at every boot and restart.
+ExecCondition=+/bin/sh -c "! grep -Ev '^[[:space:]]*#' /etc/frp/frpc.toml | grep -Eq 'EC2_PUBLIC_IP_OR_DOMAIN|CHANGE_ME_TO_A|/EDGE_ID'"
+ExecStartPre=+/bin/sh -c 'chown root:"$$(id -gn %u)" /etc/frp/frpc.toml && chmod 0640 /etc/frp/frpc.toml'
 ExecStart=/usr/local/bin/frpc -c /etc/frp/frpc.toml
 Restart=always
 RestartSec=5

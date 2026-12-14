@@ -196,6 +196,15 @@ install_sudoers() {
     rm -f "$tmp"
 }
 
+# The tunnel config holds the fleet tunnel token: root-owned, readable by the
+# service's group only (frpc runs as $CERAVIS_USER), nobody else. frpc.service
+# does the same before every start.   frpc_private_config [<frpc.toml>]
+frpc_private_config() {
+    local conf="${1:-/etc/frp/frpc.toml}"
+    sudo test -f "$conf" || return 0
+    sudo chown "root:$(id -gn "$CERAVIS_USER")" "$conf" && sudo chmod 0640 "$conf"
+}
+
 # frp proxy names must be unique on the server: prefix them with this device's
 # own name (frpc's `user`).   frpc_set_user <frpc.toml> <name>
 frpc_set_user() {

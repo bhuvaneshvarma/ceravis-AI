@@ -57,6 +57,14 @@ sudo systemctl restart ceravis
 # edge_id hand-over stays (setup/lib.sh).
 remove_fleet_agent
 setup_edge_id
+# The tunnel (installed by setup.sh): its unit and edge_id helper follow the code,
+# and its config - it holds the tunnel token - is made private now.
+if [ -f /etc/frp/frpc.toml ]; then
+    frpc_private_config /etc/frp/frpc.toml
+    install_unit "$REPO_DIR/cloud/systemd/frpc.service"
+    sudo install -m0755 "$REPO_DIR/cloud/apply_edge_id.sh" /usr/local/bin/ceravis-apply-edge-id
+    sudo systemctl daemon-reload
+fi
 bash "$SETUP_DIR/record_versions.sh" >/dev/null || echo "  (the versions file was not written)"
 sleep 6
 
