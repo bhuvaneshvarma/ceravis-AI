@@ -6,7 +6,9 @@ branches are explained in `CLAUDE.md` ("Branches").
 ## Next (on `dev_ceravis2.0`, not released yet)
 
 - **1G — the AI decodes on the GPU, the CPU is a short stop-gap, and the start-up
-  crash is gone** (owner, 2026-12-18; MediaMTX audit 12-01). The reader's plain
+  crash is gone** (owner, 2026-12-18; MediaMTX audit 12-01). **Parked on branch
+  `bench_video_decoder_fix` only — not in dev, bench, prod or any package; why:
+  `BENCH_VIDEO_DECODER_FIX.md`.** The reader's plain
   fallback opened OpenCV's "any backend", which went on to gPhoto2: two readers
   falling back at once (MediaMTX answers 401 while the app starts) crashed the
   service ~1 s after start (bench: 17 times 12-02..12-14). It now names FFmpeg,
