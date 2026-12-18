@@ -163,6 +163,12 @@ recognises nobody — no ReID, no face, no enrolment (all kept on
   2026-12-10, replacing 11-30's "best stream"): the living-room C260 records its
   720p H.264 view (its 4K H.265 feeds the AI only), the lounge C220 its 1440p
   H.264 (`record_source_name` = `stream_path`);
+- there is no floor zone and no furniture height reference (owner,
+  2026-12-18): a polygon drawn on the picture is not the floor plane, and a
+  head outside it only ever switched a fall off. A fall is judged from the
+  person's own body (the four ways above); a zone named "… floor" is an
+  ordinary area (named last when another zone holds the person), never a rest
+  place. Learning the floor from where people stand may come later;
 - a zone is ignored only when the installer switches on "Ignore this zone", and
   it drops only a person drawn inside it (`ignore_zone_min_inside`: 100%,
   the whole box; owner, 2026-11-30) — someone standing in front of a mirror or a TV is kept (owner,

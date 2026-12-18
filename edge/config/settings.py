@@ -598,20 +598,11 @@ class Settings(BaseSettings):
     fall_hold_secs: float = 2.0
     # ---- Fall: detection IS the alert (prioritised, no wait) ---------
     # A confirmed FALLEN label (fall_confirmation_frames of ~horizontal torso)
-    # whose head is at/near the ground raises the fall alert the instant it is
-    # seen — no post-fall immobility wait, because a person who fell is a fall
-    # to report whether or not they then lie still. The near-floor test is the
-    # one discriminator that separates a fall (head drops to the floor) from
-    # bending over (torso horizontal, head still high).
-    # Floor reference: a zone named with this word (whole word) marks the ground
-    # plane. A standing/bending person's head sits ABOVE (outside) it; a fallen
-    # person's head drops INTO it — view-tolerant, no calibration.
-    floor_zone_keyword: str = "floor"
-    # With NO floor zone drawn we can't test "near the floor", so a confirmed
-    # horizontal is taken as a fall (fail loud). Set True to instead require a
-    # floor zone match before alerting (fewer false positives, but misses falls
-    # outside the drawn zone) — draw a floor zone and this stays a good default.
-    fall_require_near_floor: bool = False
+    # raises the fall alert the instant it is seen — no post-fall immobility
+    # wait, because a person who fell is a fall to report whether or not they
+    # then lie still. No drawn zone is asked where the floor is (owner,
+    # 2026-12-18: a 2D polygon is not the floor plane); the body itself tells a
+    # fall from bending over.
     # A fall carries the HIPS to the ground; bending over, or slumping forward
     # onto a desk, pivots about hips that stay where they were. So a horizontal
     # torso is a fall only when the hips also dropped this many torso-lengths
@@ -677,12 +668,6 @@ class Settings(BaseSettings):
     fall_vanish_lost_secs: float = 1.0
     fall_vanish_reborn_secs: float = 5.0
     fall_vanish_reborn_head_frac: float = 0.25
-    # Furniture zones give a height reference: a fall also counts when the body
-    # drops BELOW the height of nearby furniture (table/chair/bed/counter) — the
-    # "whole body lower than a table/chair/bed" rule. Draw these as named zones
-    # (whole words, common/zone_roles.py).
-    furniture_zone_keywords: str = ("bed,couch,sofa,recliner,chair,bench,lounge,"
-                                    "table,counter,desk,dresser,stove")
 
     # ---- Storage ---------------------------------------------------
     # DATA_DIR when set (the service unit sets it), else the layout file's
@@ -720,7 +705,7 @@ class Settings(BaseSettings):
     # outbox spools its own copy of the bytes. See EventStore.sweep_retention.
     event_retention_days: int = 14
     # A fall whose foot point is in a zone named with one of these words (whole
-    # word; a zone also named with floor_zone_keyword never counts) is "lying
+    # word; a zone also named "floor" never counts) is "lying
     # down" instead of a fall ONLY when the hips lie less than
     # rest_lying_max_drop torso lengths below the person's OWN standing hip
     # height — lying ON the bed or the sofa. Lower, or when that height is not

@@ -66,7 +66,7 @@ class ZoneResolver:
             role = zone_roles.of(z)
             if role == zone_roles.IGNORED or not self._contains(z, x, y):
                 continue
-            if role != zone_roles.FLOOR:
+            if not zone_roles.is_broad(z.get("zone_name")):
                 return z.get("zone_name")
             floor = floor or z.get("zone_name")
         return floor

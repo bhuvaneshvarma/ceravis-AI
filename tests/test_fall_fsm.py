@@ -33,16 +33,15 @@ BENDING = {0: (200, 250), 1: (198, 248), 2: (202, 248), 3: (196, 250), 4: (204, 
            5: (200, 250), 6: (210, 252), 11: (300, 250), 12: (310, 252),
            13: (300, 360), 14: (310, 360), 15: (300, 460), 16: (310, 460)}
 
-floor_q = lambda x, y: y >= 400          # floor zone = lower part of frame
 
 
-def _feed(tracker, cam, tid, coords, t0, n, dt=0.1, fq=floor_q):
+def _feed(tracker, cam, tid, coords, t0, n, dt=0.1):
     t = t0
     fired = False
     for k in range(n):
         pose = PoseEstimation(track_id=tid, camera_id=cam, frame_id=k,
                               timestamp=t, keypoints=_kp(coords))
-        tracker.update(cam, tid, pose, floor_query=fq)
+        tracker.update(cam, tid, pose)
         if tracker.confirm_fall(cam, tid):
             fired = True
         t = t + timedelta(seconds=dt)
@@ -63,7 +62,7 @@ def test_fall_fires_immediately():
     for k in range(10):
         pose = PoseEstimation(track_id=1, camera_id="c", frame_id=k,
                               timestamp=t, keypoints=_kp(FALLEN))
-        tr.update("c", 1, pose, floor_query=floor_q)
+        tr.update("c", 1, pose)
         if tr.confirm_fall("c", 1):
             fired_at = k + 1
             break
@@ -106,9 +105,8 @@ def test_no_zone_horizontal_fires():
     # as a fall (fail loud), and it fires immediately (no hold).
     tr = PostureTracker()
     t0 = clock.now()
-    no_ref = lambda x, y: None
-    _, t1 = _feed(tr, "c", 4, STANDING, t0, 10, fq=no_ref)
-    fired, _ = _feed(tr, "c", 4, FALLEN, t1, 6, fq=no_ref)
+    _, t1 = _feed(tr, "c", 4, STANDING, t0, 10)
+    fired, _ = _feed(tr, "c", 4, FALLEN, t1, 6)
     print(f"[no-zone] confirmed={fired}")
     assert fired, "without a floor zone, a confirmed horizontal must alert"
     print("[no-zone] PASS")
@@ -127,12 +125,11 @@ def test_slump_at_desk_is_not_a_level_fall():
     # with the hips on the seat is not a level fall — no hip descent.
     from pose.posture_classifier import Posture
     tr = PostureTracker()
-    no_ref = lambda x, y: None
-    _, t1 = _feed(tr, "c", 6, SEATED, clock.now(), 10, fq=no_ref)
-    fired, t2 = _feed(tr, "c", 6, SLUMPED, t1, 60, fq=no_ref)
+    _, t1 = _feed(tr, "c", 6, SEATED, clock.now(), 10)
+    fired, t2 = _feed(tr, "c", 6, SLUMPED, t1, 60)
     pose = PoseEstimation(track_id=6, camera_id="c", frame_id=0, timestamp=t2,
                           keypoints=_kp(SLUMPED))
-    label = tr.update("c", 6, pose, floor_query=no_ref).posture
+    label = tr.update("c", 6, pose).posture
     print(f"[slump] confirmed={fired} label={label.value}")
     assert not fired, "a lean onto a desk by someone not known seated is not a level fall"
     assert label != Posture.FALLEN, "and must not be labelled FALLEN either"
@@ -166,15 +163,14 @@ def _upright_at(hip_y, x=200):
 
 
 def test_head_below_hips_held_is_a_fall():
-    no_ref = lambda x, y: None
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 40, STANDING, clock.now(), 10, fq=no_ref)
-    quick, t = _feed(tr, "c", 40, DEEP_BEND, t, 15, fq=no_ref)      # 1.5 s, then up
-    _, t = _feed(tr, "c", 40, STANDING, t, 10, fq=no_ref)
-    held, _ = _feed(tr, "c", 40, DEEP_BEND, t, 25, fq=no_ref)       # 2.5 s
+    _, t = _feed(tr, "c", 40, STANDING, clock.now(), 10)
+    quick, t = _feed(tr, "c", 40, DEEP_BEND, t, 15)      # 1.5 s, then up
+    _, t = _feed(tr, "c", 40, STANDING, t, 10)
+    held, _ = _feed(tr, "c", 40, DEEP_BEND, t, 25)       # 2.5 s
     tr2 = PostureTracker()
-    _, t = _feed(tr2, "c", 41, STANDING, clock.now(), 10, fq=no_ref)
-    stoop, _ = _feed(tr2, "c", 41, STOOP, t, 100, fq=no_ref)        # 10 s, head above hips
+    _, t = _feed(tr2, "c", 41, STANDING, clock.now(), 10)
+    stoop, _ = _feed(tr2, "c", 41, STOOP, t, 100)        # 10 s, head above hips
     print(f"[head-low] 1.5 s={quick} 2.5 s={held} stoop 10 s={stoop}")
     assert not quick, "a quick pick-up (head below hips 1.5 s) is not a fall"
     assert held, "the head below the hips for 2 s is a fall"
@@ -186,29 +182,28 @@ def test_head_below_hips_held_is_a_fall():
 def test_hips_at_floor_height_is_a_fall():
     # A slow slide down a wall: upright all the way, the hips 1.5 torso lengths
     # under the standing height after 5 s. A chair seat (0.8) is not a fall.
-    no_ref = lambda x, y: None
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 42, STANDING, clock.now(), 10, fq=no_ref)
+    _, t = _feed(tr, "c", 42, STANDING, clock.now(), 10)
     fired = False
     for i in range(1, 51):
-        f, t = _feed(tr, "c", 42, _upright_at(300 + 225 * i / 50), t, 1, fq=no_ref)
+        f, t = _feed(tr, "c", 42, _upright_at(300 + 225 * i / 50), t, 1)
         fired = fired or f
-    f, _ = _feed(tr, "c", 42, _upright_at(525), t, 20, fq=no_ref)
+    f, _ = _feed(tr, "c", 42, _upright_at(525), t, 20)
     slide = fired or f
     tr2 = PostureTracker()
-    _, t = _feed(tr2, "c", 43, STANDING, clock.now(), 10, fq=no_ref)
-    seat, _ = _feed(tr2, "c", 43, _upright_at(420), t, 60, fq=no_ref)
+    _, t = _feed(tr2, "c", 43, STANDING, clock.now(), 10)
+    seat, _ = _feed(tr2, "c", 43, _upright_at(420), t, 60)
     # Walked to another spot (legs hidden behind desks: the standing height is
     # not renewed on the way), then sat where the floor is lower in the
     # picture — nearer a high camera: the hips a torso and a half below the old
     # standing height from perspective alone; not a fall (bench replay 18:51).
     tr3 = PostureTracker()
-    _, t = _feed(tr3, "c", 45, STANDING, clock.now(), 10, fq=no_ref)
+    _, t = _feed(tr3, "c", 45, STANDING, clock.now(), 10)
     walked = False
     for i in range(1, 16):
-        f, t = _feed(tr3, "c", 45, _upright_at(300, 200 + 15 * i), t, 1, fq=no_ref)
+        f, t = _feed(tr3, "c", 45, _upright_at(300, 200 + 15 * i), t, 1)
         walked = walked or f
-    sat, _ = _feed(tr3, "c", 45, _upright_at(525, 425), t, 30, fq=no_ref)
+    sat, _ = _feed(tr3, "c", 45, _upright_at(525, 425), t, 30)
     print(f"[floor] slow slide={slide} chair seat={seat} walk-closer-then-sit={walked or sat}")
     assert slide, "the hips sinking to floor height is a fall, even upright and slow"
     assert tr.fall_way("c", 42) == "hips at floor height", tr.fall_way("c", 42)
@@ -218,12 +213,11 @@ def test_hips_at_floor_height_is_a_fall():
 
 
 def test_seated_slump_held_is_a_fall():
-    no_ref = lambda x, y: None
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 44, SIT, clock.now(), 20, fq=no_ref)
-    brief, t = _feed(tr, "c", 44, SIT_SLUMP, t, 30, fq=no_ref)      # 3 s, then up
-    _, t = _feed(tr, "c", 44, SIT, t, 20, fq=no_ref)
-    held, _ = _feed(tr, "c", 44, SIT_SLUMP, t, 60, fq=no_ref)       # 6 s
+    _, t = _feed(tr, "c", 44, SIT, clock.now(), 20)
+    brief, t = _feed(tr, "c", 44, SIT_SLUMP, t, 30)      # 3 s, then up
+    _, t = _feed(tr, "c", 44, SIT, t, 20)
+    held, _ = _feed(tr, "c", 44, SIT_SLUMP, t, 60)       # 6 s
     print(f"[seated-slump] 3 s={brief} 6 s={held}")
     assert not brief, "leaning onto the desk for 3 s is not a fall"
     assert held, "seated, slumped onto the desk for 5 s is a fall"
@@ -239,15 +233,14 @@ LIE_SOFA = {0: (60, 420), 1: (58, 418), 2: (62, 418), 3: (55, 420), 4: (65, 420)
 
 
 def test_lying_down_on_a_sofa_is_way_e():
-    no_ref = lambda x, y: None
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 46, SIT, clock.now(), 20, fq=no_ref)        # sat on the sofa
-    lay, _ = _feed(tr, "c", 46, LIE_SOFA, t, 15, fq=no_ref)            # 1.5 s lying
+    _, t = _feed(tr, "c", 46, SIT, clock.now(), 20)        # sat on the sofa
+    lay, _ = _feed(tr, "c", 46, LIE_SOFA, t, 15)            # 1.5 s lying
     tr2 = PostureTracker()
-    found, _ = _feed(tr2, "c", 47, LIE_SOFA, clock.now(), 30, fq=no_ref)  # first seen lying
+    found, _ = _feed(tr2, "c", 47, LIE_SOFA, clock.now(), 30)  # first seen lying
     tr3 = PostureTracker()
-    _, t = _feed(tr3, "c", 48, SIT, clock.now(), 20, fq=no_ref)
-    slump, _ = _feed(tr3, "c", 48, SIT_SLUMP, t, 30, fq=no_ref)        # 3 s onto the desk
+    _, t = _feed(tr3, "c", 48, SIT, clock.now(), 20)
+    slump, _ = _feed(tr3, "c", 48, SIT_SLUMP, t, 30)        # 3 s onto the desk
     print(f"[lying] lay down={lay} way={tr.fall_way('c', 46)!r} found lying={found} "
           f"desk slump 3 s={slump}")
     assert lay and tr.fall_way("c", 46) == "lying, the legs level", "lying down is way (e)"
@@ -260,9 +253,8 @@ def test_fall_across_an_id_switch_fires():
     # The tracker swaps ids mid-fall: the new track is born lying down, but the
     # old track stood at that spot a moment ago — the hip drop still counts.
     tr = PostureTracker()
-    no_ref = lambda x, y: None
-    _, t1 = _feed(tr, "c", 7, STANDING, clock.now(), 10, fq=no_ref)
-    fired, _ = _feed(tr, "c", 8, FALLEN, t1, 6, fq=no_ref)
+    _, t1 = _feed(tr, "c", 7, STANDING, clock.now(), 10)
+    fired, _ = _feed(tr, "c", 8, FALLEN, t1, 6)
     print(f"[id-switch] confirmed={fired}")
     assert fired, "a fall must survive a tracker id switch"
     print("[id-switch] PASS")
@@ -273,7 +265,6 @@ def test_neighbour_standing_beside_does_not_lend_height():
     # standing: the standing neighbour is another person, not a lost id.
     from datetime import timedelta
     tr = PostureTracker()
-    no_ref = lambda x, y: None
     t = clock.now()
     beside = {k: (x + 60, y - 80) for k, (x, y) in STANDING.items()}
     fired = False
@@ -281,7 +272,7 @@ def test_neighbour_standing_beside_does_not_lend_height():
         for tid, coords in ((20, beside), (21, SLUMPED)):
             pose = PoseEstimation(track_id=tid, camera_id="c", frame_id=k,
                                   timestamp=t, keypoints=_kp(coords))
-            tr.update("c", tid, pose, floor_query=no_ref)
+            tr.update("c", tid, pose)
             fired |= tr.confirm_fall("c", tid)
         t += timedelta(seconds=0.1)
     print(f"[neighbour] confirmed={fired}")
@@ -294,8 +285,7 @@ def test_found_lying_alone_does_not_fire():
     # seen — a bed, a sofa): no descent, no fall. The stillness rule owns a
     # person found lying still.
     tr = PostureTracker()
-    no_ref = lambda x, y: None
-    fired, _ = _feed(tr, "c", 9, FALLEN, clock.now(), 30, fq=no_ref)
+    fired, _ = _feed(tr, "c", 9, FALLEN, clock.now(), 30)
     print(f"[found-lying] confirmed={fired}")
     assert not fired, "no observed descent -> not a fall"
     print("[found-lying] PASS")
@@ -306,9 +296,8 @@ def test_rolling_off_a_bed_fires():
     # horizontal streak never breaks, but the hips drop — a fall.
     lying_on_bed = {k: (x, y - 150) for k, (x, y) in FALLEN.items()}
     tr = PostureTracker()
-    no_ref = lambda x, y: None
-    before, t1 = _feed(tr, "c", 10, lying_on_bed, clock.now(), 20, fq=no_ref)
-    fired, _ = _feed(tr, "c", 10, FALLEN, t1, 6, fq=no_ref)
+    before, t1 = _feed(tr, "c", 10, lying_on_bed, clock.now(), 20)
+    fired, _ = _feed(tr, "c", 10, FALLEN, t1, 6)
     print(f"[bed-roll] on bed={before} rolled off={fired}")
     assert not before and fired, "lying on a bed is not a fall; rolling off it is"
     print("[bed-roll] PASS")
@@ -320,30 +309,12 @@ def test_hip_drop_off_restores_any_horizontal():
     settings.fall_min_hip_drop = 0.0
     try:
         tr = PostureTracker()
-        fired, _ = _feed(tr, "c", 11, FALLEN, clock.now(), 6, fq=lambda x, y: None)
+        fired, _ = _feed(tr, "c", 11, FALLEN, clock.now(), 6)
     finally:
         settings.fall_min_hip_drop = old
     print(f"[drop-off] confirmed={fired}")
     assert fired, "FALL_MIN_HIP_DROP=0 must keep the old any-horizontal behaviour"
     print("[drop-off] PASS")
-
-
-def test_require_near_floor_suppresses_no_zone():
-    # With fall_require_near_floor=True and no zone, we can't prove near-floor,
-    # so it must NOT fire (the opt-in stricter mode).
-    from config.settings import settings
-    tr = PostureTracker()
-    t0 = clock.now()
-    old = settings.fall_require_near_floor
-    settings.fall_require_near_floor = True
-    try:
-        no_ref = lambda x, y: None
-        fired, _ = _feed(tr, "c", 5, FALLEN, t0, 20, fq=no_ref)
-    finally:
-        settings.fall_require_near_floor = old
-    print(f"[strict/no-zone] confirmed={fired}")
-    assert not fired, "strict mode without a floor zone must not confirm"
-    print("[strict/no-zone] PASS")
 
 
 def test_departed_tracks_are_forgotten():
@@ -365,11 +336,11 @@ HIDDEN = {k: v for k, v in FALLEN.items() if k not in (11, 12)}
 JITTER = {**FALLEN, 11: (276.6, 514.3), 12: (286.6, 516.3)}
 
 
-def _feed_seq(tracker, cam, tid, seq, t0, dt=0.1, fq=floor_q):
+def _feed_seq(tracker, cam, tid, seq, t0, dt=0.1):
     """Feed one pose per entry; True if a fall fired on any of them."""
     t, fired = t0, False
     for coords in seq:
-        f, t = _feed(tracker, cam, tid, coords, t, 1, dt=dt, fq=fq)
+        f, t = _feed(tracker, cam, tid, coords, t, 1, dt=dt)
         fired = fired or f
     return fired, t
 
@@ -443,13 +414,12 @@ def test_torso_angle():
 # Hips 1.27 torso lengths below standing (on the floor) / 0.61 (on a bed).
 FLOOR = {k: (x, y + 40) for k, (x, y) in FALLEN.items()}
 ON_BED = {k: (x, y - 60) for k, (x, y) in FALLEN.items()}
-no_zone = lambda x, y: None
 
 
 def _fall_drops(tr, cam, tid, coords, t, n):
     drops = []
     for _ in range(n):
-        f, t = _feed(tr, cam, tid, coords, t, 1, fq=no_zone)
+        f, t = _feed(tr, cam, tid, coords, t, 1)
         if f:
             drops.append(tr.fall_drop(cam, tid))
     return drops, t
@@ -457,10 +427,10 @@ def _fall_drops(tr, cam, tid, coords, t, n):
 
 def test_height_a_body_lies_at():
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 30, STANDING, clock.now(), 10, fq=no_zone)
+    _, t = _feed(tr, "c", 30, STANDING, clock.now(), 10)
     floor, _ = _fall_drops(tr, "c", 30, FLOOR, t, 10)
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 31, STANDING, clock.now(), 10, fq=no_zone)
+    _, t = _feed(tr, "c", 31, STANDING, clock.now(), 10)
     bed, _ = _fall_drops(tr, "c", 31, ON_BED, t, 10)
     print(f"[height] floor={floor} bed={bed}")
     assert len(floor) == 1 and floor[0] >= 1.0, "on the floor: >= 1 torso below standing"
@@ -472,7 +442,7 @@ def test_rolling_out_of_bed_alerts_again():
     # Lay down on the bed (alerted at furniture height), then rolled out onto
     # the floor without ever sitting up: a fall, even inside the cooldown.
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 32, STANDING, clock.now(), 10, fq=no_zone)
+    _, t = _feed(tr, "c", 32, STANDING, clock.now(), 10)
     bed, t = _fall_drops(tr, "c", 32, ON_BED, t, 10)
     out, t = _fall_drops(tr, "c", 32, FLOOR, t, 30)
     print(f"[out-of-bed] on the bed={bed} rolled out={out}")
@@ -487,7 +457,7 @@ def test_a_fall_through_bed_height_alerts_once():
     # one alert, and its height is unknown (a fall wherever it is) — not "lying
     # on the bed, then rolled out" (bench 2026-11-29: alerted twice, 1 s apart).
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 34, STANDING, clock.now(), 10, fq=no_zone)
+    _, t = _feed(tr, "c", 34, STANDING, clock.now(), 10)
     drops = []
     for dy in (-110, -95, -80, -70, -60, -20, 20, 40, 40, 40, 40, 40, 40, 40):
         d, t = _fall_drops(tr, "c", 34, {k: (x, y + dy) for k, (x, y) in FALLEN.items()}, t, 1)
@@ -522,8 +492,7 @@ def _rule_alerts(zone):
     for coords, n in ((STANDING, 10), (ON_BED, 10), (FLOOR, 30)):
         for k in range(n):
             tr.update("c", 40, PoseEstimation(track_id=40, camera_id="c", frame_id=k,
-                                              timestamp=t, keypoints=_kp(coords)),
-                      floor_query=no_zone)
+                                              timestamp=t, keypoints=_kp(coords)))
             recs[40] = NS(timestamp=t, torso_angle_deg=90.0)
             out += [enricher.enrich(e, ctx).event_type for e in rule.evaluate(ctx)]
             t = t + timedelta(seconds=0.1)
@@ -554,16 +523,15 @@ def _vanish_fires(tr, cam, tid, at):
 def test_lost_with_the_head_below_the_hips_is_a_fall():
     # V1: going down, two frames with the head below the hips (too few for a
     # level fall), then no skeleton at all: one fall, once, after the gap.
-    no_ref = lambda x, y: None
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 50, STANDING, clock.now(), 10, fq=no_ref)
-    seen, t = _feed(tr, "c", 50, FALLEN, t, 2, fq=no_ref)
+    _, t = _feed(tr, "c", 50, STANDING, clock.now(), 10)
+    seen, t = _feed(tr, "c", 50, FALLEN, t, 2)
     early = _vanish_fires(tr, "c", 50, t + timedelta(seconds=0.8))
     fired = _vanish_fires(tr, "c", 50, t + timedelta(seconds=1.6))
     again = _vanish_fires(tr, "c", 50, t + timedelta(seconds=3.0))
     # lost while upright (walked behind furniture): nothing
     tr2 = PostureTracker()
-    _, t2 = _feed(tr2, "c", 51, STANDING, clock.now(), 10, fq=no_ref)
+    _, t2 = _feed(tr2, "c", 51, STANDING, clock.now(), 10)
     upright = _vanish_fires(tr2, "c", 51, t2 + timedelta(seconds=2.0))
     # lost at the picture's edge (leaving the view, not lost): nothing
     tr3 = PostureTracker()
@@ -585,21 +553,20 @@ def test_lost_with_the_head_below_the_hips_is_a_fall():
 def test_found_down_where_someone_was_lost_is_a_fall():
     # V2: lost while upright (the fall itself in the gap), then a new track
     # already down at the same spot: that new track's fall.
-    no_ref = lambda x, y: None
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 60, STANDING, clock.now(), 10, fq=no_ref)
-    found, _ = _feed(tr, "c", 61, FALLEN, t + timedelta(seconds=2.0), 1, fq=no_ref)
+    _, t = _feed(tr, "c", 60, STANDING, clock.now(), 10)
+    found, _ = _feed(tr, "c", 61, FALLEN, t + timedelta(seconds=2.0), 1)
     # reborn upright (a tracker switch while walking): nothing
     tr2 = PostureTracker()
-    _, t2 = _feed(tr2, "c", 62, STANDING, clock.now(), 10, fq=no_ref)
-    up, _ = _feed(tr2, "c", 63, STANDING, t2 + timedelta(seconds=2.0), 1, fq=no_ref)
+    _, t2 = _feed(tr2, "c", 62, STANDING, clock.now(), 10)
+    up, _ = _feed(tr2, "c", 63, STANDING, t2 + timedelta(seconds=2.0), 1)
     # down, but the other was lost 6 s before — or is still in view
     tr3 = PostureTracker()
-    _, t3 = _feed(tr3, "c", 64, STANDING, clock.now(), 10, fq=no_ref)
-    late, _ = _feed(tr3, "c", 65, FALLEN, t3 + timedelta(seconds=6.0), 1, fq=no_ref)
+    _, t3 = _feed(tr3, "c", 64, STANDING, clock.now(), 10)
+    late, _ = _feed(tr3, "c", 65, FALLEN, t3 + timedelta(seconds=6.0), 1)
     tr4 = PostureTracker()
-    _, t4 = _feed(tr4, "c", 66, STANDING, clock.now(), 10, fq=no_ref)
-    near, _ = _feed(tr4, "c", 67, FALLEN, t4 + timedelta(seconds=0.2), 1, fq=no_ref)
+    _, t4 = _feed(tr4, "c", 66, STANDING, clock.now(), 10)
+    near, _ = _feed(tr4, "c", 67, FALLEN, t4 + timedelta(seconds=0.2), 1)
     print(f"[found-down] found={found} upright={up} 6 s later={late} other still in view={near}")
     assert found, "a person found down where someone was just lost is a fall"
     assert not up and not late and not near
@@ -609,12 +576,11 @@ def test_found_down_where_someone_was_lost_is_a_fall():
 def test_lost_then_found_down_is_one_alert():
     # V1 for the lost track, then V2 for its successor at the same spot: the
     # same fall — one alert.
-    no_ref = lambda x, y: None
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 70, STANDING, clock.now(), 10, fq=no_ref)
-    _, t = _feed(tr, "c", 70, FALLEN, t, 2, fq=no_ref)
+    _, t = _feed(tr, "c", 70, STANDING, clock.now(), 10)
+    _, t = _feed(tr, "c", 70, FALLEN, t, 2)
     v1 = _vanish_fires(tr, "c", 70, t + timedelta(seconds=1.6))
-    v2, _ = _feed(tr, "c", 71, FALLEN, t + timedelta(seconds=1.9), 1, fq=no_ref)
+    v2, _ = _feed(tr, "c", 71, FALLEN, t + timedelta(seconds=1.9), 1)
     print(f"[one-alert] lost={v1} found={v2}")
     assert v1 and not v2, "one fall across a tracker switch is one alert"
     print("[one-alert] PASS")
@@ -625,7 +591,7 @@ def test_standing_elsewhere_is_no_reference():
     # height, so the reference is not used (the enricher then keeps a fall).
     far = {k: (x + 400, y) for k, (x, y) in ON_BED.items()}
     tr = PostureTracker()
-    _, t = _feed(tr, "c", 33, STANDING, clock.now(), 10, fq=no_zone)
+    _, t = _feed(tr, "c", 33, STANDING, clock.now(), 10)
     drops, _ = _fall_drops(tr, "c", 33, far, t, 10)
     print(f"[far-reference] drops={drops}")
     assert drops == [None], "a standing height from elsewhere must not be trusted"
@@ -683,7 +649,6 @@ if __name__ == "__main__":
     test_recovered_fall_still_fires()
     test_bending_does_not_fire()
     test_no_zone_horizontal_fires()
-    test_require_near_floor_suppresses_no_zone()
     test_slump_at_desk_is_not_a_level_fall()
     test_head_below_hips_held_is_a_fall()
     test_hips_at_floor_height_is_a_fall()

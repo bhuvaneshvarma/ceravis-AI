@@ -34,14 +34,14 @@ def zone_name_roles(name: list[str] = Query(default=[]),
                     ignored: list[str] = Query(default=[])):
     """What each zone means to the analytics (common/zone_roles.py): from its
     NAME and the installer's ignore choice (`ignored`, one per name in the same
-    order: "true", "false", or empty = not chosen) — ignored, floor, rest place
-    or area, whether it is named in alert texts, whether it is a height
-    reference and whether its name suggests ignoring — plus every role with the
+    order: "true", "false", or empty = not chosen) — ignored, rest place or
+    area, whether it is named in alert texts and whether its name suggests
+    ignoring — plus every role with the
     words that give it. The zones page shows it beside each zone and as a zone
     is named and marked."""
     return {"zones": [zone_roles.describe(n, _choice(ignored[i] if i < len(ignored) else None))
                       for i, n in enumerate(name[:64])],
-            "roles": zone_roles.legend(), "height_words": zone_roles.height_words()}
+            "roles": zone_roles.legend()}
 
 
 @router.post("")

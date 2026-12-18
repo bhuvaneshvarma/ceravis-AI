@@ -9,7 +9,8 @@ place that asks it.
   2. The resolver: an ignored zone drops the person and is never named; the
      place named is the zone they are on before the floor around it, whatever
      the drawing order; a rest place counts wherever it overlaps.
-  3. The floor reference reads floors and furniture the same way.
+  3. There is no floor role and no height reference: a "floor" name is an
+     area, never a rest place.
   4. The fall on a bed drawn over the floor is lying down (at bed height),
      drawn in either order.
   5. The zones page's /roles answer.
@@ -26,7 +27,6 @@ import sys
 from types import SimpleNamespace
 
 from common import zone_roles
-from common.floor_reference import FloorReference
 from common.zone_resolver import ZoneResolver
 
 failures: list[str] = []
@@ -55,17 +55,15 @@ print("1. roles from whole words")
 for name, want in [
         ("TV wall", "ignored"), ("TVs", "ignored"), ("Mirror", "ignored"),
         ("Ignore - poster", "ignored"), ("Monitoring desk", "area"),
-        ("Living room floor", "floor"), ("Bedside floor", "floor"),
-        ("Sofa floor", "floor"), ("Floorlamp", "area"),
+        ("Living room floor", "area"), ("Bedside floor", "area"),
+        ("Sofa floor", "area"), ("Floorlamp", "area"),
         ("Bed", "rest"), ("Beds", "rest"), ("Couches", "rest"), ("sofa", "rest"),
         ("Recliner", "rest"), ("Bedside", "area"), ("Sofabed", "area"),
         ("Chair", "area"), ("Bench", "area"), ("Lounge", "area"),
         ("Kitchen", "area"), ("", "area")]:
     got = zone_roles.role(name)
     check(f"{name!r} -> {want}", got == want, got)
-check("a bed is a height reference", zone_roles.is_furniture("Bed"))
-check("a TV table is ignored, never a height reference",
-      zone_roles.role("TV table") == "ignored" and not zone_roles.is_furniture("TV table"))
+check("a TV table is ignored", zone_roles.role("TV table") == "ignored")
 d = zone_roles.describe("TV wall")
 check("an ignored zone is named in no text", d["named_in_texts"] is False and d["label"] == "Ignored")
 check("any other zone is named", zone_roles.describe("Fridge")["named_in_texts"] is True)
@@ -85,15 +83,14 @@ desk = ZoneResolver(_Zones([zone("Monitoring desk", 0, 0, 100, 100)]))
 check("a 'Monitoring desk' keeps its people (no substring match)",
       not desk.excludes("c", 20, 10, 80, 90) and desk.area_for("c", 50, 50) == "Monitoring desk")
 
-print("\n3. the floor reference")
-ref = FloorReference(_Zones([zone("Kitchen floor", 0, 500, 1000, 1000),
-                             zone("Floorlamp", 0, 0, 100, 100),
-                             zone("Table", 300, 200, 500, 400),
-                             zone("TV table", 700, 200, 900, 400)]))
-fl, furn = ref._polys("c")
-check("one floor ('Kitchen floor'; 'Floorlamp' is not one)", len(fl) == 1)
-check("one height reference ('Table'; the ignored 'TV table' is not one)", len(furn) == 1)
-check("a head inside the floor is near it", ref.near_floor("c", 50, 700) is True)
+print("\n3. no floor role, no height reference")
+check("there is no floor role", not hasattr(zone_roles, "FLOOR")
+      and not hasattr(zone_roles, "is_furniture") and not hasattr(zone_roles, "height_words"))
+for name in ("Kitchen floor", "Floor", "Bedroom floor"):
+    check(f"{name!r} is an area", zone_roles.role(name) == "area", zone_roles.role(name))
+check("'Floor by the bed' is never a rest place", zone_roles.role("Floor by the bed") == "area")
+check("the floor reference module is gone", __import__("importlib.util").util.find_spec(
+      "common.floor_reference") is None)
 
 print("\n4. a fall on a bed drawn over the floor")
 from common import clock                        # noqa: E402
@@ -129,21 +126,19 @@ check("the page is told which names suggest ignoring",
 check("the ignore words are marked as suggestions, the choice is the installer's",
       out["roles"][0]["chosen"] is True and not any(r["chosen"] for r in out["roles"][1:]))
 check("every role with its words",
-      [r["role"] for r in out["roles"]] == ["ignored", "floor", "rest", "area"]
-      and "tv" in out["roles"][0]["words"] and "bed" in out["roles"][2]["words"]
-      and "chair" not in out["roles"][2]["words"])
+      [r["role"] for r in out["roles"]] == ["ignored", "rest", "area"]
+      and "tv" in out["roles"][0]["words"] and "bed" in out["roles"][1]["words"]
+      and "chair" not in out["roles"][1]["words"])
+check("no height words are sent any more", "height_words" not in out)
 
 print("\n6. the installer's choice decides")
 for name, ignored, want in [
         ("Kitchen", True, "ignored"), ("Bed", True, "ignored"),
         ("TV wall", False, "area"), ("Mirror", False, "area"),
-        ("TV floor", False, "floor"), ("Sofa by the TV", False, "rest"),
+        ("TV floor", False, "area"), ("Sofa by the TV", False, "rest"),
         ("TV wall", None, "ignored"), ("Kitchen", None, "area")]:
     got = zone_roles.role(name, ignored)
     check(f"{name!r} marked {ignored} -> {want}", got == want, got)
-check("a watched 'TV table' is a height reference again",
-      zone_roles.is_furniture("TV table", False) and not zone_roles.is_furniture("TV table"))
-check("an ignored 'Bed' is no height reference", not zone_roles.is_furniture("Bed", True))
 check("a non-bool choice from a hand-edited file counts as not chosen",
       zone_roles.role("TV wall", "no") == "ignored" and zone_roles.role("Kitchen", 1) == "area")
 mixed = ZoneResolver(_Zones([zone("Bedroom floor", 0, 0, 1000, 1000),
@@ -156,11 +151,6 @@ check("a zone marked 'ignore' drops its people and names nothing",
       mixed.excludes("c", 150, 150, 250, 290) and mixed.area_for("c", 200, 200) == "Bedroom floor")
 check("a zone saved before the choice is read from its name, as before",
       mixed.excludes("c", 410, 610, 490, 690))
-ref = FloorReference(_Zones([zone("Floor", 0, 500, 1000, 1000, ignored=True),
-                             zone("TV table", 300, 200, 500, 400, ignored=False)]))
-fl, furn = ref._polys("c")
-check("the floor reference follows the choice (ignored floor: none; watched TV table: one)",
-      len(fl) == 0 and len(furn) == 1)
 
 from schemas.zone import Zone                    # noqa: E402
 check("a zone without the choice still loads (saved before it existed)",

@@ -5,6 +5,15 @@ branches are explained in `CLAUDE.md` ("Branches").
 
 ## Next (on `dev_ceravis2.0`, not released yet)
 
+- **1B — no floor zone, no furniture height guess** (owner, 2026-12-18). A zone
+  drawn on the picture is not the floor plane: a head landing outside a drawn
+  "floor" (short polygon, furniture in the way, a fall toward a wall) switched
+  the level-body fall off, and furniture zones did the same from their top edge.
+  Both are gone (`common/floor_reference.py`, `FLOOR_ZONE_KEYWORD`,
+  `FALL_REQUIRE_NEAR_FLOOR`, `FURNITURE_ZONE_KEYWORDS`); a fall is judged from the
+  person's own body only. A "Kitchen floor" zone already drawn stays, as an area
+  named in the texts (after any zone inside it) and never a rest place; the Zones
+  page shows three roles: ignored, rest place, area.
 - **3D fix — the tunnel starts again after every restart** (2026-12-18). 1.2.0.1's
   frpc.service made its config `root:root` before each start (`%u` is root in a
   system service, not `User=`), so frpc could not read it and retried every 5 s

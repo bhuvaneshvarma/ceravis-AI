@@ -15,7 +15,7 @@
    standing in front of it still is): when naming a zone, and on every saved
    zone (zone.ignored). A name never ignores anything by itself; a name like
    "TV wall" only suggests it. What a zone then is
-   (ignored / floor / rest place / area) is decided on the device by ONE reader
+   (ignored / rest place / area) is decided on the device by ONE reader
    (common/zone_roles.py); this panel only shows it — beside every zone, as a
    zone is named and marked, and in a legend — from GET /api/v1/zones/roles,
    so the page and the analytics never disagree.
@@ -81,7 +81,7 @@ function mountZones(root, opts = {}) {
 
   /* ---- what each zone is (the device's one reader, cached by name + choice) ---- */
   const ROLE = {};                                  // key(name, ignored) -> describe()
-  const PILL = { ignored: "pill-bad", floor: "pill-info", rest: "pill-warn", area: "pill-ok" };
+  const PILL = { ignored: "pill-bad", rest: "pill-warn", area: "pill-ok" };
   const IGNORED_STROKE = "#f87171";
   const flag = (v) => (v === true ? "true" : v === false ? "false" : "");
   const key = (name, ignored) => `${flag(ignored)}|${name}`;
@@ -168,9 +168,8 @@ function mountZones(root, opts = {}) {
             : x.words.length ? "Named with: " + words(x) : "Any other name."}</div></div>
       </div>`).join("") +
       `<div class="faint mt">A watched zone is never ignored, whatever its name. Whole words
-        count ("bedside" is not "bed"). A name with
-        ${(r.height_words || []).map(escHtml).join(", ")} is also a height reference
-        for the fall test.</div>`;
+        count ("bedside" is not "bed"). There is no floor zone: a fall is judged
+        from the person's own body, anywhere in the picture.</div>`;
   }
 
   async function refresh() {

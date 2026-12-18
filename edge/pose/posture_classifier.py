@@ -455,7 +455,6 @@ class PostureTracker:
         camera_id: str,
         track_id: int,
         pose: PoseEstimation,
-        floor_query=None,          # callable(head_x, head_y) -> bool|None, or None
         frame_h: int = 0,          # AI frame height — lets the classifier see truncation
         frame_w: int = 0,          # AI frame width — a skeleton at the edge is leaving
     ) -> PostureResult:
@@ -482,7 +481,7 @@ class PostureTracker:
         # The ONE fall machine: the DOWN state is the FALLEN label the UI and
         # rules read AND the alert trigger — the moment a fall is detected it is
         # raised (confirm_fall), with no post-fall wait. Same signal, one depth.
-        self._update_fall_fsm(camera_id, track_id, st, raw, pose.timestamp, floor_query)
+        self._update_fall_fsm(camera_id, track_id, st, raw, pose.timestamp)
 
         def out(posture: Posture) -> PostureResult:
             return PostureResult(posture, raw.confidence, raw.torso_angle_deg,
@@ -870,24 +869,23 @@ class PostureTracker:
 
     # ---- the ONE fall FSM -------------------------------------------
     def _update_fall_fsm(self, camera_id: str, track_id: int, st: _TrackState,
-                         raw: PostureResult, ts: datetime, floor_query) -> None:
+                         raw: PostureResult, ts: datetime) -> None:
         """Single owner of the fall signal — detection IS the alert, no wait:
 
           DOWN   — N consecutive ~horizontal frames (fall_confirmation_frames)
                    lasting >= fall_confirm_secs, whose HIPS dropped on the way (_hip_drop): the FALLEN posture
                    label update() returns (monitor dot, rules). Latched for the
                    rest of the horizontal streak, so lying still stays FALLEN.
-          ALERT  — the SAME DOWN, at/near the ground, raised the INSTANT it is
+          ALERT  — the SAME DOWN, raised the INSTANT it is
                    seen (confirm_fall drains it). Falls are prioritised: a person
                    who fell and is already moving or getting back up has still
                    fallen, so we alert on detection and never wait for a post-fall
                    immobility hold. Latched so one fall episode = one alert
                    (confirm_fall's cooldown is the backstop).
 
-        The near-floor check is the ONE discriminator kept, to separate a fall
-        (head drops to the ground) from bending over (torso horizontal but head
-        still high) — draw a floor zone so that check has teeth. With no floor
-        zone drawn a confirmed horizontal is taken as a fall (fail loud).
+        No drawn zone is asked (owner, 2026-12-18): a polygon on the picture is
+        not the floor plane. Bending over is told from a fall by the body
+        itself — the hips must come down (fall_min_hip_drop).
 
         Only a CLEAR upright frame ends a streak. A frame with no torso (hips
         or shoulders hidden by a duvet, a bed edge, a carer) and a frame in the
@@ -921,9 +919,6 @@ class PostureTracker:
         if no_torso:
             return                             # no head/hip to judge: change nothing
 
-        near = floor_query(raw.head_x, raw.head_y) if floor_query is not None else None
-        near_ok = (near is True) or (near is None and not settings.fall_require_near_floor)
-
         # ---- immediate, prioritised trigger -------------------------
         # fall_drop: how low the body lies, for telling the floor from a bed or
         # a sofa (the enricher's rest-zone decision) — None ("cannot tell", so
@@ -936,9 +931,8 @@ class PostureTracker:
         # office alerted twice, 1 s apart). FallRule sends that second alert
         # only when the first went out as "lying down" (2026-12-09/14: with no
         # rest zone drawn the first was already a fall, and one fall still
-        # alerted twice, 1 s apart). The near-floor check gates only the
-        # level body: the other ways in are about the head and the hips.
-        if (st.fall_down and near_ok) or cue:
+        # alerted twice, 1 s apart).
+        if st.fall_down or cue:
             below = self._below_standing(st, raw)
             deeper = (st.fall_alerted and st.fall_drop is not None and below is not None
                       and st.fall_drop < settings.rest_lying_max_drop <= below)
@@ -947,7 +941,7 @@ class PostureTracker:
                 # (a roll out of bed is read on the floor: its height is known)
                 st.fall_drop = below if deeper or not self._landing(st, ts) else None
                 st.fall_deeper = deeper
-                st.fall_way = ("level body, hips came down" if st.fall_down and near_ok
+                st.fall_way = ("level body, hips came down" if st.fall_down
                                else self._cue_way(st, ts))
                 st.fall_confirmed_pending = True   # …alert NOW
         else:
@@ -1087,10 +1081,7 @@ class PostureTracker:
         # seated slump and a stoop all have the feet far below the hips. A
         # frame that does not show it ends nothing; a gap longer than
         # _LYING_GAP_SECS starts the run again.
-        # (A level body like (a): off in the opt-in strict mode, where a level
-        # body counts only when proven near the floor.)
-        flat = (not settings.fall_require_near_floor
-                and raw.head_seen and raw.legs_drop is not None
+        flat = (raw.head_seen and raw.legs_drop is not None
                 and raw.legs_drop <= settings.fall_lying_legs_drop
                 and (raw.shin_drop is None or raw.shin_drop <= settings.fall_lying_shin_drop)
                 and math.degrees(math.atan2(abs(raw.head_x - raw.hip_x),

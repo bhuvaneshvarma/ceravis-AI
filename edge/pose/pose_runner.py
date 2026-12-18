@@ -6,7 +6,6 @@ import time
 
 from common.crops import crop_person
 from common.freshness import TRACK_FRESH_SECS, is_fresh
-from common.floor_reference import FloorReference
 from config.settings import settings
 from ingestion.frame_buffer import FrameBuffer
 from pose.pose_buffer import PoseBuffer
@@ -117,7 +116,6 @@ class PoseRunner:
         self._tracks = track_buffer
         self._postures = posture_buffer
         self._tracker = PostureTracker()
-        self._floor = FloorReference()         # scene-aware fall: ground reference
         self._metrics = (
             metrics_registry.get_or_create("pose") if metrics_registry else None
         )
@@ -273,10 +271,7 @@ class PoseRunner:
     # ---- shared posture write ---------------------------------------
     def _classify(self, camera_id: str, track_id: int,
                   pose: PoseEstimation, frame_h: int = 0, frame_w: int = 0) -> None:
-        # "low" = on/near the floor OR below nearby furniture height (table/
-        # chair/bed) — the scene-aware fall cue.
-        low_q = lambda x, y: self._floor.is_low(camera_id, x, y)  # noqa: E731
-        res = self._tracker.update(camera_id, track_id, pose, floor_query=low_q,
+        res = self._tracker.update(camera_id, track_id, pose,
                                    frame_h=frame_h, frame_w=frame_w)
         self._postures.update(
             PostureRecord(
