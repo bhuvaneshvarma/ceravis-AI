@@ -5,6 +5,19 @@ branches are explained in `CLAUDE.md` ("Branches").
 
 ## Next (on `dev_ceravis2.0`, not released yet)
 
+- **3D fix — the tunnel starts again after every restart** (2026-12-18). 1.2.0.1's
+  frpc.service made its config `root:root` before each start (`%u` is root in a
+  system service, not `User=`), so frpc could not read it and retried every 5 s
+  from its first restart on (the bench from 2026-12-17 ~04:00; every 1.2.0.1
+  device from its install). The unit now reads its user from itself (`systemctl
+  show -p User --value %n`), changes nothing unless that user's group is known,
+  and a failure there never keeps the tunnel down (`-`). A release counts as
+  healthy — and older releases are removed — only when the tunnel can start too
+  (`lib.sh tunnel_ready`: the config `root:<frpc's group> 640`, readable by
+  frpc's user; no network needed). `update.sh` puts a `root:root` config right
+  before switching, so updating a 1.2.0.1 device brings its tunnel back. Test:
+  `tests/test_frpc_unit.py` runs the unit's line as systemd does (it fails on
+  the old line) and checks no unit uses `%u %U %g %G %h %s`.
 - **1F — a fall's clip goes by its own call, `saveSnapshotVideo`** (2026-12-14):
   `saveSnapshot` carries the still and its annotation only, sent at once;
   the incident clip follows once its footage after the fall is recorded, by

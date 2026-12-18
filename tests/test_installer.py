@@ -153,11 +153,7 @@ unit = (ROOT / "cloud/systemd/frpc.service").read_text()
 cond = re.search(r'^ExecCondition=\+/bin/sh -c "(.*)"$', unit, re.M)
 check("frpc.service has an ExecCondition (run as root: it can read a private config)",
       cond is not None)
-pre = re.search(r"^ExecStartPre=\+/bin/sh -c '(.*)'$", unit, re.M)
-check("frpc.service makes its config private before every start",
-      pre is not None and 'chown root:"$$(id -gn %u)" /etc/frp/frpc.toml' in pre.group(1)
-      and "chmod 0640 /etc/frp/frpc.toml" in pre.group(1)
-      and pre.start() < unit.index("ExecStart=/usr/local/bin/frpc"))
+# What frpc.service's ExecStartPre DOES (as systemd runs it): tests/test_frpc_unit.py.
 lib = (ROOT / "setup/lib.sh").read_text(encoding="utf-8")
 check("install_frpc.sh and upgrade.sh make the config private (lib.sh)",
       "frpc_private_config()" in lib and "chmod 0640" in lib

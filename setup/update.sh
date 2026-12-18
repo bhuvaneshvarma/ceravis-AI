@@ -87,7 +87,11 @@ healthy() {
         if body="$(curl -fs --max-time 5 http://127.0.0.1:8000/health 2>/dev/null)" \
            && echo "$body" | grep -q '"status": *"ok"' \
            && echo "$body" | grep -q '"media_backbone": *true'; then
-            return 0
+            # and the tunnel can start (lib.sh; an older release's lib.sh has
+            # no such check - a rollback to it is judged by the app alone)
+            declare -F tunnel_ready >/dev/null || return 0
+            tunnel_ready
+            return
         fi
         sleep 5
     done
@@ -189,6 +193,11 @@ done
 remove_fleet_agent
 release_app_server
 install_unit "$NEW/cloud/systemd/frpc.service"
+# The tunnel config private and readable by frpc now - also on a device whose
+# file an earlier unit left root:root (1.2.0.1): frpc, retrying every 5 s,
+# starts on it again by itself. A running frpc is not restarted (an update
+# may well be run over it).
+frpc_private_config
 log "switching to $NEW_VERSION"
 switch_to "$NEW"
 # The edge_id hand-over (setup/sync_edge_id.sh): on at boot and on every change
