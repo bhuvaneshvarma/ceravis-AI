@@ -323,7 +323,13 @@ cam = Camera(room_name="Lounge", camera_id="LOUNGE", camera_name="Lounge cam",
              rtsp_url="rtsp://admin:S3cret@10.42.0.250:554/s0")
 _real = _cr.camera_config.get_all
 _cr.camera_config.get_all = lambda: [cam]
-check("signed in: the full camera record, exactly as before", list_cameras() == [cam])
+listed = list_cameras()
+check("signed in: the camera record without its login (owner, 2026-12-18)",
+      len(listed) == 1 and listed[0].rtsp_url == "rtsp://10.42.0.250:554/s0"
+      and listed[0].onvif_password is None
+      and listed[0].model_dump(exclude={"rtsp_url", "onvif_username", "onvif_password"})
+      == cam.model_dump(exclude={"rtsp_url", "onvif_username", "onvif_password"}))
+check("...the stored record keeps it", cam.rtsp_url == "rtsp://admin:S3cret@10.42.0.250:554/s0")
 _cr.camera_config.get_all = _real
 
 print("\n9. the routes no screen uses are gone (S7, owner 2026-12-14)")

@@ -5,6 +5,17 @@ branches are explained in `CLAUDE.md` ("Branches").
 
 ## Next (on `dev_ceravis2.0`, not released yet)
 
+- **4G — cameras connect by themselves; no password on any screen** (owner,
+  2026-12-18). The scan signs in to every camera on the device's hotspot with
+  the device's camera login: a green dot is connected, a picked one shows a
+  preview at once, then its room and **Save** (was "Save & start"). The login
+  fields, the stream URL field and "Connect & preview" are gone; so are the
+  TP-Link password buttons (talk-back always uses the device's own
+  `TAPO_PASSWORD`, which now replaces a typed one). Nothing secret reaches the
+  browser: the scan and preview carry none, and the camera list no longer sends
+  the cameras' logins (it did). Removed: `POST /api/v1/discovery/probe`, the
+  talk-back `PUT/DELETE …/credential` routes. Added: `GET
+  /api/v1/discovery/{ip}/preview.jpg`, `POST /api/v1/discovery/{ip}/add`.
 - **1B — no floor zone, no furniture height guess** (owner, 2026-12-18). A zone
   drawn on the picture is not the floor plane: a head landing outside a drawn
   "floor" (short polygon, furniture in the way, a fall toward a wall) switched

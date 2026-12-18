@@ -1,8 +1,10 @@
 /* =====================================================================
    Shared camera-management panel — ONE implementation used by BOTH the
    setup wizard (Step 2) and the dedicated cameras.html page.
-   mountCameras(root, { cloudSaveOnAdd }) renders: ONVIF discovery + connect,
-   an add-a-camera form (auto-filled RTSP + room), a registered-cameras table
+   mountCameras(root, { cloudSaveOnAdd }) renders: the camera scan (the device
+   connects every camera on its hotspot with its own camera login — nothing is
+   typed, no login or stream address reaches this page), a preview of the
+   picked camera with its room and Save, a registered-cameras table
    (start/stop/restart/delete — delete also clears the cloud), and a live
    verification wall (click a tile → fullscreen + PTZ). Returns
    { refresh, syncCameras, destroy }. Depends on ceravis.js (api, toast,
@@ -16,33 +18,21 @@ function mountCameras(root, opts = {}) {
   <div class="cam-panel">
     <div class="split">
       <div class="card">
-        <h2>Find cameras <span class="faint">(Wi-Fi / ONVIF)</span></h2>
-        <div class="hint mb">Scan this network, then sign in with the camera's own username and password.</div>
+        <h2>Find cameras <span class="faint">(camera hotspot)</span></h2>
+        <div class="hint mb">Cameras on this device's hotspot connect by themselves: a green
+          dot is connected. Pick one that is not added yet, then its room.</div>
         <div class="row">
           <button class="btn btn-ghost" id="d-scan">Scan network</button>
           <span class="probe-result" id="d-scan-out"></span>
         </div>
         <div id="d-list" class="mt"></div>
-        <div id="d-creds" class="mt" hidden>
-          <div class="grid-2">
-            <div><label class="f">Camera username</label>
-              <input type="text" id="d-user" placeholder="admin" /></div>
-            <div><label class="f">Camera password</label>
-              <input type="password" id="d-pass" /></div>
-          </div>
-          <div class="row mt">
-            <button class="btn btn-ghost" id="d-probe">Connect &amp; preview</button>
-            <span class="probe-result" id="d-probe-out"></span>
-          </div>
-        </div>
         <hr class="sep" />
         <h2>Add a camera</h2>
-        <label class="f">RTSP stream URL <span class="faint">(auto-filled when you connect)</span></label>
-        <input type="text" id="c-url" placeholder="rtsp://user:pass@192.168.x.x:554/stream1" />
         <label class="f">Room</label>
         <select id="c-room"><option value="">— select room —</option></select>
         <div class="row mt">
-          <button class="btn btn-primary" id="c-save">Save &amp; start</button>
+          <button class="btn btn-primary" id="c-save" disabled>Save</button>
+          <span class="probe-result" id="d-pick-out"></span>
         </div>
         <hr class="sep" />
         <h2>Registered cameras
@@ -52,12 +42,10 @@ function mountCameras(root, opts = {}) {
         <div id="t-card" hidden>
           <hr class="sep" />
           <h2>Talk-back <span class="faint">(speak through the camera)</span></h2>
-          <div class="hint mb">One password for the whole home: the <b>TP-Link account</b>
-            the Tapo app uses — not the camera password above. Every camera uses it,
-            including ones you add later. The device checks each camera by itself.</div>
+          <div class="hint mb">Uses this device's own TP-Link login — nothing to enter.
+            The device checks each camera by itself.</div>
           <div id="t-status" class="talk-verdicts"></div>
           <div class="row mt">
-            <button class="btn btn-ghost" id="t-set">Set TP-Link password</button>
             <button class="btn btn-ghost" id="t-check">Check cameras</button>
           </div>
         </div>
@@ -65,7 +53,14 @@ function mountCameras(root, opts = {}) {
 
       <div class="card">
         <h2>Live verification wall</h2>
-        <div class="hint mb">Live view of your saved cameras. Click one to open it fullscreen and set its angle.</div>
+        <div class="hint mb">The picked camera's preview, then your saved cameras live. Click
+          a saved one to open it fullscreen and set its angle.</div>
+        <div class="cam-tile d-preview mb" id="d-preview" hidden>
+          <div class="nosignal" id="d-preview-wait">CONNECTING…</div>
+          <img id="d-preview-img" alt="" hidden />
+          <div class="overlay"><span class="name" id="d-preview-name"></span>
+            <span class="room">· preview, not saved yet</span></div>
+        </div>
         <div class="cam-grid" id="c-grid"></div>
       </div>
     </div>
@@ -73,9 +68,8 @@ function mountCameras(root, opts = {}) {
 
   const gid = (id) => document.getElementById(id);
   const streams = {};
-  const DISC = { cams: [], sel: null, probed: null, profileToken: null };
+  const DISC = { cams: [], sel: null };
   let refreshTimer = null, _edgeId = null, destroyed = false;
-  let registeredIps = new Set();   // IPs of cameras already added (for the green dot)
 
   async function edgeId() {
     if (_edgeId !== null) return _edgeId;
@@ -85,15 +79,6 @@ function mountCameras(root, opts = {}) {
   }
 
   /* ---- friendly, short messages (never raw server text) ---- */
-  function friendlyProbeError(e) {
-    // The camera was just discovered (so it IS reachable): unless the error is a
-    // clear network failure, a probe failure means the login was wrong.
-    const d = ((e && (e.detail || e.message)) || "").toString().toLowerCase();
-    if (d.includes("cannot reach") || d.includes("timed out") || d.includes("timeout")
-        || d.includes("refused") || d.includes("unreachable") || d.includes("no route"))
-      return "Camera unreachable — check it's powered on and on this network.";
-    return "Incorrect camera username or password.";
-  }
   function friendlyCloudError(reason) {
     const d = (reason || "").toString().toLowerCase();
     if (d.includes("no camera") || d.includes("registered yet"))
@@ -106,10 +91,10 @@ function mountCameras(root, opts = {}) {
   }
 
   /* ---- registered cameras (table + controls) + room list + live wall ---- */
-  /* Talk-back lives inside camera setup, not beside it: the one password is
-     entered here, where the cameras are, and each camera's state is the
-     device's own silent check. Hidden entirely when talk-back is switched off
-     or the talk panel is not on this page. */
+  /* Talk-back lives inside camera setup, not beside it: each camera's state is
+     the device's own silent check, with the device's own TP-Link login. Hidden
+     entirely when talk-back is switched off or the talk panel is not on this
+     page. */
   async function talkStatus(res) {
     const card = gid("t-card");
     if (!card || !window.cvTalkPanel) return;
@@ -122,9 +107,7 @@ function mountCameras(root, opts = {}) {
     if (!res.enabled) return;
     const box = gid("t-status");
     box.innerHTML = "";
-    // One row per camera, each with its own actions: test it, give it its own
-    // password (a camera on a different TP-Link account), or put it back on
-    // the home password.
+    // One row per camera, with a Test of its talk line.
     (res.cameras || []).forEach(c => {
       const r = c.readiness || { state: c.configured ? "unknown" : "needs_password" };
       const name = prettyLabel(c.camera_name || c.camera_id);
@@ -138,12 +121,7 @@ function mountCameras(root, opts = {}) {
       t.textContent = r.state === "ready"
         ? " ready" + (r.elapsed_ms != null ? ` (${r.elapsed_ms} ms)` : "")
         : " — " + (r.message || r.state);
-      const src = document.createElement("div");
-      src.className = "faint talk-src";
-      src.textContent = !c.configured ? "No password yet"
-        : c.credential_scope === "camera" ? "Uses its own password"
-        : "Uses the home password";
-      text.append(b, t, src);
+      text.append(b, t);
       // This page is the INSTALLER's: under a camera that is not working, show
       // the device's own sentence — the refusal checklist (talkback.advice), or
       // when a paused camera resumes and how to resume it now.
@@ -174,26 +152,10 @@ function mountCameras(root, opts = {}) {
         x.textContent = "Test";
         talkStatus();
       });
-      btn("Own password", async () => {
-        const changed = await window.cvTalkPanel.commission(c);
-        if (changed) talkStatus();
-      });
-      if (c.credential_scope === "camera") btn("Use home password", async () => {
-        await api(`/api/v1/talkback/${encodeURIComponent(c.camera_id)}/credential?edge_id=` +
-                  encodeURIComponent(await edgeId()), { method: "DELETE" });
-        await api("/api/v1/talkback/check", { method: "POST",
-          body: JSON.stringify({ edgeId: await edgeId() }) }).catch(() => {});
-        talkStatus();
-      });
       row.append(text, acts);
       box.appendChild(row);
     });
-    gid("t-set").textContent = res.home_configured ? "Change TP-Link password"
-                                                    : "Set TP-Link password";
   }
-  gid("t-set").onclick = () => {
-    window.cvTalkPanel.commission().then(changed => { if (changed) talkStatus(); });
-  };
   gid("t-check").onclick = async () => {
     const b = gid("t-check");
     b.disabled = true; b.textContent = "Checking…";
@@ -219,11 +181,6 @@ function mountCameras(root, opts = {}) {
       ]);
     } catch { return; }
     if (destroyed) return;
-    registeredIps = new Set();
-    cams.forEach(c => {
-      const m = ((c.onvif_xaddr || "") + " " + (c.rtsp_url || "")).match(/\d{1,3}(?:\.\d{1,3}){3}/);
-      if (m) registeredIps.add(m[0]);
-    });
     rebuildRooms(cams);
     const tbody = gid("c-table");
     if (!tbody) return;
@@ -411,66 +368,104 @@ function mountCameras(root, opts = {}) {
     });
   }
 
-  /* ---- ONVIF discovery ---- */
+  /* ---- the camera scan ----
+     The device signs in to every camera on its hotspot with its own camera
+     login while it scans; a green dot is a connected camera. Added ones are
+     locked; a connected one not added yet is picked (its dot lights up), shown
+     in the preview and saved with a room. The page names a camera by its IP
+     only — the device keeps the login and the stream addresses. */
+  const esc = (x) => String(x == null ? "" : x).replace(/[&<>"']/g,
+    ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  const WHY = {
+    "login refused": "not a CERAVIS camera (its login was refused)",
+    "unreachable": "not answering — check its power and Wi-Fi",
+    "no H.264 stream": "no stream this device can show",
+    "not on the camera hotspot": "not on the camera hotspot",
+    "this device has no camera login": "this device has no camera login — contact support",
+  };
+
   async function runScan(deep) {
     const out = gid("d-scan-out");
-    out.innerHTML = `<span class="muted">${deep ? "Deep scan — sweeping the subnet" : "Scanning the network"}…</span>`;
+    out.innerHTML = `<span class="muted">${deep ? "Deep scan — sweeping the subnet"
+      : "Scanning and connecting cameras"}…</span>`;
     gid("d-list").innerHTML = "";
-    gid("d-creds").hidden = true;
-    DISC.sel = DISC.probed = null;
+    pick(null);
     try {
       const r = await api(`/api/v1/discovery/scan${deep ? "?deep=1" : ""}`);
+      if (destroyed) return;
       DISC.cams = r.cameras || [];
       const where = (r.subnets || []).join(", ") || "this network";
+      const ready = DISC.cams.filter(c => c.ready).length;
       if (DISC.cams.length) {
-        out.innerHTML = `<span class="ok">✓ ${DISC.cams.length} camera(s) found</span>
-          <span class="faint">on ${where}</span>`;
+        out.innerHTML = `<span class="ok">✓ ${DISC.cams.length} camera(s) found</span>`
+          + `<span class="faint"> · ${ready} ready to add</span>`;
       } else {
-        out.innerHTML = `<span class="warn">No cameras answered on ${where}.</span>`
+        out.innerHTML = `<span class="warn">No cameras answered on ${esc(where)}.</span>`
           + (deep ? "" : ` <button class="btn btn-ghost" style="padding:2px 8px;font-size:12px"
                id="d-deep">Deep scan</button>`);
         const deepBtn = gid("d-deep");
         if (deepBtn) deepBtn.onclick = () => runScan(true);
       }
       gid("d-list").innerHTML = DISC.cams.map((c, i) => {
-        const connected = registeredIps.has(c.ip);
-        // Already-added cameras: a locked green dot (no radio → can't be picked).
-        const control = connected
-          ? `<span class="d-cam-dot" title="Already added"></span>`
-          : `<input type="radio" name="d-cam" value="${i}">`;
-        return `<label class="d-cam-row ${connected ? "is-connected" : ""}">
-          ${control}
-          <b>${c.name || c.hardware || c.manufacturer || "camera"}</b>
-          <span class="faint">${c.ip}${c.hardware ? " · " + c.hardware : ""}${connected ? " · connected" : ""}${c.via === "unicast" ? " · sweep" : ""}</span>
-        </label>`;
+        const state = c.added ? "is-connected" : c.ready ? "is-ready" : "is-off";
+        const control = c.added ? `<span class="d-cam-dot" title="Added"></span>`
+          : c.ready ? `<input type="radio" name="d-cam" value="${i}" title="Connected — pick it">`
+          : `<span class="d-cam-dot off"></span>`;
+        const note = c.added ? "added" : c.ready
+          ? ["connected", c.model, c.ptz ? "PTZ" : ""].filter(Boolean).join(" · ")
+          : (WHY[c.reason] || c.reason || "not connected");
+        return `<label class="d-cam-row ${state}">${control}
+          <b>${esc(c.name)}</b>
+          <span class="faint">${esc(c.ip)} · ${esc(note)}</span></label>`;
       }).join("");
       root.querySelectorAll('input[name="d-cam"]').forEach(elm => {
-        elm.onchange = () => {
-          DISC.sel = DISC.cams[parseInt(elm.value, 10)];
-          DISC.probed = null;
-          gid("d-probe-out").textContent = "";
-          // A Tapo camera the device signs in to by itself: no login asked,
-          // connected at once — only its room is left to pick.
-          gid("d-creds").hidden = false;
-          root.querySelector("#d-creds .grid-2").hidden = !!DISC.sel.auto;
-          gid("d-probe").hidden = !!DISC.sel.auto;
-          if (DISC.sel.auto) connect("", "");
-        };
+        elm.onchange = () => pick(DISC.cams[parseInt(elm.value, 10)]);
       });
     } catch (e) { out.innerHTML = `<span class="bad">✗ Scan failed — try again.</span>`; }
   }
 
-  /* Auto-pick the best BROWSER-PLAYABLE stream: the largest H.264 profile (the
-     backend recommends one at/below ~1080p). H.265 is skipped — no browser
-     decodes HEVC over WebRTC. The AI keeps using the camera's main profile
-     regardless; this choice is only what the /ui tiles and live links play. */
-  function pickBestH264(r) {
-    const h264 = (r.profiles || []).filter(p =>
-      p.uri && (p.codec || p.encoding || "").toUpperCase() === "H264");
-    if (!h264.length) return null;
-    const rec = r.recommended || {};
-    return h264.find(p => p.token === rec.token)
-        || h264.slice().sort((a, b) => (b.width * b.height) - (a.width * a.height))[0];
+  /* The picked camera: its preview runs (a fresh still every PREVIEW_MS) until
+     another is picked, it is saved, or the page goes. */
+  const PREVIEW_MS = 2500;
+  let previewTimer = null, previewUrl = null;
+  function pick(cam) {
+    DISC.sel = cam;
+    if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
+    const box = gid("d-preview"), img = gid("d-preview-img");
+    if (!box) return;
+    if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+    img.hidden = true; img.removeAttribute("src");
+    box.hidden = !cam;
+    gid("c-save").disabled = !cam;
+    gid("d-pick-out").innerHTML = cam
+      ? `<span class="faint">${esc(cam.name)} · ${esc(cam.ip)} — pick its room, then Save.</span>` : "";
+    if (!cam) return;
+    gid("d-preview-name").textContent = cam.name;
+    gid("d-preview-wait").textContent = "CONNECTING…";
+    gid("d-preview-wait").style.display = "flex";
+    loadPreview(cam);
+  }
+  async function loadPreview(cam) {
+    if (destroyed || DISC.sel !== cam) return;
+    if (!document.hidden) {
+      try {
+        const res = await fetch(`/api/v1/discovery/${encodeURIComponent(cam.ip)}/preview.jpg`,
+                                { cache: "no-store", credentials: "same-origin" });
+        if (res.status === 404) {             // the scan's result went stale
+          gid("d-preview-wait").textContent = "SCAN AGAIN";
+          return;
+        }
+        if (res.ok && DISC.sel === cam) {
+          const url = URL.createObjectURL(await res.blob());
+          const img = gid("d-preview-img");
+          img.onload = () => { if (previewUrl && previewUrl !== url) URL.revokeObjectURL(previewUrl);
+                               previewUrl = url; };
+          img.src = url; img.hidden = false;
+          gid("d-preview-wait").style.display = "none";
+        }
+      } catch (_) { /* the next try comes */ }
+    }
+    if (!destroyed && DISC.sel === cam) previewTimer = setTimeout(() => loadPreview(cam), PREVIEW_MS);
   }
 
   /* ---- cloud save (saveCamera batch) ---- */
@@ -492,78 +487,22 @@ function mountCameras(root, opts = {}) {
   /* ---- wire the static controls ---- */
   gid("d-scan").onclick = () => runScan(false);
 
-  gid("d-probe").onclick = () => {                       // "Connect & preview"
-    const user = gid("d-user").value.trim();
-    const pass = gid("d-pass").value;
-    if (!DISC.sel) return;
-    if (!user || !pass) {
-      gid("d-probe-out").innerHTML = `<span class="warn">Enter the camera username and password.</span>`;
-      return;
-    }
-    connect(user, pass);
-  };
-
-  /* Empty user + pass: the device's own camera login (the scan marked the
-     camera "auto"); the reply's stream URLs then carry no login. */
-  async function connect(user, pass) {
-    const out = gid("d-probe-out");
-    out.innerHTML = `<span class="muted">Connecting…</span>`;
-    try {
-      const r = await api("/api/v1/discovery/probe", {
-        method: "POST",
-        body: JSON.stringify({ xaddr: DISC.sel.xaddr, username: user, password: pass }),
-      });
-      DISC.probed = r;
-      const pick = pickBestH264(r);
-      if (!pick) {
-        DISC.profileToken = null;
-        out.innerHTML = `<span class="bad">✗ This camera has no browser-playable (H.264) stream.</span>`;
-        return;
-      }
-      DISC.profileToken = pick.token;
-      gid("c-url").value = pick.uri || "";
-      const dev = `${(r.device || {}).manufacturer || ""} ${(r.device || {}).model || ""}`.trim();
-      out.innerHTML = `<span class="ok">✓ Connected${dev ? " · " + dev : ""}${r.ptz ? " · PTZ" : ""}</span>`
-        + ` <span class="faint">— pick a room, then Save &amp; start.</span>`;
-    } catch (e) {
-      out.innerHTML = `<span class="bad">✗ ${friendlyProbeError(e)}</span>`;
-    }
-  }
-
-  gid("c-save").onclick = async () => {                  // "Save & start"
-    const cam = {
-      room_name: gid("c-room").value.trim(),
-      rtsp_url: gid("c-url").value.trim(),
-      is_enabled: true,
-    };
-    const picked = DISC.probed && (DISC.probed.profiles || [])
-      .find(p => p.token === DISC.profileToken);
-    if (picked && cam.rtsp_url === picked.uri) {
-      cam.onvif_xaddr = DISC.sel ? DISC.sel.xaddr : null;
-      cam.onvif_username = gid("d-user").value.trim() || null;
-      cam.onvif_password = gid("d-pass").value || null;
-      cam.onvif_profile_token = picked.token || null;
-      const ai = DISC.probed.ai || {};
-      const wantsAi = ai.uri && ai.token && ai.token !== picked.token;
-      cam.ai_rtsp_url = wantsAi ? ai.uri : "";
-      cam.ai_profile_token = wantsAi ? ai.token : null;
-      cam.ptz_supported = !!DISC.probed.ptz;
-    }
-    if (!cam.room_name) return cvNotify("Pick a room for this camera.", false);
-    if (!cam.rtsp_url) return cvNotify("Connect to a camera (or paste an RTSP URL) first.", false);
+  gid("c-save").onclick = async () => {                  // "Save"
+    const cam = DISC.sel;
+    const room = gid("c-room").value.trim();
+    if (!cam) return cvNotify("Pick a connected camera first.", false);
+    if (!room) return cvNotify("Pick a room for this camera.", false);
     const btn = gid("c-save");
     btn.disabled = true;
     try {
-      const res = await api("/api/v1/cameras", { method: "POST", body: JSON.stringify(cam) });
+      const res = await api(`/api/v1/discovery/${encodeURIComponent(cam.ip)}/add`,
+        { method: "POST", body: JSON.stringify({ room_name: room }) });
       const cid = (res && res.camera_id) || "";
       if (cid) await api("/api/v1/cameras/control", { method: "POST", body: JSON.stringify(
         { edgeId: await edgeId(), cameraLabel: cid, action: "start" }) }).catch(() => {});
-      // reset the add form
-      gid("c-url").value = ""; gid("c-room").value = "";
-      gid("d-probe-out").textContent = "";
-      DISC.probed = DISC.sel = DISC.profileToken = null;
-      gid("d-creds").hidden = true;
+      gid("c-room").value = "";
       await refresh();
+      runScan(false);                                    // the saved one turns "added"
       if (opts.cloudSaveOnAdd) {
         const r = await syncCamerasRaw(cid);            // push ONLY the new camera
         if (r && r.synced)
@@ -574,18 +513,21 @@ function mountCameras(root, opts = {}) {
             + (r && r.reason === "__unreachable__" ? "couldn't reach the server."
                : friendlyCloudError(r && r.reason).replace(/^Not saved — /, "")), false);
       } else {
-        cvNotify("Preview ready — open the tile to set the camera's angle.", true);
+        cvNotify("Saved — open the tile to set the camera's angle.", true);
       }
     } catch (e) {
       const d = ((e && (e.detail || e.message)) || "").toString().toLowerCase();
-      cvNotify(d.includes("already") || d.includes("exists")
-        ? "This room already has a camera." : "Couldn't save the camera — try again.", false);
-    } finally { btn.disabled = false; }
+      cvNotify(d.includes("already") || d.includes("exists") ? "This room already has a camera."
+        : d.includes("scan again") ? "Scan again: that camera is no longer connected."
+        : "Couldn't save the camera — try again.", false);
+      btn.disabled = !DISC.sel;
+    }
   };
 
   function destroy() {
     destroyed = true;
     if (refreshTimer) clearInterval(refreshTimer);
+    pick(null);
     Object.values(streams).forEach(s => { try { s.stop(); } catch (_) {} });
     closeFullscreen();
     root.innerHTML = "";

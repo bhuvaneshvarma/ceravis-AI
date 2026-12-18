@@ -477,10 +477,17 @@ Pages under `edge/static` need no restart at all (served from disk).
   `CAMERA_PASSWORD`, `TAPO_PASSWORD`, `FMS_HMAC_SECRET`, `CENTRAL_AGENT_CMD`;
   each goes into its own root-only credential. The first four reach the app as
   settings of the same name; the command does not.
-- Setup step 2: a scanned Tapo camera ("auto") connects with the device's
-  login. Only its room is picked, and the login never reaches a browser
-  (`discovery_routes.device_login`, `camera_routes._use_device_login`). Talk-back
-  takes `TAPO_PASSWORD` as the home password at start; an operator's typed one wins.
+- Cameras (Setup step 2 and the Cameras page; owner, 2026-12-18): the scan
+  signs in to every camera on the device's hotspot with the device's camera
+  login (`api/discovery_routes.py`): a green dot is connected; added ones are
+  locked; a connected one is picked, previewed (a still every 2.5 s) and saved
+  with its room ("Save"). No login, stream address or ONVIF address ever
+  reaches a browser — not in the scan, the preview or the camera list
+  (`GET /api/v1/cameras` strips them); preview and save take only a camera the
+  last scan connected (by IP). No screen asks for a camera login, a stream URL
+  or a TP-Link password. Talk-back always uses `TAPO_PASSWORD`: it replaces a
+  password typed on an older screen (`credentials.use_device_password`); the
+  browser routes that set one are gone (`tools.talkback` remains for support).
 - The central FMS's live token: the two-part stream token sealed with
   `FMS_HMAC_SECRET` (the FMS's cs.hmac-secret), `sub` "central-fms", opens LIVE
   only. The FMS's Python snippet: `C:\Users\bhuva\OneDrive\Desktop\DOCS\fms_live_token.py`.

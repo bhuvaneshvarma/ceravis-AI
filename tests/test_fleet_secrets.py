@@ -126,7 +126,8 @@ check("the device's own tokens still work beside the FMS's (playback with the de
       c.get("act") == "playback")
 
 # --------------------------------------------------------------------------
-print("\n2. the camera login: a Tapo camera connects by itself")
+print("\n2. the camera login: the scan connects the hotspot's cameras by itself")
+from fastapi import HTTPException                                    # noqa: E402
 from api import discovery_routes as dr                               # noqa: E402
 from api import camera_routes as cr                                  # noqa: E402
 from schemas.cameras import Camera                                   # noqa: E402
@@ -135,43 +136,79 @@ settings.camera_username, settings.camera_password = "", ""
 check("no camera login on the device: nothing is automatic", dr.device_login() is None)
 settings.camera_username, settings.camera_password = "fleetcam", "p@ss:word/1"
 check("the device's camera login", dr.device_login() == ("fleetcam", "p@ss:word/1"))
-check("a Tapo camera (by name, hardware or maker) is recognised",
-      dr._is_tapo({"name": "Tapo C220"}) and dr._is_tapo({"manufacturer": "TP-LINK"})
-      and not dr._is_tapo({"name": "IPC", "manufacturer": "Hikvision"}))
-reply = {"profiles": [{"token": "p1", "uri": "rtsp://fleetcam:p%40ss@10.42.0.20:554/stream1"}],
-         "recommended": {"uri": "rtsp://fleetcam:p%40ss@10.42.0.20:554/stream1"},
-         "ai": {"uri": "rtsp://fleetcam:p%40ss@10.42.0.20:554/stream2"}}
-clean = json.dumps(dr._strip_logins(reply))
-check("the probe reply's stream URLs carry no login (the browser never sees it)",
-      "fleetcam" not in clean and "p%40ss" not in clean and "rtsp://10.42.0.20:554/stream1" in clean)
 
-seen = {}
-dr.probe = lambda xaddr, user, pw, **kw: (seen.update(user=user, pw=pw), dict(reply))[1]
-out = dr.probe_camera(dr.ProbeRequest(xaddr="http://10.42.0.20:2020/onvif/device_service"))
-check("probing with no login uses the device's", seen == {"user": "fleetcam", "pw": "p@ss:word/1"})
-check("...and says so (device_login), URLs without the login",
-      out.get("device_login") is True and "fleetcam" not in json.dumps(out))
-out = dr.probe_camera(dr.ProbeRequest(xaddr="http://x/onvif", username="other", password="typed"))
-check("a typed login is used as typed (another make of camera)",
-      seen == {"user": "other", "pw": "typed"} and "device_login" not in out)
+found = [{"ip": "10.42.0.20", "xaddr": "http://10.42.0.20:2020/onvif/device_service",
+          "name": "Tapo C220", "via": "multicast"},
+         {"ip": "10.42.0.21", "xaddr": "http://10.42.0.21:2020/onvif/device_service",
+          "name": "Other camera", "via": "multicast"},
+         {"ip": "192.168.0.50", "xaddr": "http://192.168.0.50/onvif/device_service",
+          "name": "Home Wi-Fi camera", "via": "multicast"}]
+reply = {"device": {"manufacturer": "TP-LINK", "model": "C220"}, "ptz": True,
+         "profiles": [{"token": "p1", "codec": "H264", "width": 2560, "height": 1440,
+                       "uri": "rtsp://10.42.0.20:554/stream1"}],
+         "recommended": {"token": "p1", "uri": "rtsp://10.42.0.20:554/stream1"},
+         "ai": {"token": "", "uri": ""}}
+signed_in = []
+def fake_probe(xaddr, user, pw, **kw):
+    signed_in.append((xaddr, user, pw))
+    if "10.42.0.21" in xaddr:
+        raise dr.OnvifError("401 Unauthorized")
+    return dict(reply)
+dr.discover = lambda **kw: [dict(c) for c in found]
+dr.probe = fake_probe
+dr._added_ips = lambda: set()
+out = dr.scan()
+rows = {r["ip"]: r for r in out["cameras"]}
+check("a hotspot camera that takes the login is ready, with its model and PTZ",
+      rows["10.42.0.20"]["ready"] and rows["10.42.0.20"]["model"] == "TP-LINK C220"
+      and rows["10.42.0.20"]["ptz"] is True)
+check("one that refuses it is not, and says why",
+      not rows["10.42.0.21"]["ready"] and rows["10.42.0.21"]["reason"] == "login refused")
+check("a camera off the hotspot is listed, never signed in to",
+      not rows["192.168.0.50"]["ready"] and rows["192.168.0.50"]["reason"]
+      == "not on the camera hotspot" and all("192.168" not in x for x, _, _ in signed_in))
+check("the scan signs in with the device's login",
+      {(u, pw) for _, u, pw in signed_in} == {("fleetcam", "p@ss:word/1")})
+check("nothing the browser gets carries a login, a stream or an ONVIF address",
+      all(k not in json.dumps(out) for k in ("fleetcam", "p@ss", "rtsp://", "onvif")))
 
-cam = Camera(room_name="LOUNGE", rtsp_url="rtsp://10.42.0.20:554/stream1",
-             ai_rtsp_url="rtsp://10.42.0.20:554/stream2",
-             onvif_xaddr="http://10.42.0.20:2020/onvif/device_service")
-cr._use_device_login(cam)
-check("saving a discovered camera puts the device's login back, on the device",
-      cam.rtsp_url.startswith("rtsp://fleetcam:p%40ss%3Aword%2F1@10.42.0.20")
-      and cam.ai_rtsp_url.startswith("rtsp://fleetcam:")
-      and (cam.onvif_username, cam.onvif_password) == ("fleetcam", "p@ss:word/1"))
-own = Camera(room_name="KITCHEN", rtsp_url="rtsp://me:mine@10.42.0.21:554/stream1",
-             onvif_xaddr="http://10.42.0.21/onvif", onvif_username="me", onvif_password="mine")
-cr._use_device_login(own)
-check("a camera with its own login is left alone",
-      own.rtsp_url == "rtsp://me:mine@10.42.0.21:554/stream1" and own.onvif_username == "me")
-manual = Camera(room_name="BEDROOM", rtsp_url="rtsp://10.42.0.22:554/live")
-cr._use_device_login(manual)
-check("a pasted URL with no ONVIF camera behind it is left alone",
-      manual.rtsp_url == "rtsp://10.42.0.22:554/live" and not manual.onvif_username)
+def refused(fn, *a):
+    try:
+        fn(*a)
+    except HTTPException as exc:
+        return exc.status_code
+    return None
+check("no preview of a camera the scan did not connect",
+      refused(dr.preview, "10.42.0.21") == 404 and refused(dr.preview, "192.168.0.50") == 404)
+check("...and no saving one", refused(dr.add, "10.42.0.21", dr.AddRequest(room_name="LOUNGE"), None) == 404)
+
+saved = {}
+cr.create_camera = lambda cam, request: (saved.update(cam=cam), {"status": "created",
+                                                                  "camera_id": "LOUNGE"})[1]
+res = dr.add("10.42.0.20", dr.AddRequest(room_name="LOUNGE"), None)
+cam = saved["cam"]
+check("saving a ready camera stores the device's login, on the device",
+      res["camera_id"] == "LOUNGE"
+      and cam.rtsp_url.startswith("rtsp://fleetcam:p%40ss%3Aword%2F1@10.42.0.20")
+      and (cam.onvif_username, cam.onvif_password) == ("fleetcam", "p@ss:word/1")
+      and cam.onvif_xaddr == found[0]["xaddr"] and cam.ptz_supported and cam.onvif_profile_token == "p1")
+check("a saved camera is no longer offered", refused(dr.add, "10.42.0.20",
+                                                     dr.AddRequest(room_name="KITCHEN"), None) == 404)
+settings.camera_username, settings.camera_password = "", ""
+rows = {r["ip"]: r for r in dr.scan()["cameras"]}
+check("a device with no camera login connects nothing, and says so",
+      not rows["10.42.0.20"]["ready"] and rows["10.42.0.20"]["reason"] == "this device has no camera login")
+settings.camera_username, settings.camera_password = "fleetcam", "p@ss:word/1"
+
+stored = Camera(room_name="LOUNGE", rtsp_url="rtsp://fleetcam:p%40ss@10.42.0.20:554/stream1",
+                ai_rtsp_url="rtsp://fleetcam:p%40ss@10.42.0.20:554/stream2",
+                onvif_xaddr="http://10.42.0.20:2020/onvif/device_service",
+                onvif_username="fleetcam", onvif_password="p@ss:word/1")
+cr.camera_config = type("C", (), {"get_all": lambda self: [stored]})()
+listed = json.dumps([c.model_dump() for c in cr.list_cameras()])
+check("the camera list never carries a login", "fleetcam" not in listed and "p%40ss" not in listed
+      and "rtsp://10.42.0.20:554/stream1" in listed)
+check("...and the stored record keeps it", stored.rtsp_url.startswith("rtsp://fleetcam:"))
 
 # --------------------------------------------------------------------------
 print("\n3. the Tapo password: talk-back's home password")
@@ -187,8 +224,11 @@ check("...once: the same one again changes nothing", tc.use_device_password() is
 settings.tapo_password = "TpLink-account-2"
 check("a changed Tapo password in the secrets replaces the device's", tc.use_device_password() is True)
 tc.set_home_password("typed-by-the-installer")
-check("an operator's typed password is never overwritten", tc.use_device_password() is False
-      and tc._read()[tc.HOME]["source"] == "operator")
+tc.set_password("cam_9", "typed-for-one-camera")
+check("the device's Tapo password replaces a typed one, and a typed per-camera one",
+      tc.use_device_password() is True and tc._read()[tc.HOME]["source"] == "device"
+      and "cam_9" not in tc._read())
+check("...and then stays as it is", tc.use_device_password() is False)
 
 # --------------------------------------------------------------------------
 print("\n4. the installer")

@@ -208,13 +208,13 @@
   ok("a camera with no talk-back at all shows no dead control",
      talkFor("cam_4", "HALL") === null);
   const unset = talkFor("cam_5", "PORCH");
-  ok("a camera with no password yet asks for it",
-     unset && unset.dataset.talk === "setup" && /Set up talk/.test(unset.textContent));
+  ok("a camera with no password says talk is unavailable, and asks for nothing",
+     unset && unset.dataset.talk === "setup" && unset.disabled &&
+     /Talk unavailable/.test(unset.textContent));
   const ready = talkFor("cam_6", "STUDY");
   ok("a ready camera gets the real hold-to-talk button",
      ready && ready.dataset.talk === "idle" && /Hold to talk/.test(ready.textContent));
-  ok("the setup dialog is reachable from camera setup",
-     typeof cvTalkPanel.commission === "function");
+  ok("no screen offers a password dialog", typeof cvTalkPanel.commission === "undefined");
 
   // --- one socket per camera ------------------------------------------------
   function channel(cid) {

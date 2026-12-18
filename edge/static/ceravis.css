@@ -492,6 +492,18 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
    (the white inset carves the gap) — reads as "locked in", matching the blue. */
 .d-cam-dot { width: 16px; height: 16px; border-radius: 50%; flex: 0 0 auto;
   background: var(--ok); border: 2px solid var(--ok); box-shadow: inset 0 0 0 3px #fff; }
+/* connected, not added yet: the same green dot, pickable; picked, it lights up */
+.d-cam-row.is-ready input[type=radio] { background: var(--ok); border-color: var(--ok);
+  box-shadow: inset 0 0 0 3px #fff; }
+.d-cam-row.is-ready input[type=radio]:checked { box-shadow: inset 0 0 0 3px #fff,
+  0 0 0 4px rgba(22,163,74,.22); }
+.d-cam-row.is-ready:has(input:checked) { background: rgba(22,163,74,.07); }
+/* found but not connected (not ours, not answering, off the hotspot) */
+.d-cam-row.is-off { cursor: default; opacity: .75; }
+.d-cam-row.is-off:hover { background: transparent; }
+.d-cam-dot.off { background: var(--faint); border-color: var(--faint); }
+.d-preview { cursor: default; }
+.d-preview img { width: 100%; height: 100%; object-fit: contain; }
 .probe-result { font-size: 12.5px; margin-top: 8px; min-height: 18px; }
 .prof-row { display: flex; align-items: center; gap: 9px; padding: 8px 10px;
   border: 1px solid var(--line-soft); border-radius: 9px; margin-bottom: 6px;

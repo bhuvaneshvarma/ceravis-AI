@@ -4,10 +4,10 @@ from __future__ import annotations
 Talk-back credentials — ONE for the home, with a per-camera override.
 
 Every camera in a home is paired to the same TP-Link account, so the account
-password is a property of the HOME, not of a camera. It is entered once — in the
-same camera setup a technician already does — and every camera uses it,
-including one added next year. A per-camera entry still wins where it exists,
-for the rare home whose cameras sit on two different TP-Link accounts.
+password is a property of the HOME, not of a camera. It is the device's own
+(TAPO_PASSWORD, from the install's secrets — use_device_password, at start):
+no screen asks for it, and every camera uses it, including one added next year.
+The per-camera store remains for the command-line tool (tools.talkback).
 
 The camera's speaker endpoint authenticates with HTTP Digest, where the password
 is a hash of the TP-LINK CLOUD ACCOUNT password — NOT the RTSP/ONVIF account we
@@ -135,16 +135,20 @@ def set_home_password(password: str, source: str = "operator") -> list[str]:
 
 def use_device_password() -> bool:
     """The device's own TP-Link password (settings.tapo_password, from the
-    install's secrets) becomes the home password — unless an operator typed one
-    on the setup screen, which stays. Called at start; True when it stored one."""
+    install's secrets) is the home password, always (owner, 2026-12-18): it
+    replaces one typed on an older setup screen, and a per-camera one typed
+    there. A device without it keeps what it has. Called at start; True when it
+    stored one."""
     password = (settings.tapo_password or "").strip()
     if not password:
         return False
-    home = _read().get(HOME) or {}
-    if home and home.get("source", "operator") != "device":
-        return False                                   # an operator's choice wins
-    if home.get("sha256") == hashlib.sha256(password.encode("utf-8")).hexdigest().upper():
-        return False                                   # already this one
+    data = _read()
+    home = data.get(HOME) or {}
+    typed = any(cid != HOME and (e or {}).get("source", "operator") == "operator"
+                for cid, e in data.items())
+    if (home.get("source") == "device" and not typed and home.get("sha256")
+            == hashlib.sha256(password.encode("utf-8")).hexdigest().upper()):
+        return False                                   # already this one, alone
     set_home_password(password, source="device")
     return True
 
