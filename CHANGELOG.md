@@ -3,7 +3,14 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
-## Next (on `dev_ceravis2.0`, not released yet)
+## 1.2.0.2 — edge 2.0.2 (`prod_ceravis2.0`, 2026-12-22)
+
+One package for every device — prodtest, client2 (2.0.0 or 1.2.0.1), client1 (1.x) and
+new ones — with everything 1.2.0.1 did on install (one release on disk, pilot, 16 GB swap,
+the central agent only where it is missing, SSH untouched). Pilot on 2026-12-22 still
+answers `saveSnapshotVideo` with code 7 and its proxy refuses an upload of 3 MB (413):
+fall clips wait in their own lane (up to 48 h) until pilot takes them; alerts, stills
+and every other photo are not held by them.
 
 - **1F — a refused upload holds back only its own kind; posture, room and
   moving photos reach the app again** (2026-12-21). On client2 (2.0.0) the app
@@ -71,7 +78,8 @@ branches are explained in `CLAUDE.md` ("Branches").
   `tests/manual_fire_fall_alert.py` sends one fake fall (alert, still, clip)
   with the signed API; `--at latest` takes footage already recorded.
   Tests: `tests/test_signed_calls.py`, `tests/test_outbox.py`.
-  A release needs pilot to serve `saveSnapshotVideo` first.
+  Released in 1.2.0.2 before pilot serves the call: with the outbox's lanes a
+  refused clip holds back clips only.
 - **1F — a clip's answer is awaited 45 s** (owner, 2026-12-14;
   `CERAVIS_API_CLIP_TIMEOUT_SECS`), every other call still 20 s: the app server
   took 13.5 s to answer a clip on the bench and twice more than 20 s, while the

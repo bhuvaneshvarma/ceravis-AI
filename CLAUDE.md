@@ -3,10 +3,10 @@
 Read this first. It records decisions already made, so they are not argued
 again or undone.
 
-## Resume here — release 1.2.0.1 (2026-12-14; keep current)
+## Resume here — release 1.2.0.2 (2026-12-22; keep current)
 
-- **Version scheme (owner, 2026-12-14):** `1.2.0.1` — the leading `1` is the overall CERAVIS
-  Health application release, `2.0.1` the edge's own status. `edge/VERSION` holds the whole
+- **Version scheme (owner, 2026-12-14):** `1.2.0.x` — the leading `1` is the overall CERAVIS
+  Health application release, `2.0.x` the edge's own status (1.2.0.1 on 12-14, 1.2.0.2 on 12-22). `edge/VERSION` holds the whole
   string; every version is new (`update.sh` refuses the one already running).
 - **GitHub:** `dev_ceravis2.0` = `bench_ceravis2.0` (bench device runs it); `prod_ceravis2.0`
   = dev minus dev-only files (`setup/promote_to_prod.sh`, which also sets pilot + 15-minute
@@ -280,8 +280,9 @@ Pages under `edge/static` need no restart at all (served from disk).
   once recorded, by its own call with the same fields and alertId, the clip as
   the `video` part and no image. Falls only (no-motion has no clip). The clip
   counts as delivered only on code 1: pilot answered 200 code 7 "No static
-  resource" on 2026-12-14, so the clip stays queued there — promote only once
-  pilot serves the call. The clip = the whole recorded pieces holding 15 s
+  resource" on 2026-12-14 and still on 12-22 (its proxy also refuses 3 MB: 413),
+  so clips stay queued there in their own outbox lane, holding back nothing else
+  (6eb455d) — released anyway in 1.2.0.2 (owner, 2026-12-22). The clip = the whole recorded pieces holding 15 s
   before + 15 s after the fall (never cut: about 30-45 s), sent as soon as
   that footage is on disk. A clip's answer is awaited 45 s
   (`ceravis_api_clip_timeout_secs`, owner 2026-12-14), every other call 20 s.
