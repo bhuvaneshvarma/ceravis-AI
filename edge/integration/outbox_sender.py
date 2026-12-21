@@ -22,23 +22,37 @@ ONLY A FAILURE IS KEPT
     flight, and a still there is just the path of its file, read at send time.
 
 WHILE THE PATH FAILS, ONE PROBE AT A TIME (owner, 2026-11-30)
-    Once a send fails for the path — no answer, an overload, a refusal — no
-    upload is fired at the server but the probe: the drainer tries ONE kept
-    upload per pause (2 s doubling, capped), falls first, and every ambient
-    photo raised meanwhile goes straight to the SSD. Only an alarm (fall,
-    no-motion) is still tried live. The moment a probe or an alarm is
-    accepted, everything waiting is released at once, falls first, oldest
-    first, the ambient backlog paced (outbox_bulk_min_interval_secs).
+    Once a send fails for the PATH — no answer, or an overload — no upload is
+    fired at the server but the probe: the drainer tries ONE kept upload per
+    pause (2 s doubling, capped), falls first, and every ambient photo raised
+    meanwhile goes straight to the SSD. Only an alarm (fall, no-motion) is
+    still tried live. The moment a probe or an alarm is accepted, everything
+    waiting is released at once, falls first, oldest first, the ambient
+    backlog paced (outbox_bulk_min_interval_secs).
+
+A REFUSAL IS ABOUT THE UPLOAD, NEVER THE PATH (2026-12-21)
+    A refusal (a 4xx: the server read the upload and said no) holds back only
+    what it is about. Uploads travel in three LANES — an alert, a still, a
+    clip (storage.outbox_store.LANES). ONE upload refused is that upload's own
+    problem: it waits on its own backoff and nothing else changes. A SECOND
+    upload of the same lane refused, with none of that lane accepted in
+    between, means the server refuses that kind of upload: the lane is then
+    probed one upload per pause and its new ambient uploads go to the SSD,
+    while the other lanes go on as before. The first upload the lane gets
+    accepted releases that lane's backlog. (client2, 2026-12-14 to 12-21: the
+    proxy refused every fall clip, HTTP 413, and the whole path was taken to
+    be refused — 485 posture and room photos were never tried, and every
+    accepted fall alert sent the refused clips again first.)
 
 A SMALL CALL ANSWERED -> THE SERVER IS REACHABLE
     Every app-server call that gets a 2xx — a recordingEvent, the status
     heartbeat — reports it through ceravis_api.on_reachable, which calls
     kick(). After an outage or an overload that is the proof the path is back:
-    the kept uploads go at once. While the server is REFUSING uploads it
-    proves nothing — the heartbeat is answered while every upload gets 400 —
-    so kick() then changes nothing and only an accepted upload reopens the
-    path (bench 2026-11-29: each heartbeat had released the whole refused
-    backlog again).
+    the kept uploads go at once. It proves nothing about a REFUSED upload —
+    the heartbeat is answered while every clip gets 413 — so kick() never
+    wakes a lane being refused, nor an upload refused for itself: only an
+    accepted upload of that lane reopens it (bench 2026-11-29: each heartbeat
+    had released the whole refused backlog again).
 
 NEVER DROPPED FOR AN ERROR
     A kept upload leaves the table only by a successful send or by the 48h age
@@ -50,8 +64,8 @@ NEVER DROPPED FOR AN ERROR
 REFUSED IS NOT OFFLINE
     A refusal (a 4xx other than 408/429: the server read the upload and said
     no) is answered the same way to the same bytes a minute later, so a refused
-    job backs off for up to outbox_rejected_backoff_max_secs, and while uploads
-    are refused the kept ones are probed one per pause (up to outbox_rejected_
+    job backs off for up to outbox_rejected_backoff_max_secs, and while a lane
+    is refused its kept uploads are probed one per pause (up to outbox_rejected_
     pause_max_secs). Before this, a server refusing everything drew one call a
     second for as long as the 48h window kept the backlog (bench 2026-11-29:
     141 kept uploads, 3,705 refused calls an hour).
@@ -83,8 +97,8 @@ from integration.ceravis_api import (
     CeravisApiError, alert_id_of, is_configured, on_reachable, save_alert,
     save_snapshot, save_snapshot_video,
 )
-from storage.outbox_store import (MEDIA_KINDS, PRIORITY_ALERT, PRIORITY_AMBIENT,
-                                  OutboxStore)
+from storage.outbox_store import (LANES, MEDIA_KINDS, PRIORITY_ALERT, PRIORITY_AMBIENT,
+                                  OutboxStore, lane_of)
 
 
 logger = logging.getLogger("outbox")
@@ -135,6 +149,24 @@ class _Upload:
         self.depends_on = depends_on
         self.children: list[_Upload] = []
 
+    @property
+    def lane(self) -> str:
+        return lane_of(self.kind, self.part)
+
+
+class _Refusal:
+    """What the server's refusals said about one lane since that lane last got
+    an upload accepted: the upload refused (`job_id`), and once a second one
+    was refused too, that the lane is `refusing` — probed one upload per pause
+    (`until`, doubling with each refused probe: `probes`)."""
+    __slots__ = ("job_id", "refusing", "probes", "until")
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        self.refusing = False
+        self.probes = 0
+        self.until = 0.0
+
 
 class OutboxSender:
     """Sends event uploads live; keeps the failed ones on the SSD and sends
@@ -155,14 +187,19 @@ class OutboxSender:
         self._failures = 0                             # consecutive path failures
         self._last_drained = 0.0
         self._trimmed_at = 0.0
-        # "offline" (no answer) | "overloaded" (429 / 5xx) | "rejecting" (refused)
+        # The PATH: "offline" (no answer) | "overloaded" (429 / 5xx) | None.
         self._problem: str | None = None
+        # The LANES: lane -> its refusals since it last got an upload accepted.
+        self._refusals: dict[str, _Refusal] = {}
 
     # ---- lifecycle ---------------------------------------------------
     def start(self) -> None:
         if self._running:
             return
         self._running = True
+        # What an earlier run kept still carries that run's retry timers: it is
+        # due now, and the first attempt says what the server thinks of it.
+        self._outbox.wake_all()
         on_reachable(self.kick)
         for cls, n in _WORKERS.items():
             for i in range(n):
@@ -201,15 +238,16 @@ class OutboxSender:
                 self._keep(up, "in flight at shutdown")
 
     def kick(self) -> None:
-        """The server is reachable (an app-server call just got a 2xx): send
-        what was kept, now. Called on every good answer, so it costs nothing
-        while nothing is kept (or once this sender is stopped). While uploads
-        are refused a reachable server is no news: the probe decides."""
-        if not (self._running and self._kept) or self._problem == "rejecting":
+        """The server is reachable (an app-server call just got a 2xx): after
+        an outage or an overload, send what was kept, now. Called on every good
+        answer, so it costs nothing while the path is fine, nothing is kept, or
+        this sender is stopped. A reachable server is no news about a REFUSED
+        upload: a lane being refused, and an upload refused for itself, wait
+        for their probe or their own backoff."""
+        if not (self._running and self._kept) or self._problem is None:
             return
         self._paused_until, self._failures = 0.0, 0
-        self._outbox.wake_all()
-        self._wake.set()
+        self._wake_open_lanes()
 
     # ---- what producers call -----------------------------------------
     def queue_alert(self, alert_type: str, message: str, *,
@@ -268,6 +306,9 @@ class OutboxSender:
             self._work["alarm"].put(up)            # an alarm is always tried live
         elif self._problem is not None or time.monotonic() < self._paused_until:
             self._keep(up, "app server unavailable — kept until it answers")
+        elif self._is_refusing(up.lane):
+            self._keep(up, f"the app server is refusing {up.lane} uploads — kept, "
+                           "probed one at a time")
         elif self._work["ambient"].qsize() >= _AMBIENT_MAX_WAITING:
             self._keep(up, "photos are waiting for the server — kept")
         else:
@@ -289,7 +330,7 @@ class OutboxSender:
             except Exception as exc:               # noqa: BLE001 — kept, never lost
                 self._keep(up, exc)
                 continue
-            self._recovered()
+            self._recovered(up.lane)
             self._finish(up, result)
 
     def _finish(self, up: _Upload, alert_id=None, kept: bool = False) -> None:
@@ -322,7 +363,8 @@ class OutboxSender:
         if job_id is not None:
             self._kept = True
             if isinstance(why, Exception):
-                self._failed(job_id, 0, why, alarm=up.priority >= PRIORITY_ALERT)
+                self._failed(job_id, 0, why, alarm=up.priority >= PRIORITY_ALERT,
+                             lane=up.lane)
             # The console's line for it: the detection is captured and waiting.
             call_log.record(up.kind, True, label=up.label, direction="out",
                             state="queued")
@@ -352,13 +394,17 @@ class OutboxSender:
         if self._paused_until > mono:                # probing a down server
             return self._paused_until - mono
         now = time.time()
-        job = self._outbox.next_ready(now)
+        held = self._held_lanes(mono)                # refused lanes, between probes
+        job = self._outbox.next_ready(now, skip_lanes=held)
         if job is None:
-            due_at = self._outbox.next_due_at()
-            if due_at is None:
+            due_at = self._outbox.next_due_at(skip_lanes=held)
+            if due_at is None and not held:
                 self._kept = self._outbox.stats()["pending"] > 0
                 return settings.outbox_poll_secs
-            return max(0.05, min(due_at - now, settings.outbox_poll_secs))
+            waits = [settings.outbox_poll_secs] + [until - mono for until in held.values()]
+            if due_at is not None:
+                waits.append(due_at - now)
+            return max(0.05, min(waits))
         if job["priority"] < PRIORITY_ALERT and job["kind"] not in _RETIRED_KINDS:
             # an ambient backlog is paced (a retired row never reaches the server)
             gap = self._last_drained + settings.outbox_bulk_min_interval_secs - mono
@@ -383,9 +429,11 @@ class OutboxSender:
                 "best-effort reporter (integration/recording_events.py)")
             return
         self._last_drained = time.monotonic()
-        # While the path is failing, the API client's per-call console line is
-        # silenced: the first failure was reported, the kept count says the rest.
-        call_log.quiet_retries(self._problem is not None)
+        lane = lane_of(job["kind"], job["blob_part"])
+        # While the path (or this lane) is failing, the API client's per-call
+        # console line is silenced: the first failure was reported, the kept
+        # count says the rest.
+        call_log.quiet_retries(self._problem is not None or self._is_refusing(lane))
         payload = dict(job["payload"])
         try:
             media = self._outbox.blob(job) if job["kind"] in MEDIA_KINDS else None
@@ -395,10 +443,10 @@ class OutboxSender:
                                 job["job_id"])
         except Exception as exc:                   # noqa: BLE001 — retried, never lost
             self._failed(job["job_id"], job["attempts"], exc,
-                         alarm=job["priority"] >= PRIORITY_ALERT)
+                         alarm=job["priority"] >= PRIORITY_ALERT, lane=lane)
             return
         self._outbox.mark_sent(job["job_id"], result)
-        self._recovered()
+        self._recovered(lane)
 
     # ---- shared ------------------------------------------------------
     @staticmethod
@@ -444,12 +492,12 @@ class OutboxSender:
         return bool(row and row["state"] == "pending")
 
     def _failed(self, job_id: str, attempts: int, exc: Exception, *,
-                alarm: bool) -> None:
+                alarm: bool, lane: str) -> None:
         """An attempt failed. The upload stays kept, retried on a capped
-        backoff (only the 48h window ever gives up on it). When the PATH is the
-        problem — no answer, an overload answer, or uploads being refused —
-        sending pauses too, so the server gets one probe per pause rather than
-        every upload at once."""
+        backoff (only the 48h window ever gives up on it). A refusal is about
+        the upload, so only its lane can be held back (_refused). When the PATH
+        is the problem — no answer, or an overload answer — sending pauses, so
+        the server gets one probe per pause rather than every upload at once."""
         if not isinstance(exc, CeravisApiError):
             logger.error("outbox: upload raised %r — kept, will retry", exc)
             exc = CeravisApiError(f"internal error: {exc}")
@@ -462,51 +510,101 @@ class OutboxSender:
         self._outbox.mark_retry(job_id, str(exc), time.time() + delay)
         if status in _ATTENTION_STATUSES:
             self._outbox.flag_attention(status, str(exc))
-        if status is None or status in _OVERLOAD_STATUSES or refused:
+        if refused:
+            self._refused(lane, job_id, status)
+            return
+        if status is None or status in _OVERLOAD_STATUSES:
             self._failures += 1
             pause = exc.retry_after
             if pause is None:
                 pause = settings.outbox_backoff_base_secs * (2 ** (self._failures - 1))
-            if refused:      # probing a refusing server sooner helps no alarm
-                cap = settings.outbox_rejected_pause_max_secs
-            else:
-                cap = (settings.outbox_overload_pause_max_urgent_secs if alarm
-                       else settings.outbox_overload_pause_max_secs)
+            cap = (settings.outbox_overload_pause_max_urgent_secs if alarm
+                   else settings.outbox_overload_pause_max_secs)
             # An alarm that could not get through shortens a longer pause an
             # ambient failure set.
             mono = time.monotonic()
             until = mono + min(pause, cap)
             active = self._paused_until > mono
             self._paused_until = (min(self._paused_until, until)
-                                  if alarm and active and not refused else until)
-        problem = ("rejecting" if refused else "offline" if status is None
-                   else "overloaded")
+                                  if alarm and active else until)
+        problem = "offline" if status is None else "overloaded"
         if self._problem != problem:
             self._problem = problem
             kept = self._outbox.stats()["pending"]
             if problem == "offline":
                 logger.warning("outbox: app server unreachable — %d upload(s) kept "
                                "on the SSD, sent when it answers again", kept)
-            elif problem == "overloaded":
+            else:
                 logger.warning("outbox: app server overloaded (HTTP %s) — %d kept, "
                                "probed one at a time", status, kept)
-            else:
-                logger.warning("outbox: app server rejecting uploads (HTTP %s) — "
-                               "%d kept, retried at a slow pace; nothing is "
-                               "dropped", status, kept)
 
-    def _recovered(self) -> None:
-        """A delivery succeeded: the path works and the uploads are accepted —
-        release everything waiting, falls first."""
+    def _refused(self, lane: str, job_id: str, status: int) -> None:
+        """The server refused one upload. Its own backoff is already set; the
+        lane is held back only once a SECOND upload of it is refused with none
+        of it accepted in between — then the server refuses that kind of upload,
+        and the lane is probed one upload per pause (doubling, capped)."""
+        with self._lock:
+            r = self._refusals.get(lane)
+            if r is None:
+                self._refusals[lane] = _Refusal(job_id)    # one upload: its own problem
+                return
+            if not r.refusing and r.job_id == job_id:
+                return                                     # the same upload again
+            began = not r.refusing
+            r.refusing = True
+            r.probes += 1
+            r.until = time.monotonic() + min(
+                settings.outbox_backoff_base_secs * (2 ** (r.probes - 1)),
+                settings.outbox_rejected_pause_max_secs)
+        if began:
+            logger.warning("outbox: app server refusing %s uploads (HTTP %s) — "
+                           "those are kept and retried one at a time, the other "
+                           "uploads go on; nothing is dropped (%d kept)",
+                           lane, status, self._outbox.stats()["pending"])
+
+    def _recovered(self, lane: str) -> None:
+        """An upload of `lane` was accepted: the path works, and so does that
+        lane — release what waits for either, falls first."""
         self._failures = 0
-        self._outbox.clear_attention()
+        with self._lock:
+            r = self._refusals.pop(lane, None)
+            none_refused = not self._refusals
+        if none_refused:              # no refusal left unanswered by an acceptance
+            self._outbox.clear_attention()
+        if r is not None and r.refusing:
+            self._outbox.wake_all([lane])
+            self._wake.set()
+            logger.info("outbox: app server accepting %s uploads again — sending "
+                        "the kept ones", lane)
         if self._problem is not None:
             self._problem = None
             self._paused_until = 0.0
-            self._outbox.wake_all()
-            self._wake.set()
+            self._wake_open_lanes()
             logger.info("outbox: app server accepting again — sending %d kept "
                         "upload(s)", self._outbox.stats()["pending"])
+
+    def _is_refusing(self, lane: str) -> bool:
+        r = self._refusals.get(lane)
+        return r is not None and r.refusing
+
+    def _held_lanes(self, mono: float) -> dict[str, float]:
+        """Lanes being refused whose next probe is not due yet -> when it is."""
+        with self._lock:
+            return {lane: r.until for lane, r in self._refusals.items()
+                    if r.refusing and r.until > mono}
+
+    def _wake_open_lanes(self) -> None:
+        """The path is clear: every kept upload is due now — except in a lane
+        being refused, and an upload refused for itself (their probe or their
+        own backoff decides)."""
+        with self._lock:
+            refusing = {lane for lane, r in self._refusals.items() if r.refusing}
+            alone = [r.job_id for r in self._refusals.values() if not r.refusing]
+        lanes = [lane for lane in LANES if lane not in refusing]
+        if lanes:
+            self._outbox.wake_all(None if len(lanes) == len(LANES) else lanes,
+                                  skip_jobs=alone)
+        self._wake.set()
 
     def _log_drop(self, job: dict, reason: str) -> None:
         """A discarded upload is news: the only case where an event the device

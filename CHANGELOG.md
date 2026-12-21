@@ -5,6 +5,26 @@ branches are explained in `CLAUDE.md` ("Branches").
 
 ## Next (on `dev_ceravis2.0`, not released yet)
 
+- **1F — a refused upload holds back only its own kind; posture, room and
+  moving photos reach the app again** (2026-12-21). On client2 (2.0.0) the app
+  server's proxy refused every fall clip over 1 MB (HTTP 413) from 2026-12-14
+  on; the outbox took one refusal to mean the whole server was refusing, so
+  every posture, room-move and person-moving photo after it went to the SSD
+  untried and was dropped at 48 h (485 waiting on 12-21, none delivered after
+  12-15), while each accepted fall alert sent the refused clips again first.
+  1.2.0.1 does the same on pilot, which answers saveSnapshotVideo with code 7.
+  Now uploads travel in three lanes — alert, still, clip
+  (`storage/outbox_store.LANES`): one upload refused waits on its own backoff
+  and nothing else changes; a second upload of the same lane refused (none
+  accepted in between) holds back only that lane, probed one upload per pause,
+  until it accepts one. No answer and overload still pause everything, as
+  before. A heartbeat wakes kept uploads only after an outage, never a refused
+  one; what an earlier run kept is due at start. Nothing is ever dropped for a
+  refusal (only the 48 h window). Tests: `tests/test_outbox.py` 8b2, 8b3, 16
+  (client2's own outbox replayed: all 485 photos delivered once, 2 clip calls).
+  Server side still needed: the pilot proxy's body limit (`client_max_body_size`
+  ≥ 10 MB) for clips.
+
 - **4G — cameras connect by themselves; no password on any screen** (owner,
   2026-12-18). The scan signs in to every camera on the device's hotspot with
   the device's camera login: a green dot is connected, a picked one shows a

@@ -22,6 +22,13 @@ Covered:
                the first accepted upload releases everything.
   Load       — an overload answer pauses: ambient photos raised meanwhile are
                kept without being fired at the server, an alarm is still tried.
+  Lanes      — a refusal holds back only its lane (alert, still, clip): with
+               every clip refused (413) alerts, stills and posture photos go on
+               live, the clips are probed one per pause and are not sent again
+               by heartbeats or by an accepted fall; one upload refused for
+               itself (a 403) holds back nothing and keeps its own backoff; a
+               2.0.0 outbox like client2's (18 refused clips, 485 photos never
+               tried) delivers every photo once after the update.
   Never lost — a rejection retries and is stepped around; 400/401 raise
                attention; a server refusing everything is probed one upload per
                pause, not flooded; a clip the server cannot take yet (no
@@ -185,6 +192,8 @@ EVENTS.mkdir()
 STILL = EVENTS / "fall.jpg"
 STILL.write_bytes(b"jpeg-of-the-fall")
 CLIP = b"mp4-incident-clip"
+# A retry time no test reaches (2100-01-01): an upload "deep in its backoff".
+FAR_FUTURE = 4102444800.0
 
 server = FakeServer()
 DB = _TMP / "ceravis.db"
@@ -403,6 +412,90 @@ settings.outbox_rejected_backoff_max_secs = 0.2
 settings.outbox_rejected_pause_max_secs = 0.2
 
 # --------------------------------------------------------------------------
+print("\n8b2. a refused lane holds back only itself")
+server.clear()
+settings.outbox_rejected_backoff_max_secs = 5.0
+settings.outbox_rejected_pause_max_secs = 0.4
+CLIPS = [f"fall {i} clip" for i in range(3)]
+server.reject = {text: 413 for text in CLIPS}     # the proxy's 1 MB limit (client2)
+for i, text in enumerate(CLIPS):
+    al = sender.queue_alert("FALL", f"fall {i}", priority=PRIORITY_FALL)
+    sender.queue_snapshot(f"fall {i} still", "KITCHEN", image=b"j", depends_on=al,
+                          category="FALL", priority=PRIORITY_FALL)
+    sender.queue_snapshot_video(text, "KITCHEN", CLIP, depends_on=al,
+                                category="FALL", priority=PRIORITY_FALL)
+check("every fall's alert and still land",
+      until(lambda: all({f"fall {i}", f"fall {i} still"} <= set(server.texts())
+                        for i in range(3)), 3.0))
+check("every refused clip is kept, never taken as delivered",
+      until(lambda: all(server.tries(t) for t in CLIPS)
+            and outbox.stats()["pending"] == len(CLIPS), 3.0)
+      and not set(CLIPS) & set(server.texts()))
+check("two different clips refused: only the CLIP lane is held back",
+      sender._is_refusing("clip") and not sender._is_refusing("still")
+      and not sender._is_refusing("alert"))
+POSTURE = [f"posture {i}" for i in range(30)]
+for text in POSTURE:
+    sender.queue_snapshot(text, "LOUNGE", image=b"j")
+    time.sleep(0.02)
+check("30 posture photos raised meanwhile are all delivered live, each tried once",
+      until(lambda: set(POSTURE) <= set(server.texts()), 3.0)
+      and all(server.tries(t) == 1 for t in POSTURE)
+      and outbox.stats()["pending"] == len(CLIPS))
+with server._lock:
+    seen = len(server.attempts)
+time.sleep(2.0)
+with server._lock:
+    clip_calls = sum(1 for a in server.attempts[seen:] if a[0] in CLIPS)
+check(f"refused clips are probed one per pause, not resent back to back "
+      f"({clip_calls} calls in 2 s)", clip_calls <= 8)
+before = sum(server.tries(t) for t in CLIPS)
+for _ in range(5):
+    answered()                               # heartbeats answered meanwhile
+    time.sleep(0.02)
+sender.queue_alert("FALL", "fall 3", priority=PRIORITY_FALL)
+until(lambda: "fall 3" in server.texts(), 2.0)
+after = sum(server.tries(t) for t in CLIPS)
+check(f"neither answered heartbeats nor an accepted fall send the refused clips "
+      f"again ({after - before} calls)", after - before <= 1)
+check("the 413 stays on the needs-attention note while clips are refused, "
+      "though alerts and stills are accepted",
+      (outbox.stats().get("attention") or {}).get("code") == 413)
+server.reject = {}
+check("once the server takes clips, every kept clip goes with its own fall's alertId",
+      until(lambda: outbox.stats()["pending"] == 0, 8.0)
+      and all([(r[0], r[2]) for r in server.received if r[1] == f"fall {i} clip"]
+              == [("saveSnapshotVideo", server.alert_ids[f"fall {i}"])] for i in range(3)))
+check("...and no lane is held, the note is cleared",
+      not sender._refusals and outbox.stats().get("attention") is None)
+
+# --------------------------------------------------------------------------
+print("\n8b3. one upload refused for itself (a firewall 403) holds back nothing")
+server.clear()
+server.reject = {"waf photo": 403}
+waf = sender.queue_snapshot("waf photo", "LOUNGE", image=b"j")
+check("it is kept", until(lambda: outbox.job(waf) is not None, 2.0))
+for i in range(10):
+    sender.queue_snapshot(f"after waf {i}", "LOUNGE", image=b"j")
+    time.sleep(0.02)
+check("the 10 photos after it are delivered live, each tried once",
+      until(lambda: all(f"after waf {i}" in server.texts() for i in range(10)), 2.0)
+      and all(server.tries(f"after waf {i}") == 1 for i in range(10)))
+check("one refused upload never marks its lane refused", not sender._is_refusing("still"))
+outbox._store.execute("UPDATE outbox SET next_attempt=? WHERE job_id=?",
+                      (FAR_FUTURE, waf))              # deep in its own backoff
+answered()
+check("an answered heartbeat leaves its own backoff alone",
+      outbox.job(waf)["next_attempt"] == FAR_FUTURE)
+server.reject = {}
+outbox._store.execute("UPDATE outbox SET next_attempt=0 WHERE job_id=?", (waf,))
+sender._wake.set()
+check("when its turn comes and the server takes it, it is delivered",
+      until(lambda: outbox.job(waf)["state"] == "done", 3.0))
+settings.outbox_rejected_backoff_max_secs = 0.2
+settings.outbox_rejected_pause_max_secs = 0.2
+
+# --------------------------------------------------------------------------
 print("\n8c. a clip the server cannot take yet (no saveSnapshotVideo) is kept, never lost")
 server.clear()
 server.reject = {"clip, no call yet": 404}
@@ -608,9 +701,57 @@ print("\n15. idle: nothing kept means an answered call costs nothing")
 check("the drainer notices nothing is kept", until(lambda: not sender._kept, 2.0))
 writes = []
 real_wake_all = outbox.wake_all
-outbox.wake_all = lambda: writes.append(1) or real_wake_all()
+outbox.wake_all = lambda *a, **k: writes.append(1) or real_wake_all(*a, **k)
 answered()
 check("so a 2xx does not even touch the database", writes == [])
+sender.stop()
+sender.join(timeout=2)
+store.close()
+
+# --------------------------------------------------------------------------
+print("\n16. client2 replayed: a 2.0.0 outbox after the update, the proxy still refusing clips")
+# Its outbox on 2026-12-21 06:00: 18 fall clips refused with 413 (kept by 2.0.0
+# as saveSnapshot rows with a video part, deep in their backoff) and 485
+# posture/room photos never tried. The real timings, but no pacing of the
+# backlog (outbox_bulk_min_interval_secs), so the test takes seconds.
+for name, value in (("outbox_backoff_base_secs", 2.0), ("outbox_backoff_max_secs", 30.0),
+                    ("outbox_rejected_backoff_max_secs", 1800.0),
+                    ("outbox_rejected_pause_max_secs", 600.0)):
+    setattr(settings, name, value)
+store, outbox, sender = build(server, _TMP / "client2.db")
+server.clear()
+HELD = {"WALKING_STOPPED": 207, "ROOM_TRANSITION": 91, "PERSON_MOTION_SNAPSHOT": 78,
+        "SITTING_DOWN": 49, "WALKING_STARTED": 35, "STANDING_UP": 25}
+OLD_CLIPS = [f"Fall detected {i}" for i in range(18)]
+for text in OLD_CLIPS:
+    j = outbox.enqueue("saveSnapshot", {"text": text, "camera_number": "KITCHEN",
+                                        "category": "FALL", "alert_id": 900},
+                       label=text, priority=PRIORITY_FALL, blob=CLIP,
+                       blob_part="video", blob_ext="mp4", depends_on="long-delivered")
+    outbox.mark_retry(j, "app server returned HTTP 413", FAR_FUTURE)
+PHOTOS = [(f"{cat} {i}", cat) for cat, n in HELD.items() for i in range(n)]
+for text, cat in PHOTOS:
+    outbox.enqueue_snapshot(text, "LIVING_ROOM", image=b"j", category=cat)
+check(f"the replayed outbox holds {len(OLD_CLIPS)} clips + {len(PHOTOS)} photos",
+      outbox.stats()["pending"] == 503)
+server.reject = {text: 413 for text in OLD_CLIPS}
+t0 = time.monotonic()
+sender.start()
+check("every one of the 485 photos is delivered",
+      until(lambda: {t for t, _ in PHOTOS} <= set(server.texts()), 60.0))
+took = time.monotonic() - t0
+check(f"...each exactly once, in {took:.1f} s", all(server.tries(t) == 1 for t, _ in PHOTOS))
+clip_calls = sum(server.tries(t) for t in OLD_CLIPS)
+check(f"the refused clips drew {clip_calls} calls meanwhile, not one per photo",
+      clip_calls <= 3)
+check("the clip lane is held, the still lane is not",
+      sender._is_refusing("clip") and not sender._is_refusing("still"))
+check("the 18 clips are still kept, never dropped nor taken as delivered",
+      until(lambda: outbox.stats()["pending"] == len(OLD_CLIPS), 2.0)   # last receipt written
+      and not any(r[0] == "saveSnapshotVideo" for r in server.received))
+new = sender.queue_snapshot("Sat down live", "KITCHEN", image=b"j", category="SITTING_DOWN")
+check("a new posture photo goes out live at once",
+      until(lambda: "Sat down live" in server.texts(), 1.0) and outbox.job(new) is None)
 sender.stop()
 sender.join(timeout=2)
 store.close()
