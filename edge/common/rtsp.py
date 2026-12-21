@@ -128,3 +128,20 @@ def normalize_rtsp_url(url: str) -> str:
     if sep:
         cred += ":" + quote(unquote(pw), safe="")
     return urlunsplit(parts._replace(netloc=f"{cred}@{hostport}"))
+
+
+def without_login(url: str) -> str:
+    """The URL with any user:password taken out — what a browser may be shown."""
+    if not url or "@" not in url:
+        return url
+    p = urlsplit(url)
+    host = (p.hostname or "") + (f":{p.port}" if p.port else "")
+    return urlunsplit(p._replace(netloc=host))
+
+
+def host_of(url: str) -> str:
+    """The host (an IP for a camera) of an RTSP or ONVIF URL, or ""."""
+    try:
+        return urlsplit(url or "").hostname or ""
+    except ValueError:
+        return ""

@@ -3,6 +3,94 @@
 What each CERAVIS edge version holds. The version is `edge/VERSION`; the
 branches are explained in `CLAUDE.md` ("Branches").
 
+## 1.2.0.2 — edge 2.0.2 (`prod_ceravis2.0`, 2026-12-22)
+
+One package for every device — prodtest, client2 (2.0.0 or 1.2.0.1), client1 (1.x) and
+new ones — with everything 1.2.0.1 did on install (one release on disk, pilot, 16 GB swap,
+the central agent only where it is missing, SSH untouched). Pilot on 2026-12-22 still
+answers `saveSnapshotVideo` with code 7 and its proxy refuses an upload of 3 MB (413):
+fall clips wait in their own lane (up to 48 h) until pilot takes them; alerts, stills
+and every other photo are not held by them.
+
+- **1F — a refused upload holds back only its own kind; posture, room and
+  moving photos reach the app again** (2026-12-21). On client2 (2.0.0) the app
+  server's proxy refused every fall clip over 1 MB (HTTP 413) from 2026-12-14
+  on; the outbox took one refusal to mean the whole server was refusing, so
+  every posture, room-move and person-moving photo after it went to the SSD
+  untried and was dropped at 48 h (485 waiting on 12-21, none delivered after
+  12-15), while each accepted fall alert sent the refused clips again first.
+  1.2.0.1 does the same on pilot, which answers saveSnapshotVideo with code 7.
+  Now uploads travel in three lanes — alert, still, clip
+  (`storage/outbox_store.LANES`): one upload refused waits on its own backoff
+  and nothing else changes; a second upload of the same lane refused (none
+  accepted in between) holds back only that lane, probed one upload per pause,
+  until it accepts one. No answer and overload still pause everything, as
+  before. A heartbeat wakes kept uploads only after an outage, never a refused
+  one; what an earlier run kept is due at start. Nothing is ever dropped for a
+  refusal (only the 48 h window). Tests: `tests/test_outbox.py` 8b2, 8b3, 16
+  (client2's own outbox replayed: all 485 photos delivered once, 2 clip calls).
+  Server side still needed: the pilot proxy's body limit (`client_max_body_size`
+  ≥ 10 MB) for clips.
+
+- **4G — cameras connect by themselves; no password on any screen** (owner,
+  2026-12-18). The scan signs in to every camera on the device's hotspot with
+  the device's camera login: a green dot is connected, a picked one shows a
+  preview at once, then its room and **Save** (was "Save & start"). The login
+  fields, the stream URL field and "Connect & preview" are gone; so are the
+  TP-Link password buttons (talk-back always uses the device's own
+  `TAPO_PASSWORD`, which now replaces a typed one). Nothing secret reaches the
+  browser: the scan and preview carry none, and the camera list no longer sends
+  the cameras' logins (it did). Removed: `POST /api/v1/discovery/probe`, the
+  talk-back `PUT/DELETE …/credential` routes. Added: `GET
+  /api/v1/discovery/{ip}/preview.jpg`, `POST /api/v1/discovery/{ip}/add`.
+- **1B — no floor zone, no furniture height guess** (owner, 2026-12-18). A zone
+  drawn on the picture is not the floor plane: a head landing outside a drawn
+  "floor" (short polygon, furniture in the way, a fall toward a wall) switched
+  the level-body fall off, and furniture zones did the same from their top edge.
+  Both are gone (`common/floor_reference.py`, `FLOOR_ZONE_KEYWORD`,
+  `FALL_REQUIRE_NEAR_FLOOR`, `FURNITURE_ZONE_KEYWORDS`); a fall is judged from the
+  person's own body only. A "Kitchen floor" zone already drawn stays, as an area
+  named in the texts (after any zone inside it) and never a rest place; the Zones
+  page shows three roles: ignored, rest place, area.
+- **3D fix — the tunnel starts again after every restart** (2026-12-18). 1.2.0.1's
+  frpc.service made its config `root:root` before each start (`%u` is root in a
+  system service, not `User=`), so frpc could not read it and retried every 5 s
+  from its first restart on (the bench from 2026-12-17 ~04:00; every 1.2.0.1
+  device from its install). The unit now reads its user from itself (`systemctl
+  show -p User --value %n`), changes nothing unless that user's group is known,
+  and a failure there never keeps the tunnel down (`-`). A release counts as
+  healthy — and older releases are removed — only when the tunnel can start too
+  (`lib.sh tunnel_ready`: the config `root:<frpc's group> 640`, readable by
+  frpc's user; no network needed). `update.sh` puts a `root:root` config right
+  before switching, so updating a 1.2.0.1 device brings its tunnel back. Test:
+  `tests/test_frpc_unit.py` runs the unit's line as systemd does (it fails on
+  the old line) and checks no unit uses `%u %U %g %G %h %s`.
+- **1F — a fall's clip goes by its own call, `saveSnapshotVideo`** (2026-12-14):
+  `saveSnapshot` carries the still and its annotation only, sent at once;
+  the incident clip follows once its footage after the fall is recorded, by
+  `POST /v1/ai/saveSnapshotVideo` — the same form fields (deviceId, text,
+  cameraNumber, the same alertId, category) and the same signed manifest, the
+  clip as the `video` file part, no image. Falls only, as before. A clip is
+  delivered only when the server says done (code 1): a server without the call
+  (HTTP 200, code 7 "No static resource …" — pilot on 2026-12-14) or one that
+  refuses it keeps the clip in the outbox, flagged for attention, until it is
+  taken. A clip an older build kept in its outbox goes by the new call.
+  `tests/manual_fire_fall_alert.py` sends one fake fall (alert, still, clip)
+  with the signed API; `--at latest` takes footage already recorded.
+  Tests: `tests/test_signed_calls.py`, `tests/test_outbox.py`.
+  Released in 1.2.0.2 before pilot serves the call: with the outbox's lanes a
+  refused clip holds back clips only.
+- **1F — a clip's answer is awaited 45 s** (owner, 2026-12-14;
+  `CERAVIS_API_CLIP_TIMEOUT_SECS`), every other call still 20 s: the app server
+  took 13.5 s to answer a clip on the bench and twice more than 20 s, while the
+  network moves the 5 MB clip in under 1 s (proof in the owner's DOCS folder).
+- **1F — the fall clip leaves as soon as it is recorded** (owner, 2026-12-14):
+  the whole recorded pieces holding 15 s before and 15 s after the fall,
+  never cut (2-3 pieces of 15 s, about 30-45 s; shorter only when recording
+  began less than 15 s before the fall), joined with stream copy as soon as
+  the footage reaches 15 s after the fall — about 16 s after it, was a fixed
+  ~32 s. Test: `tests/test_incident_clip.py`.
+
 ## 1.2.0.1 — edge 2.0.1 (`prod_ceravis2.0`, 2026-12-14)
 
 The version names the overall CERAVIS Health application release (`1`) and

@@ -13,8 +13,12 @@ Wants=network-online.target
 # tunnel token, so before every start it is made root-owned, readable by the
 # service's own group only (0640) - a device whose file was left readable by
 # everyone, or in root's group, is put right here, at every boot and restart.
+# The user is read from this unit (%n = its own name), never from %u: in a system
+# service %u is the user running systemd (root), not User= - it made the file
+# root:root, which frpc cannot read (2026-12-17). "-": a failure here is logged
+# and never keeps the tunnel down; nothing is changed unless the group is known.
 ExecCondition=+/bin/sh -c "! grep -Ev '^[[:space:]]*#' /etc/frp/frpc.toml | grep -Eq 'EC2_PUBLIC_IP_OR_DOMAIN|CHANGE_ME_TO_A|/EDGE_ID'"
-ExecStartPre=+/bin/sh -c 'chown root:"$$(id -gn %u)" /etc/frp/frpc.toml && chmod 0640 /etc/frp/frpc.toml'
+ExecStartPre=-+/bin/sh -c 'u=$$(systemctl show -p User --value %n) && g=$$(id -gn "$$u") && chown root:"$$g" /etc/frp/frpc.toml && chmod 0640 /etc/frp/frpc.toml'
 ExecStart=/usr/local/bin/frpc -c /etc/frp/frpc.toml
 Restart=always
 RestartSec=5

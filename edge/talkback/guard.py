@@ -107,8 +107,7 @@ def check(camera_id: str, credential, name: str = "") -> None:
         "cooldown",
         f"Talk-back on {name or camera_id} is paused until {_at(until)} after "
         f"{row.get('refusals', FREE_REFUSALS + 1)} refused logins in a row, so our "
-        f"own retries cannot lock the camera out. Fix the password (entering it "
-        f"again resumes at once), or wait.")
+        f"own retries cannot lock the camera out. It resumes then by itself.")
 
 
 def refused(camera_id: str, credential, count: int = 1) -> float:

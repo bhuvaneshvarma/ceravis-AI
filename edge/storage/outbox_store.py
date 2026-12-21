@@ -4,9 +4,10 @@ from __future__ import annotations
 The cloud outbox — the SSD store of event uploads whose send FAILED.
 
 Every event upload to app.ceravishealth.in (saveAlert, and the saveSnapshot
-stills + fall clips that belong to it) is sent live the moment it is raised
-(integration/outbox_sender.py). Only an upload whose send fails is written
-here, under its own job id, and sent from here once the server answers again.
+stills + saveSnapshotVideo fall clips that belong to it) is sent live the
+moment it is raised (integration/outbox_sender.py). Only an upload whose send
+fails is written here, under its own job id, and sent from here once the
+server answers again.
 On a healthy network this table stays empty; during an outage it is the thing
 that keeps the incident.
 
@@ -84,6 +85,36 @@ logger = logging.getLogger("outbox")
 PRIORITY_FALL = 3       # a fall alert and the still + clip that prove it
 PRIORITY_ALERT = 2      # every other alert (no-motion) and its media
 PRIORITY_AMBIENT = 1    # posture, room and dwell snapshots (nice to have)
+
+# The uploads that carry a media file (a row's blob): a still, a fall clip.
+MEDIA_KINDS = ("saveSnapshot", "saveSnapshotVideo")
+
+# The LANES uploads travel in: an alert, a still, a clip. What the server
+# refuses in one lane says nothing about another — client2, 2026-12-21: the
+# proxy's 1 MB limit refused every fall clip (HTTP 413) while every alert and
+# still was accepted — so the sender holds back only the lane being refused.
+# One rule, written twice: lane_of() for an upload in hand, _LANE_SQL for a row.
+# A clip an older build kept as a saveSnapshot with a video part is a clip.
+LANES = ("alert", "still", "clip")
+_LANE_SQL = ("(CASE WHEN kind='saveAlert' THEN 'alert' "
+             "WHEN blob_part='video' THEN 'clip' ELSE 'still' END)")
+
+
+def lane_of(kind: str, part: str | None) -> str:
+    """The lane an upload travels in (the same rule as _LANE_SQL)."""
+    if kind == "saveAlert":
+        return "alert"
+    return "clip" if part == "video" else "still"
+
+
+def _lanes_sql(lanes, *, keep: bool) -> tuple[str, tuple]:
+    """A WHERE fragment that keeps (or leaves out) the rows of `lanes`; no
+    fragment at all when no lane is named."""
+    lanes = tuple(lanes or ())
+    if not lanes:
+        return "", ()
+    marks = ",".join("?" * len(lanes))
+    return f" AND {_LANE_SQL} {'' if keep else 'NOT '}IN ({marks})", lanes
 
 STATE_PENDING = "pending"
 STATE_DONE = "done"
@@ -329,16 +360,16 @@ class OutboxStore:
                          category: str | None = None,
                          depends_on: str | None = None,
                          priority: int = PRIORITY_AMBIENT) -> str | None:
-        """Queue one saveSnapshot — a still or an incident clip, exactly the two
-        shapes the endpoint takes, one media part per job. A still already on
-        disk is passed as `image_path` and referenced, not copied."""
+        """Queue one still (saveSnapshot) or one incident clip
+        (saveSnapshotVideo), one media part per job. A still already on disk is
+        passed as `image_path` and referenced, not copied."""
         if sum(x is not None for x in (image, video, image_path)) > 1:
             raise ValueError("outbox: one media part per snapshot job")
         part = "video" if video else "image" if (image or image_path) else None
         if part is None:
             return None
         return self.enqueue(
-            "saveSnapshot",
+            "saveSnapshotVideo" if part == "video" else "saveSnapshot",
             {"text": text, "camera_number": camera_number, "category": category},
             label=text, priority=priority, blob=image or video,
             blob_file=image_path, blob_part=part,
@@ -377,9 +408,11 @@ class OutboxStore:
     _DEP_READY = ("(depends_on IS NULL OR depends_on NOT IN "
                   "(SELECT job_id FROM outbox WHERE state=?))")
 
-    def next_ready(self, now: float | None = None) -> dict | None:
+    def next_ready(self, now: float | None = None,
+                   skip_lanes=()) -> dict | None:
         """The next job to actually SEND: highest priority, oldest, that is DUE
-        (its backoff has elapsed) and whose alert dependency is satisfied.
+        (its backoff has elapsed) and whose alert dependency is satisfied —
+        outside `skip_lanes` (lanes the server is refusing, between probes).
 
         This is what gives the queue its "step around a stuck job" behaviour. A
         job that is failing sits in the future (next_attempt), so it is not due,
@@ -388,31 +421,40 @@ class OutboxStore:
         the due jobs, and seq breaks ties, so an incident stays in order and a
         fall still goes first."""
         now = time.time() if now is None else now
+        lanes, args = _lanes_sql(skip_lanes, keep=False)
         rows = self._store.fetchall(
             "SELECT " + ", ".join(_COLS) + " FROM outbox "
-            f"WHERE state=? AND next_attempt<=? AND {self._DEP_READY} "
+            f"WHERE state=? AND next_attempt<=? AND {self._DEP_READY}{lanes} "
             "ORDER BY priority DESC, seq ASC LIMIT 1",
-            (STATE_PENDING, now, STATE_PENDING))
+            (STATE_PENDING, now, STATE_PENDING) + args)
         return self._row(rows[0] if rows else None)
 
-    def next_due_at(self) -> float | None:
-        """The earliest time any eligible pending job becomes due, so the sender
-        can sleep exactly until then instead of polling. None when the queue has
-        no eligible pending job (empty, or everything is dependency-blocked
-        behind a job that is itself counted here)."""
+    def next_due_at(self, skip_lanes=()) -> float | None:
+        """The earliest time any eligible pending job outside `skip_lanes`
+        becomes due, so the sender can sleep exactly until then instead of
+        polling. None when the queue has no eligible pending job (empty, or
+        everything is dependency-blocked behind a job that is itself counted
+        here)."""
+        lanes, args = _lanes_sql(skip_lanes, keep=False)
         rows = self._store.fetchall(
             "SELECT MIN(next_attempt) FROM outbox "
-            f"WHERE state=? AND {self._DEP_READY}",
-            (STATE_PENDING, STATE_PENDING))
+            f"WHERE state=? AND {self._DEP_READY}{lanes}",
+            (STATE_PENDING, STATE_PENDING) + args)
         return rows[0][0] if rows and rows[0][0] is not None else None
 
-    def wake_all(self) -> None:
-        """Clear every pending job's backoff so they are all due NOW. Called when
-        any app-server call gets a clean answer — the path is clear — so the
-        kept uploads go at once instead of waiting out their retry timers."""
+    def wake_all(self, lanes=None, skip_jobs=()) -> None:
+        """Clear pending jobs' backoff so they are due NOW — in every lane, or
+        only in `lanes` — but never `skip_jobs` (an upload refused for itself
+        waits out its own backoff). Called when the path is clear again, or a
+        refused lane accepts again, so the kept uploads go at once instead of
+        waiting out their retry timers."""
+        where, args = _lanes_sql(lanes, keep=True)
+        skip = tuple(skip_jobs)
+        if skip:
+            where += f" AND job_id NOT IN ({','.join('?' * len(skip))})"
         self._store.execute(
-            "UPDATE outbox SET next_attempt=0 WHERE state=? AND next_attempt>0",
-            (STATE_PENDING,))
+            f"UPDATE outbox SET next_attempt=0 WHERE state=? AND next_attempt>0{where}",
+            (STATE_PENDING,) + args + skip)
 
     def job(self, job_id: str) -> dict | None:
         rows = self._store.fetchall(

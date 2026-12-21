@@ -23,11 +23,12 @@ REFUSED_SHORT = ("The camera refused the TP-Link password. An installer needs to
 # For the installer / technician: the checks, cheapest and safest first.
 REFUSED_STEPS = (
     "In the Tapo app, Me > Tapo Lab > Third-Party Compatibility is ON.",
-    "The camera belongs to the account whose password was entered — not shared "
-    "with it from another account (a shared camera expects the OWNER's password).",
+    "The camera belongs to the CERAVIS TP-Link account (this device's own "
+    "password) — not shared with it from another account (a shared camera "
+    "expects the OWNER's password).",
     "That account signs in with an email and password — not with Google or Apple.",
-    "Enter that account's current password again (Setup > Cameras > Talk-back, or "
-    "`python3 -m tools.talkback set`).",
+    "The device's TP-Link password is that account's current one (support sets "
+    "it with the install's secrets).",
     "Only if all of that is right: remove the camera in the Tapo app and add it "
     "again. This can reset the camera's stream password, WiFi and address.",
 )

@@ -13,7 +13,8 @@ EVERY call is SIGNED (see "Signed calls" below); none carries the API key:
     POST {base}/v1/ai/unassignDevice   {"email", "deviceId"}
     PUT  saveCamera, cameras/delete, deletePatientZoningFile, uploadEmbeddingFile
          (the zones file), saveAlert; POST recordings/event — JSON, deviceId first
-    POST saveSnapshot                  multipart, with a deviceId field
+    POST saveSnapshot                  multipart, with a deviceId field: a still
+    POST saveSnapshotVideo             multipart, the same fields: a fall's clip
     deviceId is THIS device's name (common/device_identity). It is the ONLY
     identity the edge sends: the app server finds the patient from the device's
     assignment (made at verifyOtp, cleared by unassignDevice). The edge never
@@ -74,12 +75,13 @@ def _session() -> requests.Session:
     return s
 
 
-def _timeout() -> tuple[float, float]:
+def _timeout(read: float | None = None) -> tuple[float, float]:
     """(connect, read). Splitting them matters: an UNREACHABLE server should
     fail in a couple of seconds, not sit on the read budget — the difference
     between a fast failure that frees the sender and a stalled one that blocks
-    whatever is queued behind it."""
-    read = float(settings.ceravis_api_timeout_secs)
+    whatever is queued behind it. `read`: a call's own read budget (a clip's),
+    else ceravis_api_timeout_secs."""
+    read = float(settings.ceravis_api_timeout_secs if read is None else read)
     return (min(3.05, read), read)
 
 # ---------------------------------------------------------------------------
@@ -292,8 +294,8 @@ def _headers() -> dict[str, str]:
 #   reply    X-Ceravis-Signature  Base64( HMAC-SHA256(key, request timestamp "\n" sha256hex(reply body)) )
 #
 # `payload` is the request body exactly as sent (compact UTF-8 JSON). verifyOtp
-# sends no body: its payload is the code the person typed. saveSnapshot is
-# multipart: its payload is a manifest of its fields and files
+# sends no body: its payload is the code the person typed. saveSnapshot and
+# saveSnapshotVideo are multipart: the payload is a manifest of the fields and file
 # (_snapshot_manifest). sha256hex is lowercase hex. A 2xx reply is acted on
 # only when its signature matches. Every body names the device by deviceId;
 # verifyOtp names nothing, so the server finds its code by the signature alone.
@@ -459,14 +461,15 @@ def _signed_call(method: str, path: str, key: str, *, name: str, body: bytes = b
                  payload: bytes | None = None, form: dict | None = None,
                  files: dict | None = None, headers: dict | None = None,
                  kind: str | None = None, label: str = "", log_request=None,
-                 api_key: bool = False):
+                 api_key: bool = False, read_timeout: float | None = None):
     """Send one signed call to {base}/v1/ai/<path>: `body` as sent (JSON bytes —
     or the multipart `form` and `files`), signed over `payload` (the body itself
     unless given). A call refused because this device's clock is off is signed
     again, once, with the server's time. Returns (reply, latency_ms, trusted) —
     `trusted` = the reply carries the server's signature over its exact bytes.
     `api_key` (the stop-gap): `key` is the API key, sent in "X-API-Key" with no
-    timestamp and no signature; such a reply is never `trusted`.
+    timestamp and no signature; such a reply is never `trusted`. `read_timeout`:
+    this call's read budget (default ceravis_api_timeout_secs).
     Raises CeravisApiError when the server cannot be reached."""
     url = settings.ceravis_api_base_url.rstrip("/") + "/v1/ai/" + path
     signed = body if payload is None else payload
@@ -481,7 +484,7 @@ def _signed_call(method: str, path: str, key: str, *, name: str, body: bytes = b
         sent_at, t0 = time.time(), time.perf_counter()
         try:
             resp = send(url, data=form if files else body, files=files, headers=h,
-                        timeout=_timeout())
+                        timeout=_timeout(read_timeout))
         except requests.RequestException as exc:
             lat = (time.perf_counter() - t0) * 1000
             logger.warning("%s: cannot reach %s — %s", name, url, exc)
@@ -529,11 +532,12 @@ def _data_api_key() -> str:
     return key
 
 
-# saveSnapshot is multipart: Spring parses the parts, so its signature covers a
-# manifest of them rather than the raw bytes — one line per field in this fixed
-# order, "name=" + sha256hex of the value's UTF-8 bytes (of the file's bytes
-# for image and video), nothing after "=" when absent or empty; "\n" between
-# the lines, none at the end.
+# saveSnapshot and saveSnapshotVideo are multipart: Spring parses the parts, so
+# the signature covers a manifest of them rather than the raw bytes — one line
+# per field in this fixed order, "name=" + sha256hex of the value's UTF-8 bytes
+# (of the file's bytes for image and video), nothing after "=" when absent or
+# empty; "\n" between the lines, none at the end. One manifest for both calls:
+# a still leaves the video line empty, a clip the image line.
 _MANIFEST = ("deviceId", "patientId", "text", "cameraNumber", "alertId", "category",
              "image", "video")
 
@@ -560,7 +564,8 @@ def _idempotency(key: str | None) -> dict | None:
 def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
                form: dict | None = None, files: dict | None = None,
                headers: dict | None = None, kind: str | None = None, label: str = "",
-               absent=None, logged: dict | None = None, report=None):
+               absent=None, logged: dict | None = None, report=None,
+               confirmed: bool = False, read_timeout: float | None = None):
     """One signed data call — every call but the sign-in ones. The JSON body (or
     the multipart form) names this device first (deviceId); the request is
     signed with the device key; the reply is used only when the server's
@@ -568,6 +573,8 @@ def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
     when it carries no signature at all. Returns the reply's `data` (True when it has
     none), or `absent` for a 404 when given. Raises CeravisApiError on any
     failure. `logged` / `report(result)` add fields to the call-log line.
+    `confirmed`: a 2xx counts only when its envelope says done — a `code` other
+    than 1 is a refusal (_envelope_refusal). `read_timeout`: as _signed_call.
     While the CERAVIS_API_DATA_CALLS_API_KEY stop-gap is on it carries the API
     key instead, unsigned, and its reply is used as an unsigned one."""
     by_api_key = settings.ceravis_api_data_calls_api_key
@@ -584,7 +591,7 @@ def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
     resp, lat, trusted = _signed_call(method, path, key, name=name, body=raw, payload=payload,
                                       form=form, files=files, headers=headers, kind=kind,
                                       label=label, log_request=log_request,
-                                      api_key=by_api_key)
+                                      api_key=by_api_key, read_timeout=read_timeout)
     status = resp.status_code
     if (not trusted and status < 400 and not settings.ceravis_api_require_signed_replies
             and (by_api_key or resp.headers.get(HDR_SIGNATURE) is None)):
@@ -610,6 +617,13 @@ def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
             raise CeravisApiError(f"app server returned HTTP {status}: {error}",
                                   status=status, retry_after=_retry_after(resp))
         raise CeravisApiError(_UNVERIFIED, status=status)
+    refusal = _envelope_refusal(resp) if confirmed else None
+    if refusal:
+        as_status, error = refusal
+        call_log.record(kind, False, label=label, status=status, latency_ms=lat, error=error,
+                        **(logged or {}))
+        raise CeravisApiError(f"app server did not take it (HTTP {status}): {error}",
+                              status=as_status)
     try:
         result = _unwrap(resp.json())
     except ValueError:
@@ -617,6 +631,20 @@ def _send_data(method: str, path: str, *, name: str, body: dict | None = None,
     call_log.record(kind, True, label=label, status=status, latency_ms=lat,
                     **(logged or {}), **(report(result) if report else {}))
     return result
+
+
+def _envelope_refusal(resp) -> tuple[int, str] | None:
+    """A 2xx whose envelope says the call was NOT done, as (status, reason), or
+    None (done, or no `code` at all). The app server answers inside the body
+    ({"code": 1|0|7, …}); the status is what the outbox treats the refusal as:
+    404 when the server has no such call (Spring's "No static resource …",
+    sent as HTTP 200 code 7 — a server not updated yet), 400 for any other."""
+    body = _json_or_none(resp)
+    code = body.get("code") if isinstance(body, dict) else None
+    if code is None or _flag(code) is True:
+        return None
+    reason = _server_message(resp) or f"code {code}"
+    return (404 if "no static resource" in reason.lower() else 400), reason
 
 
 def _unwrap(body):
@@ -1075,25 +1103,50 @@ def send_recording_event(payload: dict) -> None:
                       f"{seg.get('seconds') if seg.get('seconds') is not None else ''}").strip())
 
 
-def save_snapshot(text: str, camera_number: str, *,
-                  image: bytes | None = None, video: bytes | None = None,
+def save_snapshot(text: str, camera_number: str, *, image: bytes,
                   alert_id: int | None = None, category: str | None = None,
                   idempotency_key: str | None = None):
     """
-    POST /v1/ai/saveSnapshot — the snapshot/clip for an alert or action.
-    multipart/form-data (SnapshotRequest): deviceId, text, cameraNumber,
-    alertId, category as form fields, and the media as FILE parts:
-      image : the JPEG still, raw bytes (MultipartFile `image`)
-      video : the MP4 incident clip, raw bytes (MultipartFile `video`)
-    Either or both may be sent — the still fires immediately, the fall clip
-    follows once its post-roll footage is written; both carry the same text and,
-    when present, alertId so the server associates them with the alert. `category`
-    labels what the snapshot is about (the event/alert type — FALL, NO_MOTION, …).
-    Signed over the manifest of these parts (_snapshot_manifest; its patientId
-    line stays, empty, as for any absent field).
+    POST /v1/ai/saveSnapshot — the still and its annotation, for an alert or an
+    event, sent the moment it is raised. multipart/form-data (SnapshotRequest):
+    deviceId, text, cameraNumber, alertId, category as form fields and the JPEG
+    as the FILE part `image`. `alertId` links it to its alert; `category` is the
+    event/alert type (FALL, NO_MOTION, …). An incident clip never rides here: it
+    is recorded after the alert and goes by its own call, save_snapshot_video.
     """
-    if not image and not video:
-        raise CeravisApiError("saveSnapshot: nothing to send (no image or video)")
+    if not image:
+        raise CeravisApiError("saveSnapshot: nothing to send (no image)")
+    return _send_media("saveSnapshot", "image", ("snapshot.jpg", image, "image/jpeg"),
+                       text, camera_number, alert_id, category, idempotency_key)
+
+
+def save_snapshot_video(text: str, camera_number: str, *, video: bytes,
+                        alert_id: int | None = None, category: str | None = None,
+                        idempotency_key: str | None = None):
+    """
+    POST /v1/ai/saveSnapshotVideo — a fall's incident clip, sent once its
+    post-roll footage is recorded, linked to the alert (and its still) by
+    alertId. The same form fields as saveSnapshot (deviceId, text, cameraNumber,
+    alertId, category) and the MP4 as the FILE part `video` — no image: the
+    still went with saveSnapshot. Signed over the same manifest, its image line
+    empty. Only a reply that says done (code 1) delivers it: a server without
+    this call answers HTTP 200 {"code": 7, "message": "No static resource …"},
+    and a clip must never be taken as delivered on that (see _send_data). Its
+    answer is awaited ceravis_api_clip_timeout_secs (45 s), not the usual 20 s.
+    """
+    if not video:
+        raise CeravisApiError("saveSnapshotVideo: nothing to send (no video)")
+    return _send_media("saveSnapshotVideo", "video", ("incident.mp4", video, "video/mp4"),
+                       text, camera_number, alert_id, category, idempotency_key,
+                       confirmed=True, read_timeout=settings.ceravis_api_clip_timeout_secs)
+
+
+def _send_media(path: str, part: str, file: tuple, text: str, camera_number: str,
+                alert_id: int | None, category: str | None,
+                idempotency_key: str | None, *, confirmed: bool = False,
+                read_timeout: float | None = None):
+    """One multipart upload: the snapshot form fields and ONE file part
+    (`part`). Signed over the manifest (_snapshot_manifest)."""
     # Multipart form fields must be strings — the encoder rejects a raw int, and
     # Spring converts "43" back to the Long/enum on its side.
     form = {"text": text or "", "cameraNumber": camera_number or ""}
@@ -1101,15 +1154,11 @@ def save_snapshot(text: str, camera_number: str, *,
         form["alertId"] = str(alert_id)
     if category:
         form["category"] = category
-    files = {}
-    if image:
-        files["image"] = ("snapshot.jpg", image, "image/jpeg")
-    if video:
-        files["video"] = ("incident.mp4", video, "video/mp4")
-    logger.info("saveSnapshot -> cam=%s  alert=%s  parts=%s", camera_number, alert_id,
-                "+".join(files))
-    return _send_data("POST", "saveSnapshot", name="saveSnapshot", label=text,
-                      form=form, files=files, headers=_idempotency(idempotency_key),
+    logger.info("%s -> cam=%s  alert=%s  %s=%d bytes", path, camera_number, alert_id,
+                part, len(file[1]))
+    return _send_data("POST", path, name=path, label=text, form=form, files={part: file},
+                      headers=_idempotency(idempotency_key), confirmed=confirmed,
+                      read_timeout=read_timeout,
                       logged={"alert_id": alert_id},
                       report=lambda result: {"link": call_log.find_link(result)})
 

@@ -1,5 +1,6 @@
-/* The talk-back control on a camera tile: the button, its states, and the
-   one-time commissioning dialog behind it.
+/* The talk-back control on a camera tile: the button and its states. The
+   TP-Link password is the device's own (TAPO_PASSWORD, set at install): no
+   screen asks for one.
 
    Split from talk.js on purpose — talk.js is the microphone and the socket and
    has no opinion about the page; this file is the page and has no opinion about
@@ -32,7 +33,7 @@
      most every REFRESH_MS. The read is cheap (the edge answers from memory and
      touches no camera) and carries each camera's line state and who holds its
      floor, so a tile says "Nurse Priya is talking" before anyone presses.
-     `refresh` forces a re-read — after commissioning, where it matters. */
+     `refresh` forces a re-read. */
   var REFRESH_MS = 15000;
   var inflight = null;
   var readAt = 0;
@@ -72,171 +73,6 @@
     return (typeof global.cvEdgeId === "function") ? global.cvEdgeId() : Promise.resolve("");
   }
 
-  /* Commissioning: the ONE moment the TP-Link account password is handled. It
-     goes straight to the device, which stores only its hashes — so this dialog
-     never has anything to prefill, and deliberately shows an empty field even
-     for a camera that is already configured. */
-  /* THE setup for talk-back: one password for the whole home.
-
-     Every camera in a home is paired to one TP-Link account, so this asks once
-     and every camera uses it — including a camera added next year. It goes
-     straight to the device, which stores only its hashes, so the field is never
-     prefilled. After saving, the device checks every camera silently and the
-     dialog shows what each one said, in place: a carer or technician sees
-     "LOUNGE ready, LIVING ROOM refused" instead of discovering it on a press. */
-  /* `camera` given = the per-camera override: for the rare camera paired to a
-     DIFFERENT TP-Link account than the rest of the home. Same dialog, same
-     verdicts, scoped to that one camera. */
-  function commission(camera) {
-    var only = camera && camera.camera_id ? camera : null;
-    var onlyName = only ? prettyLabel(only.camera_name || only.camera_id) : "";
-    return new Promise(function (resolve) {
-      document.querySelectorAll(".cv-dialog-scrim").forEach(function (d) { d.remove(); });
-      var scrim = document.createElement("div");
-      scrim.className = "cv-dialog-scrim";
-      scrim.innerHTML =
-        '<div class="cv-dialog" role="dialog" aria-modal="true">' +
-        '<div class="cv-dialog-title" data-cv="title">Talk-back for this home</div>' +
-        '<div class="cv-dialog-msg" data-cv="only" hidden>' +
-          'A password for <b data-cv="only-name"></b> only. Use this when that ' +
-          'camera is paired to a <b>different TP-Link account</b> from the rest ' +
-          'of the home. It takes priority over the home password for this camera.' +
-        '</div>' +
-        '<div class="cv-dialog-msg" data-cv="home">' +
-          'Enter the <b>TP-Link account password</b> — the one used to sign in to ' +
-          'the Tapo app these cameras are paired to. Not the camera\'s stream ' +
-          'password. You enter it <b>once</b>; every camera in this home uses it. ' +
-          'It is stored as a one-way hash on this device and sent nowhere else.' +
-        '</div>' +
-        '<div class="mt"><input type="password" autocomplete="off" ' +
-          'placeholder="TP-Link account password" data-cv="pw" style="width:100%"></div>' +
-        '<div class="talk-verdicts mt" data-cv="verdicts" hidden></div>' +
-        '<div class="cv-dialog-msg" data-cv="err" style="color:var(--bad)" hidden></div>' +
-        '<div class="cv-dialog-actions">' +
-          '<button class="btn btn-ghost" data-cv="cancel">Close</button>' +
-          '<button class="btn btn-ghost" data-cv="recheck" hidden>Check again</button>' +
-          '<button class="btn btn-primary" data-cv="ok">Save &amp; check cameras</button>' +
-        '</div></div>';
-      document.body.appendChild(scrim);
-      if (only) {
-        scrim.querySelector('[data-cv="title"]').textContent = "Talk-back for " + onlyName;
-        scrim.querySelector('[data-cv="only-name"]').textContent = onlyName;
-        scrim.querySelector('[data-cv="only"]').hidden = false;
-        scrim.querySelector('[data-cv="home"]').hidden = true;
-      }
-
-      var pw = scrim.querySelector('[data-cv="pw"]');
-      var err = scrim.querySelector('[data-cv="err"]');
-      var ok = scrim.querySelector('[data-cv="ok"]');
-      var again = scrim.querySelector('[data-cv="recheck"]');
-      var list = scrim.querySelector('[data-cv="verdicts"]');
-      var changed = false;
-      pw.focus();
-
-      function done() {
-        pw.value = "";              // the plaintext leaves with the dialog
-        scrim.remove();
-        document.removeEventListener("keydown", onKey);
-        resolve(changed);
-      }
-      function fail(message) {
-        err.textContent = message;
-        err.hidden = false;
-      }
-      function busy(on, label) {
-        ok.disabled = on; again.disabled = on;
-        ok.textContent = on ? label : "Save & check cameras";
-      }
-
-      /* One line per camera, in the camera's own words. */
-      function show(res) {
-        var cams = (res && res.cameras) || {};
-        if (only) {
-          var one = {};
-          if (cams[only.camera_id]) one[only.camera_id] = cams[only.camera_id];
-          cams = one;
-          res = { cameras: one, all_ready: !!(one[only.camera_id] &&
-                                              one[only.camera_id].state === "ready") };
-        }
-        list.innerHTML = "";
-        Object.keys(cams).forEach(function (cid) {
-          var v = cams[cid] || {};
-          var row = document.createElement("div");
-          row.className = "talk-verdict";
-          row.dataset.state = v.state || "unknown";
-          var name = (state.byId[cid] && state.byId[cid].camera_name) || cid;
-          var b = document.createElement("b");
-          b.textContent = prettyLabel(name);
-          var t = document.createElement("span");
-          t.textContent = v.state === "ready"
-            ? " ready" + (v.elapsed_ms != null ? " (" + v.elapsed_ms + " ms)" : "")
-            : " — " + (v.message || v.state);
-          row.appendChild(b); row.appendChild(t);
-          list.appendChild(row);
-        });
-        list.hidden = !Object.keys(cams).length;
-        again.hidden = !!(res && res.all_ready);
-        if (res && res.all_ready)
-          toast(only ? "Talk-back is ready on " + onlyName + "."
-                     : "Talk-back is ready on every camera.", "ok");
-      }
-
-      function save() {
-        if (!pw.value) return fail("Enter the password.");
-        err.hidden = true;
-        busy(true, "Checking cameras…");
-        edgeIdOrEmpty().then(function (edge) {
-          var body = JSON.stringify({ edgeId: edge, password: pw.value });
-          if (!only)
-            return api("/api/v1/talkback/credential", { method: "PUT", body: body });
-          // One camera: store its override, then have the device check it.
-          return api("/api/v1/talkback/" + encodeURIComponent(only.camera_id) +
-                     "/credential", { method: "PUT", body: body })
-            .then(function () {
-              return api("/api/v1/talkback/check", { method: "POST",
-                body: JSON.stringify({ edgeId: edge }) });
-            });
-        }).then(function (res) {
-          changed = true;
-          pw.value = "";
-          show(res);
-        }).catch(function (e) {
-          var d = (e && e.detail) || e || {};
-          fail(d.message || "Could not save the password on this device.");
-        }).then(function () { busy(false); });
-      }
-
-      /* For right after re-pairing a camera in the Tapo app. */
-      function recheck() {
-        err.hidden = true;
-        busy(true, "Checking cameras…");
-        edgeIdOrEmpty().then(function (edge) {
-          return api("/api/v1/talkback/check", {
-            method: "POST", body: JSON.stringify({ edgeId: edge }),
-          });
-        }).then(function (res) {
-          changed = true;
-          show(res);
-        }).catch(function (e) {
-          var d = (e && e.detail) || e || {};
-          fail(d.message || "The check did not complete.");
-        }).then(function () { busy(false); });
-      }
-
-      ok.onclick = save;
-      again.onclick = recheck;
-      scrim.querySelector('[data-cv="cancel"]').onclick = done;
-      scrim.addEventListener("click", function (e) { if (e.target === scrim) done(); });
-      var onKey = function (e) {
-        if (e.key === "Escape") { e.preventDefault(); done(); }
-        else if (e.key === "Enter" && document.activeElement === pw) {
-          e.preventDefault(); save();
-        }
-      };
-      document.addEventListener("keydown", onKey);
-    });
-  }
-
   /* LISTEN — the other half of two-way audio, and much cheaper than the first.
 
      The camera's microphone is already in the WHEP stream the tile is playing
@@ -257,8 +93,8 @@
       prettyLabel(camera.camera_name || camera.camera_id));
     tile.appendChild(btn);
 
-    // ADOPT REALITY, never assume "off". This button gets rebuilt — by
-    // commissioning, by a tile refresh — while the stream underneath it keeps
+    // ADOPT REALITY, never assume "off". This button gets rebuilt — by a
+    // tile refresh — while the stream underneath it keeps
     // playing. A rebuilt button that assumed silence was the bug: it started a
     // click out of phase with the room, so the press that should have switched
     // a room off only re-asserted that it was on.
@@ -338,8 +174,7 @@
          echo that is left. */
       /* The BUTTON is being replaced but the room is still on screen. Leave the
          audio exactly as the carer left it — the replacement adopts the live
-         state on mount. Silencing a room here is how commissioning one camera
-         would mute another one mid-listen. */
+         state on mount. Silencing a room here would mute it mid-listen. */
       detach: function () { meterOn(false); },
       /* The TILE is going. Stop the audio as well — there will be nothing left
          to turn it off with. */
@@ -354,10 +189,9 @@
     return handle;
   }
 
-  /* Add the tile's audio controls. Listening needs nothing commissioned, so it
+  /* Add the tile's audio controls. Listening needs nothing set up, so it
      appears whenever the stream carries sound; talking appears only when
-     talk-back is switched on for the device, and a fleet that has not
-     commissioned it sees no dead controls. */
+     talk-back is switched on for the device. */
   function mount(tile, camera, stream) {
     var listener = mountListen(tile, camera, stream);
     if (listener) tile.cvListen = listener;
@@ -400,21 +234,16 @@
 
     // The device checks every camera silently from boot, so by the time a carer
     // looks, it already knows whether a press would work. A camera it knows
-    // WON'T work gets a button that fixes the cause, not a microphone that
-    // fails after the carer has started speaking.
+    // WON'T work says so instead of offering a microphone that fails after the
+    // carer has started speaking. Nothing to set up here: the password is the
+    // device's own.
     if (!entry.configured || ready === "needs_password" || ready === "rejected" ||
         ready === "paused") {
       btn.dataset.talk = "setup";
-      label.textContent = ready === "rejected" ? "Talk: password refused" :
-                          ready === "paused" ? "Talk paused" : "Set up talk";
+      btn.disabled = true;
+      label.textContent = ready === "paused" ? "Talk paused" : "Talk unavailable";
       btn.title = (entry.readiness && entry.readiness.message) ||
-        "Talk-back needs this home's TP-Link account password.";
-      btn.onclick = function (e) {
-        e.stopPropagation();
-        commission().then(function (changed) {
-          if (changed) refresh().then(remountAll);
-        });
-      };
+        "Talk-back is not available on this camera right now.";
       return null;
     }
     if (ready === "unsupported") {
@@ -502,9 +331,6 @@
     if (tile.cvTalk && tile.cvTalk.isHeld && tile.cvTalk.isHeld()) return;
     remount(tile, row.camera, row.stream);
   }
-  function remountAll() {
-    mounted.slice().forEach(function (m) { remountIfIdle(m.tile); });
-  }
 
   /* A fresh inventory: rebuild only the tiles whose camera actually changed
      (re-paired in the Tapo app, a line that dropped), and tell every other tile
@@ -567,8 +393,7 @@
     });
   }
 
-  /* Rebuild BOTH controls after commissioning, so the tile reads as one fresh
-     unit. The listen button is only detached, never silenced (see below). */
+  /* Rebuild BOTH controls, so the tile reads as one fresh unit. The listen button is only detached, never silenced (see below). */
   function remount(tile, camera, stream) {
     // Release the handles BEFORE the buttons go — dropping a button releases
     // neither the roster entry nor a held camera speaker. The TALK handle is
@@ -587,11 +412,9 @@
   // `remount` is exported for one reason: it is the path that rebuilds a
   // control over a room that may still be audible, which is exactly where the
   // listen toggle went out of step before. A path that subtle should be
-  // reachable from a test, not only from a commissioning dialog.
+  // reachable from a test.
   global.cvTalkPanel = { refresh: refresh, ensure: ensure, mount: mount,
                          unmount: unmount, remount: remount,
                          holdSpaceToTalk: holdSpaceToTalk,
-                         // Camera setup opens the same one-password dialog.
-                         commission: commission,
                          noteAudio: noteAudio, state: state };
 })(window);

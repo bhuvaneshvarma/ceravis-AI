@@ -128,14 +128,17 @@ release_app_server() {
 }
 
 # The release in use is healthy: the app answers /health "ok" with its media
-# server up, within <seconds> (default 240).
+# server up, within <seconds> (default 240), and the tunnel can start
+# (tunnel_ready) - a device must never drop its rollback while its remote
+# access is broken.
 release_healthy() {
     local until=$((SECONDS + ${1:-240})) body
     while [ "$SECONDS" -lt "$until" ]; do
         if body="$(curl -fs --max-time 5 http://127.0.0.1:8000/health 2>/dev/null)" \
            && echo "$body" | grep -q '"status": *"ok"' \
            && echo "$body" | grep -q '"media_backbone": *true'; then
-            return 0
+            tunnel_ready
+            return
         fi
         sleep 5
     done
@@ -243,6 +246,26 @@ frpc_private_config() {
     local conf="${1:-/etc/frp/frpc.toml}"
     sudo test -f "$conf" || return 0
     sudo chown "root:$(id -gn "$CERAVIS_USER")" "$conf" && sudo chmod 0640 "$conf"
+}
+
+# The tunnel can start: its config is root:<frpc's group> 0640 and frpc's own
+# user (User= of frpc.service) can read it. Nothing to check while frpc is not
+# installed or its config is still a template (its ExecCondition keeps it off).
+# No network: a cloud server that is down is not a broken release.
+#   tunnel_ready   (FRPC_TOML for another file)
+tunnel_ready() {
+    local conf="${FRPC_TOML:-/etc/frp/frpc.toml}" u g have
+    systemctl cat frpc.service >/dev/null 2>&1 && sudo test -f "$conf" || return 0
+    sudo grep -Ev '^[[:space:]]*#' "$conf" \
+        | grep -Eq 'EC2_PUBLIC_IP_OR_DOMAIN|CHANGE_ME_TO_A|/EDGE_ID' && return 0
+    u="$(systemctl show -p User --value frpc 2>/dev/null || true)"
+    g="$(id -gn "$u" 2>/dev/null || true)"
+    [ -n "$u" ] && [ -n "$g" ] || { echo "  tunnel: frpc.service names no user that exists"; return 1; }
+    have="$(sudo stat -c '%U:%G %a' "$conf")"
+    [ "$have" = "root:$g 640" ] \
+        || { echo "  tunnel: $conf is $have - frpc ($u) needs root:$g 640"; return 1; }
+    sudo -u "$u" test -r "$conf" \
+        || { echo "  tunnel: frpc ($u) cannot read $conf"; return 1; }
 }
 
 # frp proxy names must be unique on the server: prefix them with this device's

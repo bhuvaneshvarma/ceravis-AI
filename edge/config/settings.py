@@ -239,11 +239,13 @@ class Settings(BaseSettings):
     ffmpeg_binary: str = "ffmpeg"           # audio-only transcode for recordings
 
     # ---- Fall incident clip -----------------------------------------
-    # On a FALL alert, a short clip around the incident is merged from the
-    # already-recorded segments (the one before + the one containing it + the one
-    # after) and sent to the cloud via saveSnapshot with the SAME alertId and
-    # annotation as the alert/still snapshot — so the reviewer gets the moving
-    # footage alongside the frame, linked by alertId. No re-encode (the stored
+    # On a FALL alert, a clip of the already-recorded segments that hold 15 s
+    # before and 15 s after the incident — whole, never cut (owner 2026-12-14:
+    # 2-3 pieces of 15 s, about 30-45 s) — is joined as soon as the footage 15 s
+    # after it is on disk (about 16 s after the fall), and sent to the cloud by its own call, saveSnapshotVideo, with the
+    # SAME alertId and annotation as the still (which went at once by
+    # saveSnapshot) — so the reviewer gets the moving footage alongside the
+    # frame, linked by alertId. No re-encode (the stored
     # MPEG-TS is concatenated -c copy), so nothing runs on the Orin encoder.
     # Best-effort: if recording was OFF or no footage covers the instant the clip
     # is simply skipped (the alert + snapshot already went). Needs ffmpeg.
@@ -596,20 +598,11 @@ class Settings(BaseSettings):
     fall_hold_secs: float = 2.0
     # ---- Fall: detection IS the alert (prioritised, no wait) ---------
     # A confirmed FALLEN label (fall_confirmation_frames of ~horizontal torso)
-    # whose head is at/near the ground raises the fall alert the instant it is
-    # seen — no post-fall immobility wait, because a person who fell is a fall
-    # to report whether or not they then lie still. The near-floor test is the
-    # one discriminator that separates a fall (head drops to the floor) from
-    # bending over (torso horizontal, head still high).
-    # Floor reference: a zone named with this word (whole word) marks the ground
-    # plane. A standing/bending person's head sits ABOVE (outside) it; a fallen
-    # person's head drops INTO it — view-tolerant, no calibration.
-    floor_zone_keyword: str = "floor"
-    # With NO floor zone drawn we can't test "near the floor", so a confirmed
-    # horizontal is taken as a fall (fail loud). Set True to instead require a
-    # floor zone match before alerting (fewer false positives, but misses falls
-    # outside the drawn zone) — draw a floor zone and this stays a good default.
-    fall_require_near_floor: bool = False
+    # raises the fall alert the instant it is seen — no post-fall immobility
+    # wait, because a person who fell is a fall to report whether or not they
+    # then lie still. No drawn zone is asked where the floor is (owner,
+    # 2026-12-18: a 2D polygon is not the floor plane); the body itself tells a
+    # fall from bending over.
     # A fall carries the HIPS to the ground; bending over, or slumping forward
     # onto a desk, pivots about hips that stay where they were. So a horizontal
     # torso is a fall only when the hips also dropped this many torso-lengths
@@ -675,12 +668,6 @@ class Settings(BaseSettings):
     fall_vanish_lost_secs: float = 1.0
     fall_vanish_reborn_secs: float = 5.0
     fall_vanish_reborn_head_frac: float = 0.25
-    # Furniture zones give a height reference: a fall also counts when the body
-    # drops BELOW the height of nearby furniture (table/chair/bed/counter) — the
-    # "whole body lower than a table/chair/bed" rule. Draw these as named zones
-    # (whole words, common/zone_roles.py).
-    furniture_zone_keywords: str = ("bed,couch,sofa,recliner,chair,bench,lounge,"
-                                    "table,counter,desk,dresser,stove")
 
     # ---- Storage ---------------------------------------------------
     # DATA_DIR when set (the service unit sets it), else the layout file's
@@ -718,7 +705,7 @@ class Settings(BaseSettings):
     # outbox spools its own copy of the bytes. See EventStore.sweep_retention.
     event_retention_days: int = 14
     # A fall whose foot point is in a zone named with one of these words (whole
-    # word; a zone also named with floor_zone_keyword never counts) is "lying
+    # word; a zone also named "floor" never counts) is "lying
     # down" instead of a fall ONLY when the hips lie less than
     # rest_lying_max_drop torso lengths below the person's OWN standing hip
     # height — lying ON the bed or the sofa. Lower, or when that height is not
@@ -797,6 +784,11 @@ class Settings(BaseSettings):
     # 2026-09-23, so an 8 s read abandoned a FALL alert the server was still
     # committing — a retry, an 18 s delay and a possible duplicate.
     ceravis_api_timeout_secs: float = 20.0
+    # The READ timeout of a fall clip's upload (saveSnapshotVideo, 5-8 MB). 45 s
+    # (owner, 2026-12-14): on the bench the app server answered a clip in
+    # 13.5 s, and a clip sent right after its still twice outlasted 20 s; each
+    # timeout sends the whole clip again.
+    ceravis_api_clip_timeout_secs: float = 45.0
     # Externally-reachable base for the live links sent to the app server. In the
     # fleet model this is the shared domain fronted by the cloud Caddy, e.g.
     # https://edge.ceravishealth.in — TLS and the /<edge_id> path routing are
@@ -884,12 +876,12 @@ class Settings(BaseSettings):
     reboot_command: str = "sudo -n /bin/systemctl reboot"
 
     # ---- Cloud outbox (the uploads whose send failed) ----------------
-    # Every event-path upload (saveAlert + its saveSnapshot stills and fall
-    # clips) is SENT LIVE the moment it is raised, side by side. Only a failed
-    # send is kept in SQLite on the SSD, and kept uploads go FALLS FIRST, then
-    # oldest first, as soon as any app-server call is answered again (a
-    # recordingEvent, an upload, the status beat) — so a network outage delays
-    # delivery instead of losing the incident. A kept job's media is deleted only
+    # Every event-path upload (saveAlert + its saveSnapshot stills and
+    # saveSnapshotVideo fall clips) is SENT LIVE the moment it is raised, side
+    # by side. Only a failed send is kept in SQLite on the SSD, and kept uploads
+    # go FALLS FIRST, then oldest first, as soon as any app-server call is
+    # answered again (a recordingEvent, an upload, the status beat) — so a
+    # network outage delays delivery instead of losing the incident. A kept job's media is deleted only
     # when its call SUCCEEDS, and a delivering device holds no spool at all.
     #
     # NOTHING IS DROPPED FOR AN ERROR. Every failure — a dead link, a 5xx, a 4xx
@@ -929,12 +921,15 @@ class Settings(BaseSettings):
     # A REFUSED upload — the server read it and answered 4xx (400 "Invalid
     # Data", 401, 404, 422; not 408/429) — gets the same answer if the same
     # bytes are sent again 30 s later. Such a job backs off up to
-    # outbox_rejected_backoff_max_secs, and while uploads are refused the kept
-    # ones are probed ONE per pause (doubling up to outbox_rejected_pause_max_
-    # secs), never back to back. Still never dropped for it (only the 48h
-    # window drops); an alarm is still tried live; the first accepted call sends
-    # everything kept at once. (Bench 2026-11-29: every upload refused with 400
-    # — 141 kept uploads retried every 30 s, 3,705 calls an hour.)
+    # outbox_rejected_backoff_max_secs. A refusal holds back only its LANE (an
+    # alert, a still, a clip), and only once two different uploads of it are
+    # refused: that lane's kept uploads are then probed ONE per pause (doubling
+    # up to outbox_rejected_pause_max_secs), never back to back, while the other
+    # lanes go on. Still never dropped for it (only the 48h window drops); an
+    # alarm is still tried live; the lane's first accepted upload sends its
+    # backlog at once. (Bench 2026-11-29: every upload refused with 400 — 141
+    # kept uploads retried every 30 s, 3,705 calls an hour. client2 2026-12-21:
+    # refused fall clips held back every posture photo for a week.)
     outbox_rejected_backoff_max_secs: float = 1800.0
     outbox_rejected_pause_max_secs: float = 600.0
 

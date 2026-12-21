@@ -6,11 +6,10 @@ Talk-back API — speaking into a room through its camera, and setting it up.
     GET    /api/v1/talkback/cameras                  cameras, readiness, who has the floor
     GET    /api/v1/talkback/health                   lines, floors, the line record
     GET    /api/v1/talkback/log                      who spoke into which room, when, how long
-    PUT    /api/v1/talkback/credential               THE home's TP-Link password
-    DELETE /api/v1/talkback/credential               forget it
+
+The TP-Link password is the device's own (TAPO_PASSWORD, from the install's
+secrets; talkback.credentials.use_device_password): nothing here sets one.
     POST   /api/v1/talkback/check                    look at every camera now
-    PUT    /api/v1/talkback/{camera_id}/credential   override for one camera
-    DELETE /api/v1/talkback/{camera_id}/credential   forget the override
     POST   /api/v1/talkback/{camera_id}/test         is this camera's line open
     WS     /api/v1/talkback/{camera_id}/stream       a carer's microphone, into that camera
 
@@ -27,7 +26,7 @@ surface on this device: the edge_id (the address) and an access token —
 `talk` to speak (two minutes, used ONCE: the socket checks it at its start) and
 for the camera list and health, ALWAYS, whatever ACCESS_TOKENS says (owner,
 2026-12-07: no token, no talk; the device's own signed-in console counts);
-`talk-setup` for the camera password, the checks and the log, as ACCESS_TOKENS
+`talk-setup` for the checks and the log, as ACCESS_TOKENS
 says. Through the fleet
 the edge_id is already in the URL — /<edge_id>/api/v1/talkback/… reaches this
 device only because of it — so there the `edge_id` parameter is optional; one
@@ -194,34 +193,6 @@ def _summary(verdicts: dict) -> dict:
             "all_ready": bool(states) and all(s == "ready" for s in states)}
 
 
-@router.put("/credential")
-async def set_home_credential(request: Request, body: dict = Body(...)) -> dict:
-    """Set THE TP-Link account password for this home, once, for every camera —
-    then open every camera's line and answer with what each one said."""
-    _require_enabled()
-    authorize(request.scope, "talk-setup", field(body, "edgeId", "edge_id"))
-    password = field(body, "password", "cloudPassword", "cloud_password",
-                     "tplinkPassword", default="")
-    try:
-        cleared = credentials.set_home_password(password)
-    except ValueError as exc:
-        raise HTTPException(400, detail={"code": "invalid", "message": str(exc)})
-    verdicts = await _verdicts()
-    return {"configured": True, "scope": "home",
-            "updated_at": credentials.home_updated_at(),
-            "replaced_camera_overrides": cleared,
-            "cameras": verdicts, **_summary(verdicts)}
-
-
-@router.delete("/credential")
-def forget_home_credential(request: Request, edge_id: str | None = Query(None)) -> dict:
-    _require_enabled()
-    authorize(request.scope, "talk-setup", edge_id)
-    removed = credentials.forget_home()
-    lines.kick()
-    return {"configured": False, "scope": "home", "removed": removed}
-
-
 @router.post("/check")
 async def check_all(request: Request, body: dict = Body(default={})) -> dict:
     """Look at every camera NOW — the "check again" button, for right after
@@ -231,34 +202,6 @@ async def check_all(request: Request, body: dict = Body(default={})) -> dict:
     authorize(request.scope, "talk-setup", field(body, "edgeId", "edge_id"))
     verdicts = await _verdicts()
     return {"cameras": verdicts, **_summary(verdicts)}
-
-
-@router.put("/{camera_id}/credential")
-def set_credential(camera_id: str, request: Request, body: dict = Body(...)) -> dict:
-    """An override for one camera paired to a different TP-Link account. The
-    plaintext is hashed here and discarded (talkback.credentials)."""
-    _require_enabled()
-    authorize(request.scope, "talk-setup", field(body, "edgeId", "edge_id"), camera_id)
-    password = field(body, "password", "cloudPassword", "cloud_password", default="")
-    camera_id = hub.canonical(camera_id)
-    try:
-        credentials.set_password(camera_id, password)
-    except ValueError as exc:
-        raise HTTPException(400, detail={"code": "invalid", "message": str(exc)})
-    lines.kick(camera_id)
-    return {"camera_id": camera_id, "configured": True, "scope": "camera",
-            "updated_at": credentials.updated_at(camera_id)}
-
-
-@router.delete("/{camera_id}/credential")
-def forget_credential(camera_id: str, request: Request,
-                      edge_id: str | None = Query(None)) -> dict:
-    _require_enabled()
-    authorize(request.scope, "talk-setup", edge_id, camera_id)
-    camera_id = hub.canonical(camera_id)
-    removed = credentials.forget(camera_id)
-    lines.kick(camera_id)
-    return {"camera_id": camera_id, "configured": False, "removed": removed}
 
 
 @router.post("/{camera_id}/test")
