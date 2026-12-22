@@ -2,6 +2,11 @@
 # only — never in git, on any branch (owner, 2026-11-30).
 /docs/
 
+# Every .md document is local too, never in git (owner, 2026-12-22): the project
+# reference, the changelog and the logs guide live in the owner's docs folder;
+# CLAUDE.md stays at the root of the owner's checkout, untracked.
+*.md
+
 # The bench's own diagnostics consoles (monitor, recordings) live ONLY on the
 # bench, never in git (owner, 2026-12-14): edge/static/ui-testing/ there, signed
 # in like every other page.
