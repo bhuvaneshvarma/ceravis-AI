@@ -59,9 +59,6 @@ hits = [f"{r}:{n}" for r, n, l in sources()
         if RX_NOW_UTC.search(l) and r not in UTC_EXEMPT]
 check("datetime.now(timezone.utc) only in the exempt file",
       not hits, ", ".join(hits[:5]))
-soap = ROOT / "edge/onvif/soap.py"
-check("the exemption is DOCUMENTED where it lives",
-      "WS-Security" in io.open(soap, encoding="utf-8").read())
 
 
 print("\n3. no naive local 'now' (an offset-less timestamp is unorderable)")

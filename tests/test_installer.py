@@ -292,7 +292,8 @@ if shutil.which("git"):
               opened.stdout.strip() == "CERAVIS_API_KEY=never-in-the-folder", opened.stderr[-120:])
         check("…and refuses any other", sh(f'printf "wrong\\n" | {dec}').returncode != 0)
         usb = (ROOT / "setup/usb/install.sh").read_text(encoding="utf-8")
-        loop = re.search(r"^# Encrypted secrets: the passphrase.*?^fi\n", usb, re.S | re.M).group(0)
+        loop = re.search(r'^if \[ ! -f "\$HERE/ceravis-secrets\.env" \] && \[ -f "\$HERE/ceravis-secrets\.env\.enc" \]; then\n.*?^fi\n',
+                         usb, re.S | re.M).group(0)
         here = out / "here"
         here.mkdir()
 

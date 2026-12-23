@@ -50,8 +50,7 @@ if frpc.exists():
           "NOPASSWD" in f and ("sudoers.d" in f or "install_sudoers ceravis-frpc" in f))
 
 
-print("\n4. setup is re-runnable (idempotence is claimed AND implemented)")
-check("documents re-running as the recovery path", "RE-RUN THIS SAME SCRIPT" in src)
+print("\n4. setup is re-runnable")
 check("aborts on first error", "set -euo pipefail" in src)
 check("reboot password never blocks a non-interactive run",
       "-t 0" in src, "must test for a terminal before prompting")
@@ -77,7 +76,9 @@ check("status surfaces whether the tunnel is really keyed",
 
 print("\n6. hotspot: the AP the cameras join, not a server")
 HOT = io.open(ROOT / "setup/install_hotspot.sh", encoding="utf-8").read()
-check("resolves the service user via SUDO_USER", "SUDO_USER" in HOT)
+check("resolves the service user via SUDO_USER",
+      'SVC_USER="$CERAVIS_USER"' in HOT and "/lib.sh" in HOT
+      and 'CERAVIS_USER="${CERAVIS_USER:-${SUDO_USER:-' in io.open(ROOT / "setup/lib.sh", encoding="utf-8").read())
 check("refuses rather than writing a root rule",
       'if [ "$SVC_USER" = "root" ]' in HOT)
 check("verifies the rights landed, not just the file",

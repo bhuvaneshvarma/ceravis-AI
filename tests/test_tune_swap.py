@@ -49,8 +49,6 @@ findmnt() { case "$*" in *FSTYPE*) echo "${FS:-ext4}" ;; *) echo "${SRC:-/dev/nv
 lsblk() { echo "${PK:-nvme0n1}"; }
 df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n%s 244000000 60000000 %s 26%% /\n' \
            "${SRC:-/dev/nvme0n1p1}" "${AVAIL_KB:-170000000}"; }
-# The file's size is recorded beside it, not written (a 16 GB stand-in on a
-# file system without sparse files would be 16 GB of disk): stat reads it back.
 fallocate() { echo "fallocate $*" >> "$LOG"; : > "$3"; echo $(( ${2%M} * 1024 * 1024 )) > "$3.size"; }
 dd() { echo "dd $*" >> "$LOG"; local a of=""; for a in "$@"; do case "$a" in of=*) of="${a#of=}" ;; esac; done
        : > "$of"; echo $(( SWAP_FILE_MB * 1024 * 1024 )) > "$of.size"; }
