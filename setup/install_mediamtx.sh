@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Install MediaMTX — the media backbone CERAVIS supervises as a child process
-# (one systemd service; no separate unit). Also generates a self-signed TLS cert
-# for serving HLS/WebRTC over HTTPS in LAN-DIRECT mode — unique to this device
-# (first boot makes a new one on every copied device).
-#
-# Fleet mode (DEVICE_STREAM_BASE set): TLS is terminated upstream at the cloud
-# Caddy and the edge serves plaintext through the frp tunnel, so this cert is
-# IGNORED (tls_enabled() short-circuits to plaintext) — harmless to leave.
-#
-# Offline: a release bundle may carry the binary as vendor/mediamtx_v<ver>_<arch>
-# .tar.gz; it is used instead of downloading.
-#
-# Run once:  bash setup/install_mediamtx.sh
 set -euo pipefail
 
 # shellcheck source=setup/lib.sh
@@ -28,7 +15,6 @@ case "$ARCH" in
     *) echo "unsupported arch: $ARCH"; exit 1 ;;
 esac
 
-# ---- binary ---------------------------------------------------------
 if [ -x "$MTX_BIN" ] && "$MTX_BIN" --version 2>/dev/null | grep -q "$MTX_VERSION"; then
     echo "MediaMTX v$MTX_VERSION already installed."
 else
@@ -47,7 +33,6 @@ else
     echo "Installed: $("$MTX_BIN" --version)"
 fi
 
-# ---- self-signed TLS cert (the LAN's https: pages :8443, HLS, WebRTC) --------
 if [ -f "$CERT_DIR/server.crt" ] && [ -f "$CERT_DIR/server.key" ]; then
     echo "TLS cert already present: $CERT_DIR"
 else

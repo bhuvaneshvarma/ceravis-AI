@@ -1,28 +1,3 @@
-"""
-What a zone's name means (common/zone_roles.py) — the one reader, and every
-place that asks it.
-
-  1. Roles from whole words, in order: ignored, floor, rest place, area. A
-     substring is not a word ("Monitoring desk" is not a monitor, "bedside" is
-     not a bed); a plural is ("TVs", "couches"). "chair", "bench" and "lounge"
-     are not rest places.
-  2. The resolver: an ignored zone drops the person and is never named; the
-     place named is the zone they are on before the floor around it, whatever
-     the drawing order; a rest place counts wherever it overlaps.
-  3. There is no floor role and no height reference: a "floor" name is an
-     area, never a rest place.
-  4. The fall on a bed drawn over the floor is lying down (at bed height),
-     drawn in either order.
-  5. The zones page's /roles answer.
-  6. The installer's choice decides: "ignore" always ignores, "watch" never
-     does whatever the name; a zone saved before the choice is read from its
-     name as before; a name with an ignore word only suggests it.
-  7. An ignored zone drops a box drawn inside it (a reflection, a figure on a
-     screen) and keeps a person standing in front of it: larger than the
-     zone, or reaching below it; any zone shape.
-
-Run:  PYTHONPATH=edge python tests/test_zone_roles.py
-"""
 import sys
 from types import SimpleNamespace
 
@@ -177,7 +152,7 @@ for label, box, want in [
         ("an empty box", (150, 150, 150, 300), False)]:
     check(f"mirror: {label} -> {'dropped' if want else 'kept'}",
           mirror.excludes("c", *box) is want)
-ell = {"camera_id": "c", "zone_name": "Poster", "ignored": True,      # an L-shaped zone
+ell = {"camera_id": "c", "zone_name": "Poster", "ignored": True,
        "polygon": [[0, 0], [400, 0], [400, 100], [100, 100], [100, 400], [0, 400]]}
 lres = ZoneResolver(_Zones([ell]))
 check("L-shaped zone: a figure in its arm is dropped", lres.excludes("c", 10, 150, 90, 380))

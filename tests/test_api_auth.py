@@ -1,28 +1,3 @@
-"""
-The API sign-in gate (edge/api/auth.py) — every rule it enforces, driven with
-raw ASGI requests (no web server, no browser):
-
-  * a protected route answers 401 without a session, a public route does not;
-    the route list (/docs, /openapi.json), outside the gate, is off on every device
-  * this device calling itself passes only with the device's local key (bare
-    loopback reads the health surface, nothing else); never through the tunnel
-  * the session cookie is Secure on every HTTPS page (tunnel and LAN listener)
-  * the cloud routes (edge_id-checked in their own handlers) are not blocked
-  * the sign-in answer {verified: true} gets a session cookie, {verified: false}
-    does not — and the cookie then opens protected routes
-  * through the tunnel the cookie is Secure and bound to /<edge_id>/
-  * ONE sign-in at a time: a newer one ends the others, which are told why
-  * the idle limit signs a browser out; polling does not keep it alive, a user
-    action does; no session outlives UI_SESSION_MAX_HOURS
-  * sign-out revokes; a websocket without a session is closed with 4401
-  * the session file holds only token digests, never a token
-  * the PAGES: only the sign-in and first-run pages open without a sign-in;
-    any other page redirects to the sign-in page (same /<edge_id> prefix)
-  * no bench-only open door (UI_TESTING_OPEN, the AI switch from the LAN,
-    LIVE_TRUSTED_MACS) exists on any device any more (owner, 2026-12-14)
-
-Run:  PYTHONPATH=edge python tests/test_api_auth.py
-"""
 from __future__ import annotations
 
 import asyncio
@@ -56,8 +31,6 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 async def _app(scope, receive, send):
-    """Stand-in for the real app: answers 200, and for the verify route the
-    body the test asked for."""
     if scope["type"] == "websocket":
         await send({"type": "websocket.accept"})
         return
@@ -67,7 +40,7 @@ async def _app(scope, receive, send):
     await send({"type": "http.response.body", "body": body})
 
 
-auth._device_subnets = lambda: []      # this test decides the device's networks
+auth._device_subnets = lambda: []
 gate = auth.SessionGate(_app)
 
 
@@ -213,10 +186,10 @@ check("fresh session passes", call("/api/v1/cameras", cookie=tok)[0] == 200)
 digest = auth._digest(tok)
 auth.sessions._sessions[digest]["active"] = time.time() - 50
 for _ in range(3):
-    call("/api/v1/cameras", cookie=tok)                   # polling
+    call("/api/v1/cameras", cookie=tok)
 check("polling does not extend it",
       auth.sessions._sessions[digest]["active"] < time.time() - 45)
-auth.sessions.touch(tok)                                    # a click
+auth.sessions.touch(tok)
 check("a user action does", auth.sessions._sessions[digest]["active"] > time.time() - 2)
 grace = auth.PROMPT_SECS + auth.REPORT_SECS
 auth.sessions._sessions[digest]["active"] = time.time() - 60 - grace + 5
@@ -334,7 +307,7 @@ _cr.camera_config.get_all = _real
 
 print("\n9. the routes no screen uses are gone (S7, owner 2026-12-14)")
 from main import app                                         # noqa: E402
-_spec = app.openapi()["paths"]                               # every HTTP route, by method
+_spec = app.openapi()["paths"]
 paths = set(_spec)
 for gone in ("/api/v1/network/hotspot", "/api/v1/metrics", "/api/v1/events",
              "/api/v1/recipients", "/api/v1/cloud/outbox", "/api/v1/ai/stillness",

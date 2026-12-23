@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""
-Browser security headers on every answer the device sends (api/security_headers, 3D).
-
-Checked: every http answer — a page, an API reply, a refusal, an error — carries
-frame blocking (X-Frame-Options DENY + CSP frame-ancestors 'none'), nosniff and
-no-referrer; HSTS only when the request came through the tunnel, never on the
-LAN; a header a route set itself is kept, never doubled; a WebSocket passes
-untouched; main.py wraps the whole app in it INSIDE the tunnel-prefix strip
-(so it sees the tunnel mark, and the session gate's refusals get it too);
-serve.py switches off uvicorn's `server` label.
-
-Pure ASGI, driven by asyncio — no server, no web stack, no network.
-
-    python tests/test_security_headers.py
-"""
 from __future__ import annotations
 
 import asyncio

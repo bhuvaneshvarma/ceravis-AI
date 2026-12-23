@@ -1,36 +1,3 @@
-"""
-Removing the care recipient from this device — the ONE place that knows what on
-the edge belongs to the person it watches over, and erases it.
-
-The device stays exactly as it was set up: its fleet enrollment and edge_id,
-its app-server key, the cameras (cameras.json) with what belongs to them —
-their room zones and the talk-back camera password — the hotspot, the reboot
-password, every service. What is about the care recipient goes:
-
-  account      the care account signed in on this device (account.json)
-  enrollment   what a 1.1 device kept to recognise them (photos, videos,
-               body / face vectors in <data>/recipients): 2.0 recognises
-               nobody, so this only clears what an older version left
-  events       alerts, their snapshots, and uploads still waiting to be sent
-  recordings   the rolling video archive and its proof stills
-  sign-ins     every browser signed in for them
-
-Their logs are kept, set apart: the app-server call logs and the talk-back log
-move to <data>/logs/earlier_recipients/<when>/ with a
-recipient.json saying whose they were — out of the console the next care
-recipient sees, and never sent anywhere.
-
-It is done in two steps, so nothing is erased under a running writer (the
-event store, the recorder and the outbox all hold their files open):
-
-  request()           at the API: leaves a marker. The caller takes the account
-                      away at once (AccountConfig.clear) and restarts the
-                      service (restart_soon).
-  complete_pending()  at service start, BEFORE any component opens a file:
-                      sets the logs apart, erases the rest, ends every
-                      browser's sign-in, then drops the marker.
-                      A start interrupted half-way finishes on the next one.
-"""
 from __future__ import annotations
 
 import json
@@ -47,17 +14,15 @@ logger = logging.getLogger("recipient")
 
 MARKER = "recipient_reset.json"
 
-EARLIER = "earlier_recipients"           # under <data>/logs/
+EARLIER = "earlier_recipients"
 
 @dataclass(frozen=True)
 class Part:
-    """One kind of the recipient's data and where it lives."""
     key: str
     label: str
     paths: tuple[Path, ...]
 
     def size(self) -> tuple[int, int]:
-        """(files, bytes) held now."""
         files = size = 0
         for p in self.paths:
             for f in ([p] if p.is_file() else p.rglob("*") if p.is_dir() else []):
@@ -67,7 +32,6 @@ class Part:
         return files, size
 
     def erase(self) -> int:
-        """Delete every path; the number of files removed."""
         files, _ = self.size()
         for p in self.paths:
             if p.is_dir():
@@ -82,8 +46,6 @@ def _data() -> Path:
 
 
 def parts() -> list[Part]:
-    """Everything of the recipient's this device erases, by kind. The names are
-    the owners' own (tests/test_recipient_reset.py holds each to its owner)."""
     data = _data()
     db = resolve_path(settings.sqlite_path)
     return [
@@ -98,9 +60,6 @@ def parts() -> list[Part]:
 
 
 def log_files() -> list[Path]:
-    """The recipient's logs — set apart, not erased: the app-server call and
-    wire logs, the talk-back log, the live viewer log and the playback log,
-    rotated copies included."""
     return [f for pattern in ("cloud_calls.jsonl*", "ceravis_api_wire.jsonl*",
                               "talkback_log.jsonl*", "logs/viewers.jsonl*",
                               "logs/playback.jsonl*")
@@ -112,10 +71,6 @@ def earlier_root() -> Path:
 
 
 def _set_logs_apart(marker: dict) -> Path | None:
-    """Move the recipient's logs to logs/earlier_recipients/<id>_<when>/, with
-    recipient.json saying whose they were. The folder is named in the marker,
-    so a start interrupted half-way finishes into the same one. None when there
-    were no logs."""
     files = log_files()
     if not files:
         return None
@@ -136,13 +91,10 @@ def pending() -> dict | None:
     try:
         return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
     except (OSError, ValueError):
-        return {"reason": "unreadable marker"}       # still pending: finish it
+        return {"reason": "unreadable marker"}
 
 
 def request(reason: str, actor: str, earlier: dict | None = None) -> None:
-    """Mark the recipient's data for erasure at the next service start; their
-    logs are then set apart under `earlier` — the account leaving the device.
-    The caller removes the account itself and restarts the service."""
     who = {k: (earlier or {}).get(k) for k in ("email", "firstName", "lastName")}
     now = time.time()
     when = time.strftime("%Y-%m-%d_%H-%M-%S", time.localtime(now))
@@ -154,9 +106,6 @@ def request(reason: str, actor: str, earlier: dict | None = None) -> None:
 
 
 def restart_soon() -> None:
-    """Restart the service cleanly (the nightly refresh's own SIGUSR1), after the
-    answer has gone out. Not under systemd (a dev PC): logged — the erasure then
-    runs on the next start."""
     from maintenance.refresh import restart_service
     time.sleep(1.0)
     if restart_service():
@@ -167,8 +116,6 @@ def restart_soon() -> None:
 
 
 def complete_pending() -> dict | None:
-    """At service start, before anything opens a file: finish a requested
-    removal. Returns {key: files removed} when one ran, else None."""
     marker = pending()
     if marker is None:
         return None

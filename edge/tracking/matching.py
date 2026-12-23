@@ -1,14 +1,5 @@
 from __future__ import annotations
 
-"""
-Association cost matrices + linear assignment for the BoT-SORT tracker.
-
-Costs are in [0, 1] (0 = perfect match). We use scipy's Hungarian solver
-(`linear_sum_assignment`), with the faster `lap.lapjv` used automatically if it
-happens to be installed. scipy is already present on the Jetson (pulled in by
-the apt stack supervision needs), so there is no new runtime dependency.
-"""
-
 import numpy as np
 
 try:
@@ -22,12 +13,6 @@ from scipy.optimize import linear_sum_assignment
 
 
 def linear_assignment(cost_matrix: np.ndarray, thresh: float):
-    """
-    Solve the assignment problem and split rows/cols by a cost gate.
-
-    Returns (matches, unmatched_a, unmatched_b) where matches is an (M, 2)
-    array of [row, col] index pairs whose cost is <= thresh.
-    """
     if cost_matrix.size == 0:
         return (np.empty((0, 2), dtype=int),
                 tuple(range(cost_matrix.shape[0])),
@@ -67,7 +52,6 @@ def _xywh_to_xyxy(boxes: np.ndarray) -> np.ndarray:
 
 
 def ious(atlbr: np.ndarray, btlbr: np.ndarray) -> np.ndarray:
-    """IoU between two sets of [x1, y1, x2, y2] boxes."""
     if atlbr.size == 0 or btlbr.size == 0:
         return np.zeros((len(atlbr), len(btlbr)), dtype=np.float32)
     area_a = (atlbr[:, 2] - atlbr[:, 0]) * (atlbr[:, 3] - atlbr[:, 1])
@@ -82,7 +66,6 @@ def ious(atlbr: np.ndarray, btlbr: np.ndarray) -> np.ndarray:
 
 
 def iou_distance(tracks, detections) -> np.ndarray:
-    """1 - IoU cost between predicted track boxes and detection boxes (xywh)."""
     if not tracks or not detections:
         return np.zeros((len(tracks), len(detections)), dtype=np.float32)
     a = _xywh_to_xyxy(np.asarray([t.xywh for t in tracks], dtype=np.float32))

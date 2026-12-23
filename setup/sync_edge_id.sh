@@ -1,37 +1,4 @@
 #!/usr/bin/env bash
-# Hand this device's edge_id to the edge app — the same way every other secret
-# reaches the app: ONE root-only file,
-#
-#   /etc/ceravis/credstore/edge_id
-#
-# which systemd hands ceravis.service as the credential `edge_id` (setup/lib.sh,
-# CREDENTIALS). Where the device's edge_id came from the FMS, it sits in the
-# identity our old fleet agent left (/var/lib/ceravis-fleet-agent/identity.json
-# — the agent itself was removed 2026-11-23); only the edge_id is copied, never
-# a key. A stored edge_id is never cleared or replaced by nothing.
-#
-# Runs as root:
-#   • from setup/lib.sh setup_edge_id (setup.sh, upgrade.sh, install.sh) and
-#     from setup/update.sh before it switches release (both with --migrate);
-#   • from ceravis-edge-id.path, whenever the agent's identity changes;
-#   • at every boot, before ceravis starts (ceravis-edge-id.service).
-#
-#   --migrate     a home installed before the FMS, not enrolled yet, keeps the
-#                 edge_id it routes on today (the app server's, in account.json)
-#                 until it enrolls; the FMS then issues a NEW edge_id and the
-#                 path unit switches the device to it (the app server learns it
-#                 from the next status beat). Never replaces a stored edge_id.
-#   --store-only  write the file only; the caller re-writes the units and
-#                 restarts ceravis itself (setup/update.sh).
-#
-# The central server's agent may change the edge_id at any time (owner,
-# 2026-12-14): a new edge_id in its identity replaces the stored one, every time.
-#
-# It also keeps ceravis.service loading exactly what exists: systemd refuses to
-# start a unit whose credential file is missing (a sealed image, a file removed
-# by hand). Idempotent: nothing changed, nothing restarts.
-#
-# Run:  sudo bash setup/sync_edge_id.sh [--migrate] [--store-only]
 set -euo pipefail
 
 # shellcheck source=setup/lib.sh
@@ -50,12 +17,9 @@ TARGET="$CERAVIS_CREDSTORE/edge_id"
 UNIT="${CERAVIS_UNIT_DIR:-/etc/systemd/system}/ceravis.service"
 
 [ "$(id -u)" = 0 ] || { echo "run as root: sudo bash $0" >&2; exit 1; }
-# One at a time: the installer's own run and the path unit's never interleave.
 exec 9>"${CERAVIS_SYNC_LOCK:-/run/ceravis-edge-id.lock}"
 flock 9
 
-# One value from a JSON file, read as data (python -I: nothing from the current
-# folder is imported).   json_value <file> <key>
 json_value() {
     "$CERAVIS_PYTHON" -I -c '
 import json, sys
@@ -66,8 +30,6 @@ try:
 except (OSError, ValueError):
     print("")' "$1" "$2"
 }
-# The rule the tunnel helper (cloud/apply_edge_id.sh) holds an edge_id to: a
-# value it would refuse is never handed to the app either.
 routable() { [[ "$1" =~ ^[A-Za-z0-9_-]{3,128}$ ]]; }
 
 EID=""; FROM=""; STATUS=0
@@ -88,7 +50,6 @@ elif ! routable "$EID"; then
     STATUS=2
 elif [ "$(cat "$TARGET" 2>/dev/null || true)" != "$EID" ]; then
     install -d -m 0700 -o root -g root "$CERAVIS_CREDSTORE"
-    # Written aside and moved into place: never a half-written file.
     (umask 077 && printf '%s' "$EID" > "$TARGET.new" && mv -f "$TARGET.new" "$TARGET")
     echo "edge_id: $EID ($FROM) stored in $TARGET (root only)"
     CHANGED=1
@@ -105,8 +66,6 @@ if [ "$STORE_ONLY" = 0 ]; then
             CHANGED=1
         fi
     fi
-    # --no-block: at boot this runs ordered BEFORE ceravis, and waiting on a job
-    # for it from here would wait forever. try-restart leaves a stopped one be.
     if [ "$CHANGED" = 1 ]; then
         systemctl --no-block try-restart ceravis
         echo "edge_id: ceravis restart requested"

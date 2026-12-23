@@ -1,22 +1,3 @@
-"""
-The camera hotspot owns the Wi-Fi radio (edge/common/hotspot.py), driven with a
-stand-in NetworkManager (every nmcli call answered from a small table):
-
-1. creating it: AP mode, power saving off, then it is made the first to come
-   up at boot (autoconnect priority) and any other saved Wi-Fi network — the
-   one used during the install — stops connecting by itself (kept, not deleted)
-2. another access point or a network already set not to connect is left alone
-3. an existing hotspot is never replaced (cameras are paired to it), but it
-   too takes the radio back from a saved Wi-Fi network
-4. the fleet's own password (HOTSPOT_PASSWORD): a new hotspot gets it, an
-   existing one with another password switches to it (same name), one that
-   already has it is left alone
-5. a failing nmcli step reports why, with the hint that fixes it
-
-Pure Python: runs anywhere.
-
-Run:  PYTHONPATH=edge python tests/test_hotspot.py
-"""
 from __future__ import annotations
 
 import sys
@@ -45,10 +26,7 @@ CON = hotspot.CON
 
 
 class FakeNM:
-    """nmcli as a table: the profiles saved on the device and their settings."""
-
     def __init__(self, profiles: dict[str, dict], fail_on: str = ""):
-        # uuid -> {"id", "type", "autoconnect", "mode"}
         self.profiles = profiles
         self.calls: list[list[str]] = []
         self.fail_on = fail_on

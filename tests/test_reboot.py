@@ -1,11 +1,3 @@
-"""
-Reboot authorisation, safety deferral and accountability.
-
-Nothing here reboots anything: `reboot.perform` is stubbed, and the assertion is
-that the right decision was reached, not that the kernel went down.
-
-Run:  PYTHONPATH=edge python tests/test_reboot.py
-"""
 import json
 import sys
 import tempfile
@@ -27,8 +19,6 @@ def check(label: str, ok: bool, detail: str = "") -> None:
         failures.append(label)
 
 
-# Redirect every file the module writes into a throwaway dir, so a real device's
-# password is never touched by a test run.
 _TMP = Path(tempfile.mkdtemp(prefix="ceravis-reboot-test-"))
 reboot._DATA = _TMP
 reboot._AUTH_FILE = _TMP / "reboot_auth.json"
@@ -77,7 +67,7 @@ check("wrong password rejected", not ok)
 
 
 print("\n2. brute-force lockout")
-reboot.set_password("correct-horse-battery")          # resets counters
+reboot.set_password("correct-horse-battery")
 for _ in range(settings.reboot_max_attempts):
     reboot.verify_password("wrong")
 ok, err = reboot.verify_password("correct-horse-battery")
@@ -86,7 +76,6 @@ check("locked out after N failures even with the RIGHT password",
 check("lockout reports remaining time", reboot.lockout_remaining() > 0,
       f"{reboot.lockout_remaining():.0f}s")
 
-# a lockout that has expired must let a correct password through again
 raw = json.loads(reboot._AUTH_FILE.read_text())
 raw["locked_until"] = None
 reboot._write_auth(raw)
@@ -111,7 +100,7 @@ settings.reboot_defer_on_pending_alerts = prev
 print("\n4. accountability marker")
 
 
-class _FakeProc:                       # stand-in for subprocess.CompletedProcess
+class _FakeProc:
     returncode = 0
     stdout = ""
     stderr = ""
@@ -119,7 +108,7 @@ class _FakeProc:                       # stand-in for subprocess.CompletedProces
 
 calls: list = []
 real_run = reboot.subprocess.run
-reboot.subprocess.run = lambda *a, **k: (calls.append(a) or _FakeProc())  # never reboot
+reboot.subprocess.run = lambda *a, **k: (calls.append(a) or _FakeProc())
 try:
     reboot.perform("unit test", "pytest", delay_secs=0.01)
     check("marker written BEFORE the reboot fires", reboot._MARKER_FILE.exists())
@@ -129,10 +118,6 @@ try:
     time.sleep(0.2)
     check("the reboot command was invoked (delayed path)", len(calls) == 1,
           f"{len(calls)} call(s)")
-    # The scheduled path passes delay 0 and then exits immediately — the reboot
-    # MUST run synchronously (a daemon timer would be killed on exit). So the
-    # command must already have been invoked by the time perform() returns, with
-    # NO sleep.
     calls.clear()
     reboot.perform("sync test", "pytest", delay_secs=0.0)
     check("delay 0 runs the reboot SYNCHRONOUSLY (before perform returns)",
@@ -141,7 +126,7 @@ finally:
     reboot.subprocess.run = real_run
 
 report = reboot.boot_report()
-check("boot_report returns the marker",         # "sync test" = the last perform above
+check("boot_report returns the marker",
       report is not None and report.get("reason") == "sync test", str(report))
 check("marker is CLEARED so it reports once only", not reboot._MARKER_FILE.exists())
 check("boot_report is None when nothing rebooted us", reboot.boot_report() is None)
@@ -163,8 +148,6 @@ check("status surfaces the clock (trustworthy + synced + now + in-window)",
 print("\n6. clock-trust guards (RTC-less hardware)")
 from datetime import datetime, timezone, timedelta            # noqa: E402
 IST = timezone(timedelta(hours=5, minutes=30))
-# The gate is a sane YEAR, NOT the NTP flag — the flag false-skipped a valid
-# 03:44 run on real L4T hardware and would skip the reboot forever there.
 check("a 1970 boot clock is NOT trustworthy",
       not reboot.clock_trustworthy(datetime(1970, 1, 1, 3, 30, tzinfo=IST)))
 check("a real 2026 clock IS trustworthy",
@@ -173,7 +156,6 @@ check("uptime_secs() returns a float or None, never raises",
       isinstance(reboot.uptime_secs(), (float, type(None))))
 prev_hour = settings.reboot_window_start_hour
 settings.reboot_window_start_hour = 3
-# The window is [03:00, 04:00 + ~20min grace for the randomised delay + latency).
 check("03:30 is inside the nightly window",
       reboot.in_reboot_window(datetime(2026, 9, 7, 3, 30, tzinfo=IST)))
 check("04:10 still inside (randomised delay + start latency)",
@@ -186,7 +168,6 @@ check("10:21 daytime fire (the real bug) is refused",
       not reboot.in_reboot_window(datetime(2026, 9, 7, 10, 21, tzinfo=IST)))
 check("1970 boot clock (05:30 IST) is refused",
       not reboot.in_reboot_window(datetime(1970, 1, 1, 5, 30, tzinfo=IST)))
-# A window that wraps past midnight must still work.
 settings.reboot_window_start_hour = 23
 check("23:30 inside a midnight-wrapping window",
       reboot.in_reboot_window(datetime(2026, 9, 7, 23, 30, tzinfo=IST)))
@@ -195,7 +176,6 @@ check("00:10 inside a midnight-wrapping window",
 check("12:00 outside a midnight-wrapping window",
       not reboot.in_reboot_window(datetime(2026, 9, 7, 12, 0, tzinfo=IST)))
 settings.reboot_window_start_hour = prev_hour
-# clock_synchronized() is advisory now — must still answer without raising.
 synced = reboot.clock_synchronized()
 check("clock_synchronized() returns True/False/None, never raises",
       synced in (True, False, None), repr(synced))
@@ -203,8 +183,8 @@ check("clock_synchronized() returns True/False/None, never raises",
 
 print("\n7. the one scheduled decision (shared by the run + --explain)")
 settings.reboot_window_start_hour = 3
-in_win = datetime(2026, 9, 14, 3, 30, tzinfo=IST)      # trustworthy + in window
-out_win = datetime(2026, 9, 14, 13, 23, tzinfo=IST)    # the real daytime fires
+in_win = datetime(2026, 9, 14, 3, 30, tzinfo=IST)
+out_win = datetime(2026, 9, 14, 13, 23, tzinfo=IST)
 week = settings.reboot_interval_days * 86400.0
 d = reboot.scheduled_decision(now_local=in_win, uptime=week, outbox=_Outbox(0))
 check("clean night, up a week => full reboot",

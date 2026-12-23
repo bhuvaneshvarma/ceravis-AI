@@ -1,54 +1,4 @@
 #!/usr/bin/env python3
-"""
-Replay a video through the REAL pipeline, as if it were a camera.
-
-    python3 tools/replay.py VIDEO|FOLDER [...] [--mirror] [--rooms A,B] [--out DIR]
-                            [--annotate]
-
-Run from edge/ on a device with the TensorRT engines (the bench). Each video
-becomes a camera ("REPLAY1", "REPLAY2", …) played at real-time speed: the
-feeder publishes the frame the clock has reached, so when the GPU is busy
-frames are skipped exactly as a live camera's are. Behind it run the
-production components themselves — DetectionRunner (YOLO26 + ignore zones),
-TrackingRunner (BoT-SORT), PoseRunner (pose + posture + the fall machine) and
-the RuleEngine with the EventEnricher (falls, no-motion, posture, moves,
-person moving, the alert wording). Nothing is sent anywhere: there is no cloud
-publisher, no recording, no MediaMTX, and all data (events DB, snapshots) goes
-to a fresh folder under --out, never the device's own data.
-
---mirror flips every frame left-right (a valid new scene: the same movements
-seen from the other side; up-down flips are not real scenes). --rooms names the
-room of each video in order ("Living room,Lounge"), so two clips of one walk
-replay as two cameras and room moves, zones and room-named texts are tested.
-
-A FOLDER is a camera's recorded segments as the device writes them
-(<data>/recordings/<CAMERA>-aac/2026-11-28_19-22-54-155497.ts): each segment
-plays at its real time on ONE clock shared by every camera, and between
-segments (nothing was recorded: nobody was there) the camera shows nothing —
-so a walk from one room to the next replays with its true timing.
-
-The night-vision monitor (ingestion/illumination.py) watches the replayed
-frames as it watches a camera's, so an infrared clip runs the NIGHT rule set
-and a colour clip the DAY one; the timeline marks each camera "IR" while it is
-on infrared. (It reads the image only; replay cameras have no ONVIF.)
-
-The report also MEASURES, per camera and per light (colour / infrared), the
-numbers night values are chosen from: every person box's detector confidence
-and every skeleton's torso keypoint confidence (shoulders + hips — what the
-fall test reads), as percentiles.
-
-Prints one line per second of video (people seen, their postures; "#7?" is a
-track born from a weak box that the rules do not count until a skeleton is
-found in it) and every event as it fires; writes report.json (timeline, events, pipeline speed) and
-keeps each event's snapshot in --out.
-
---annotate also writes <out>/<camera>.mp4 per camera, at 10 fps: the picture
-with every person's box (green), track number and posture, their skeleton in
-green lines with the spine (mid-hip to head) drawn thicker and every keypoint
-as a dot, the camera's zones, a header (camera, video time, night vision) and
-each event as it fires (6 s on screen) — what the AI saw, to audit by eye. A
-box the rules do not count yet (a weak box with no skeleton, "#7?") is grey.
-"""
 from __future__ import annotations
 
 import argparse
@@ -63,8 +13,6 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-# Everything this run writes goes to its own folder, never the device's data:
-# set before ANY project import reads the settings.
 _OUT = None
 for i, a in enumerate(sys.argv):
     if a == "--out" and i + 1 < len(sys.argv):
@@ -72,10 +20,8 @@ for i, a in enumerate(sys.argv):
 _OUT = (_OUT or Path(tempfile.mkdtemp(prefix="ceravis-replay-"))).resolve()
 (_OUT / "data").mkdir(parents=True, exist_ok=True)
 os.environ["DATA_DIR"] = str(_OUT / "data")
-os.environ["CERAVIS_LAYOUT_FILE"] = os.devnull          # no device layout file
-os.environ["ILLUMINATION_ONVIF"] = "false"              # replay cameras are files
-# A recorded clip has gaps by nature (nobody was there): they are not a camera
-# fault, so the SYSTEM check (rules/system_rule.py) stays out of a replay.
+os.environ["CERAVIS_LAYOUT_FILE"] = os.devnull
+os.environ["ILLUMINATION_ONVIF"] = "false"
 os.environ["SYSTEM_ALERTS_ENABLED"] = "false"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -104,12 +50,10 @@ from tracking.track_buffer import TrackBuffer           # noqa: E402
 from tracking.tracking_runner import TrackingRunner     # noqa: E402
 
 
-_SEGMENT_NAME = "%Y-%m-%d_%H-%M-%S-%f"              # the recorder's segment names
+_SEGMENT_NAME = "%Y-%m-%d_%H-%M-%S-%f"
 
 
 def segments(path: Path) -> list[tuple[datetime | None, Path]]:
-    """(real start, file) of each piece of a camera: one video file (no start
-    of its own), or a folder of recorded segments in time order."""
     if not path.is_dir():
         return [(None, path)]
     out = []
@@ -123,10 +67,9 @@ def segments(path: Path) -> list[tuple[datetime | None, Path]]:
     return sorted(out)
 
 
-_TORSO = (5, 6, 11, 12)                               # COCO shoulders + hips
-# --annotate: posture colours (BGR), the COCO skeleton, event colours.
-_GREEN = (0, 220, 0)                    # boxes and skeleton lines (owner, 2026-11-30)
-_UNCOUNTED = (150, 150, 150)            # a box the rules do not count yet
+_TORSO = (5, 6, 11, 12)
+_GREEN = (0, 220, 0)
+_UNCOUNTED = (150, 150, 150)
 _LIMBS = ((5, 7), (7, 9), (6, 8), (8, 10), (5, 6), (5, 11), (6, 12), (11, 12),
           (11, 13), (13, 15), (12, 14), (14, 16), (0, 5), (0, 6))
 _SEVERITY_BGR = {"critical": (60, 60, 230), "warning": (0, 140, 255), "info": (200, 140, 40)}
@@ -134,7 +77,6 @@ _ASCII = str.maketrans({"·": "|", "→": "->", "—": "-", "–": "-", "“": '
 
 
 def _mid(kps, idx) -> tuple[int, int] | None:
-    """The mean of the confident keypoints among idx, or None."""
     pts = [kps[i] for i in idx if kps[i].confidence > 0.3]
     if not pts:
         return None
@@ -142,14 +84,10 @@ def _mid(kps, idx) -> tuple[int, int] | None:
 
 
 def _plain(text: str) -> str:
-    """The video font draws ASCII only: the texts' few other marks, mapped."""
     return text.translate(_ASCII).encode("ascii", "replace").decode("ascii")
 
 
 def _load_labels(spec: str | None) -> list[tuple[str, datetime, datetime, str]]:
-    """--labels FILE:DATE — what a person really did, to show beside what the AI
-    saw: a JSON file {date: {"gt": [{camera, start, end, kind, note, id}, ...]}}
-    (times on the camera's clock). Returns (camera, start, end, caption)."""
     if not spec:
         return []
     path, _, day = spec.rpartition(":")
@@ -162,24 +100,16 @@ def _load_labels(spec: str | None) -> list[tuple[str, datetime, datetime, str]]:
 
 
 class Annotator:
-    """--annotate: one video per camera of what the AI saw — boxes, track
-    numbers, postures, every keypoint (the head's too), the spine from the hips
-    to the head, every event as it fires — at FPS and at REAL speed: a frame is
-    repeated when the loop falls behind, and a gap in the recording shows as a
-    dark frame, so the video's clock is the recording's. A bar above the
-    picture keeps the camera's own clock visible; a panel below shows the
-    events and, with --labels, what the person really did at that moment."""
-
     FPS, WIDTH, EVENT_SECS = 10, 1280, 6.0
     TOP, BOTTOM = 40, 130
 
     def __init__(self, out_dir: Path, labels=(), epoch: datetime | None = None) -> None:
         self.dir = out_dir
         self.writers: dict[str, cv2.VideoWriter] = {}
-        self.events: list[tuple[float, str, str, str]] = []   # (monotonic, camera, severity, text)
+        self.events: list[tuple[float, str, str, str]] = []
         self._zones = ZoneConfig()
         self.labels, self.epoch = list(labels), epoch
-        self._t0: dict[str, float] = {}                       # monotonic, each camera's first frame
+        self._t0: dict[str, float] = {}
         self._written: dict[str, int] = {}
         self._last: dict[str, np.ndarray] = {}
 
@@ -191,11 +121,11 @@ class Annotator:
         now = clock.now()
         fd = frames.get(cam.camera_id)
         if fd is None or not is_fresh(fd.timestamp, now, 1.0):
-            self._dark(cam)                          # a gap: nothing on camera
+            self._dark(cam)
             return
         img = fd.image.copy()
         h, w = img.shape[:2]
-        s = max(1.0, w / 960.0)                      # line and text scale
+        s = max(1.0, w / 960.0)
         for z in self._zones.get_for_camera(cam.camera_id):
             poly = np.asarray(z.get("polygon") or [], np.int32)
             if len(poly) >= 3:
@@ -215,8 +145,6 @@ class Annotator:
                     if kps[a].confidence > 0.3 and kps[b].confidence > 0.3:
                         cv2.line(img, (int(kps[a].x), int(kps[a].y)),
                                  (int(kps[b].x), int(kps[b].y)), _GREEN, max(2, int(2 * s)))
-                # The spine: mid-hip to the head (nose, eyes, ears), thicker —
-                # the body's axis the sit and fall rules read.
                 spine = [_mid(kps, (11, 12)), _mid(kps, range(5))]
                 if None not in spine:
                     cv2.line(img, spine[0], spine[1], _GREEN, max(3, int(4 * s)))
@@ -251,9 +179,8 @@ class Annotator:
                 if self.epoch is not None else None)
 
     def _dark(self, cam: "VideoCamera") -> None:
-        """No picture now (a gap between recordings): a dark frame keeps time."""
         if cam.camera_id not in self._last:
-            return                                   # not started yet
+            return
         h = self._last[cam.camera_id].shape[0] - self.TOP - self.BOTTOM
         img = np.zeros((h, self.WIDTH, 3), np.uint8)
         cv2.putText(img, "no picture (nothing recorded here)", (20, h // 2),
@@ -261,8 +188,6 @@ class Annotator:
         self._emit(cam, img, "no picture")
 
     def _emit(self, cam: "VideoCamera", img: np.ndarray, status: str) -> None:
-        """The picture in its frame — the bar above, the panel below — written
-        as many times as the clock asks (real speed)."""
         h, w = img.shape[:2]
         canvas = np.zeros((self.TOP + h + self.BOTTOM, w, 3), np.uint8)
         canvas[self.TOP:self.TOP + h] = img
@@ -271,7 +196,7 @@ class Annotator:
             f"  |  {cam.position:7.1f} s  |  {status}  |  {_plain(cam.path.name)}"
         cv2.putText(canvas, head, (10, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
         y = self.TOP + h + 30
-        if wall is not None:                         # what the person really did
+        if wall is not None:
             for lc, a, b, text in self.labels:
                 if lc == cam.camera_id and a - timedelta(seconds=1) <= wall <= b + timedelta(seconds=6):
                     cv2.putText(canvas, ("LABEL  " + text)[:110], (10, y), cv2.FONT_HERSHEY_SIMPLEX,
@@ -279,7 +204,7 @@ class Annotator:
                     y += 28
         mono = time.monotonic()
         shown = [e for e in self.events if e[1] == cam.camera_id and mono - e[0] <= self.EVENT_SECS]
-        for _, _, sev, text in reversed(shown[-3:]):  # what the AI raised
+        for _, _, sev, text in reversed(shown[-3:]):
             if y > self.TOP + h + self.BOTTOM - 8:
                 break
             (tw, th), _ = cv2.getTextSize(text[:100], cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
@@ -309,9 +234,6 @@ class Annotator:
 
 
 class Measures:
-    """Box and torso-keypoint confidence, per (camera, light), one sample per
-    new frame the detector or the pose model produced."""
-
     def __init__(self) -> None:
         self.boxes: dict[tuple[str, str], list[float]] = {}
         self.torso: dict[tuple[str, str], list[float]] = {}
@@ -353,14 +275,6 @@ class Measures:
 
 
 def _real_rate(path: Path, declared: float, frames: float) -> tuple[float, float | None]:
-    """(frames a second, seconds) a recording really has.
-
-    A camera lowers its rate at night (the Tapo C260: 20 a second in infrared)
-    while the file still declares 25; played at the declared rate an infrared
-    minute ran 25 % fast — 48 s for 60 — so every hold time in the rules was a
-    fifth shorter and the replay clock drifted 12 s a minute (11-29 office
-    session). ffprobe counts the frames without decoding them; without it, or
-    within 5 %, the declared rate stands."""
     fallback = (declared, frames / declared if frames > 0 else None)
     try:
         info = json.loads(subprocess.run(
@@ -378,13 +292,6 @@ def _real_rate(path: Path, declared: float, frames: float) -> tuple[float, float
 
 
 def _frame_times(path: Path) -> list[float] | None:
-    """Each frame's own time in a recording, from 0, in the order shown.
-
-    One rate cannot play a file whose rate changes inside it at true speed: a
-    file joined from a camera's recordings (11-29 living room: 20 frames a
-    second in infrared, 25 by day) ran its night 17 % fast and its day 6 % slow
-    at the average. ffprobe lists the packets' times without decoding them;
-    None without it (the file's rate is used instead)."""
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
@@ -398,28 +305,20 @@ def _frame_times(path: Path) -> list[float] | None:
 
 
 def _frame_due(times: list[float] | None, fps: float, elapsed: float) -> int:
-    """The frame a camera shows `elapsed` seconds into a piece: by each frame's
-    own time when known, else by the file's rate."""
     if not times:
         return int(elapsed * fps)
     i = bisect.bisect_right(times, elapsed) - 1
-    if i == len(times) - 1:                    # past the last listed frame: on at the rate
+    if i == len(times) - 1:
         i += int((elapsed - times[-1]) * fps)
     return i
 
 
 class VideoCamera(threading.Thread):
-    """Publishes the frame the wall clock has reached, like a camera. Its
-    pieces play at their offsets on the run's shared clock (0 for a single
-    video); between them it publishes nothing, like a room nobody is in. Within
-    a piece each frame comes at its own recorded time (_frame_times), so a file
-    whose rate changes inside it plays at true speed."""
-
     def __init__(self, path: Path, camera_id: str, frames: FrameBuffer,
                  mirror: bool, pieces: list[tuple[float, Path]]) -> None:
         super().__init__(daemon=True, name=f"replay-{camera_id}")
         self.path, self.camera_id, self.frames, self.mirror = path, camera_id, frames, mirror
-        self.pieces = []                           # (offset s, file, fps, duration s, frame times)
+        self.pieces = []
         for offset, f in pieces:
             cap = cv2.VideoCapture(str(f))
             if not cap.isOpened():
@@ -429,7 +328,7 @@ class VideoCamera(threading.Thread):
             cap.release()
             times = _frame_times(f)
             if times:
-                secs = times[-1] * len(times) / (len(times) - 1)   # + one mean frame time
+                secs = times[-1] * len(times) / (len(times) - 1)
                 fps = len(times) / secs
             else:
                 fps, secs = _real_rate(f, declared, n)
@@ -437,14 +336,14 @@ class VideoCamera(threading.Thread):
         self.fps = self.pieces[0][2]
         last = self.pieces[-1]
         self.duration = last[0] + last[3] if last[3] else None
-        self.position = 0.0                        # seconds reached on the shared clock
+        self.position = 0.0
         self.published = 0
         self.done = threading.Event()
 
     def run(self) -> None:
         t0, fid = time.monotonic(), 0
         for offset, f, fps, _, times in self.pieces:
-            while time.monotonic() - t0 < offset:  # a gap: nothing recorded
+            while time.monotonic() - t0 < offset:
                 self.position = time.monotonic() - t0
                 time.sleep(0.05)
             cap, index = cv2.VideoCapture(str(f)), -1
@@ -452,7 +351,7 @@ class VideoCamera(threading.Thread):
             while True:
                 want = _frame_due(times, fps, time.monotonic() - start)
                 frame, ended = None, False
-                while index < want:                # skip what the clock passed
+                while index < want:
                     ok, img = cap.read()
                     if not ok:
                         ended = True
@@ -476,7 +375,8 @@ class VideoCamera(threading.Thread):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    ap = argparse.ArgumentParser(
+        description="Replay a video through the REAL pipeline, as if it were a camera.")
     ap.add_argument("videos", nargs="+", type=Path)
     ap.add_argument("--mirror", action="store_true", help="flip every frame left-right")
     ap.add_argument("--out", type=Path, help="folder for the report and snapshots")
@@ -498,13 +398,11 @@ def main() -> int:
         raise SystemExit("--rooms needs one room per video")
     ids = []
     for i, p in enumerate(args.videos):
-        if rooms:                       # a camera in that room, in this run's own data
+        if rooms:
             CameraConfig().add(Camera(room_name=rooms[i], rtsp_url=f"replay://{p.name}"))
             ids.append(room_id(rooms[i]))
         else:
             ids.append(f"REPLAY{i + 1}")
-    # One clock for every camera: recorded segments play at their real offsets
-    # from the earliest segment of the run.
     parts = [segments(p) for p in args.videos]
     starts = [when for pieces in parts for when, _ in pieces if when is not None]
     epoch = min(starts) if starts else None
@@ -516,7 +414,7 @@ def main() -> int:
         print(f"recorded time: 0 s = {epoch:%Y-%m-%d %H:%M:%S}")
 
     detector = DetectionRunner(frames, detections, metrics_registry=metrics,
-                               gate=lambda: True)       # no account here: always on
+                               gate=lambda: True)
     tracker = TrackingRunner(detections, tracks, metrics_registry=metrics)
     pose = PoseRunner(frames, poses, tracks, postures, metrics_registry=metrics)
     bus = EventBus()
@@ -571,7 +469,6 @@ def main() -> int:
                 seen[cam] = [{"track": t.track_id,
                               "posture": (per.get(t.track_id).posture.value
                                           if per.get(t.track_id) else "—"),
-                              # a weak-born track the rules do not count yet
                               "person": ctx.is_person(cam, t)}
                              for t in res.tracks]
             ir = sorted(c.camera_id for c in cams if illumination.is_ir(c.camera_id))
@@ -627,7 +524,4 @@ if __name__ == "__main__":
     code = main()
     sys.stdout.flush()
     sys.stderr.flush()
-    # The report is written. Leave without the interpreter's teardown: the GPU
-    # engines' native threads abort the process ("terminate called without an
-    # active exception") when Python finalises around them.
     os._exit(code)

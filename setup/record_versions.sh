@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Write what runs on this device, and its version, to ONE file:
-#
-#   /etc/ceravis/versions.json      (world-readable: it holds no secret)
-#
-#   release        the edge release (edge/VERSION), its commit and branch
-#   mediamtx       the media server binary          frpc   the tunnel client
-#   python, l4t    the interpreter the services use, NVIDIA's L4T (JetPack) base
-#   recorded_at    when this was written
-#
-# Every installer runs it as its last step — setup/install.sh and setup/setup.sh
-# on a first install, setup/update.sh after every switch of release (and a
-# rollback), setup/upgrade.sh on a development clone — so the file always says
-# what is installed NOW. Read what is actually installed, never a copy of the
-# pins in the install scripts, so it cannot drift from them.
-#
-# Run:  sudo bash setup/record_versions.sh        (prints the file)
 set -euo pipefail
 
 # shellcheck source=setup/lib.sh
@@ -43,7 +27,7 @@ def read(path):
     except OSError:
         return ""
 
-def manifest():          # a release names its commit and branch here
+def manifest():
     try:
         return json.loads(read(os.path.join(root, "manifest.json")) or "{}")
     except ValueError:

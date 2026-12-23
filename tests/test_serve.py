@@ -1,17 +1,3 @@
-"""
-The web server (edge/serve.py): one app, two listeners.
-
-1. the redirect rule (pure ASGI): a LAN browser on plain HTTP is sent to the
-   same address on HTTPS; this device itself, the tunnel (X-Forwarded-For) and
-   anything while HTTPS is down are served as they are
-2. the real thing, on free ports with a throwaway certificate: both listeners
-   answer, the app starts ONCE, a LAN address on plain HTTP gets the 308, and
-   one stop shuts both down
-
-Needs openssl for part 2 (Git Bash has it); part 1 runs anywhere.
-
-Run:  PYTHONPATH=edge python tests/test_serve.py
-"""
 from __future__ import annotations
 
 import asyncio
@@ -120,7 +106,7 @@ def free_port() -> int:
 def lan_ip() -> str | None:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("192.0.2.1", 9))             # no packet is sent
+        s.connect(("192.0.2.1", 9))
         ip = s.getsockname()[0]
         s.close()
         return None if ip.startswith("127.") else ip

@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-"""
-Prove detection is paced by ACTIVITY: full rate where a person is, idle rate
-where the room is empty — and an empty room wakes the moment someone enters.
-Cameras due at the same moment share one GPU call (batching), and a failed
-batch falls back to one call per camera.
-
-2026-09-23 (15W, AI off): detection ran every camera at full rate around the
-clock and alone asked for 0.73 s of GPU per second; with pose on top the GPU was
-oversubscribed, which is where the latency and the over-current peaks came from.
-
-Pure python, fake clock + fake detector; no TensorRT. Runs on the dev box:
-
-    python tests/test_detection_pacing.py
-"""
 from __future__ import annotations
 
 import sys
@@ -43,7 +29,6 @@ runs = {"KITCHEN": 0, "BEDROOM": 0}
 
 
 class Frames:
-    """Each camera delivers a new frame every 1/15 s (a 15 fps reader)."""
     def get_all_latest(self):
         fid = int(NOW[0] * 15)
         return {c: NS(camera_id=c, frame_id=fid, image=None, timestamp=None)
@@ -52,7 +37,7 @@ class Frames:
 
 class Detector:
     max_batch = 4
-    calls = 0           # GPU calls (one per batch)
+    calls = 0
     fail_batches = False
 
     def detect_batch(self, items):
@@ -119,7 +104,7 @@ check(f"then idle again: {runs['BEDROOM'] / 10:.1f} fps",
 
 print("\n4. cameras due together share one GPU call")
 PEOPLE["BEDROOM"] = PEOPLE["KITCHEN"] = True
-run_for(5.0)                       # both busy: both at full rate, due together
+run_for(5.0)
 runs["KITCHEN"] = runs["BEDROOM"] = 0
 Detector.calls = 0
 run_for(10.0)

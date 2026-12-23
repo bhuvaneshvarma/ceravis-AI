@@ -1,32 +1,5 @@
 from __future__ import annotations
 
-"""
-Find ONVIF cameras on the network — two complementary mechanisms.
-
-1. WS-Discovery (multicast) — the primary, near-instant path. Every ONVIF
-   camera answers a SOAP "Probe" multicast to 239.255.255.250:3702/UDP with its
-   service address (XAddrs) and self-description scopes (name, hardware, make).
-   The detail naive implementations get wrong, and the reason this used to miss
-   the user's WiFi camera: the probe must leave EVERY local interface, not just
-   the default route. The Jetson is multi-homed (WiFi + ethernet + its own
-   hotspot + docker bridges); a camera on WiFi never sees a probe that only went
-   out ethernet. We bind one socket per interface, pin IP_MULTICAST_IF to it,
-   and re-probe across the window (alternating typed/untyped Probes) to survive
-   UDP loss and firmware quirks.
-
-2. Unicast sweep (fallback) — consumer WiFi routers very often block multicast
-   between wireless clients ("AP / client isolation"), so WS-Discovery returns
-   nothing though the camera is right there. When multicast is silent (or on an
-   explicit deep scan) we sweep the local /24 on the common ONVIF ports and
-   confirm each hit with an unauthenticated GetSystemDateAndTime — the ONVIF
-   liveness call that needs no credentials. Bounded (clamped to /24, capped host
-   count, short timeouts), thread-pooled, stdlib + requests only.
-
-Both mechanisms return the same shape, so the wizard is agnostic to which found
-the camera:
-    {xaddr, ip, name, hardware, manufacturer, via}   via = "multicast"|"unicast"
-"""
-
 import logging
 import select
 import socket
@@ -45,8 +18,6 @@ logger = logging.getLogger("onvif")
 
 _MCAST = ("239.255.255.250", 3702)
 
-# ONVIF device service almost always answers on one of these TCP ports; the
-# canonical device endpoint path is standardized by the spec.
 _ONVIF_PORTS = (80, 8000, 8080, 2020, 8899, 8081, 85, 8181)
 _DEVICE_PATH = "/onvif/device_service"
 
@@ -65,14 +36,11 @@ _PROBE = """<?xml version="1.0" encoding="UTF-8"?>
   </e:Body>
 </e:Envelope>"""
 
-# Typed probe = "cameras only" (widest firmware support); untyped = "any ONVIF
-# device" (catches cameras with buggy type matching). We alternate both.
 _TYPED = "<d:Types>dn:NetworkVideoTransmitter</d:Types>"
 _UNTYPED = ""
 
 
 def _scope_value(scopes: str, key: str) -> str:
-    """Pull 'kitchen-cam' out of 'onvif://www.onvif.org/name/kitchen-cam …'."""
     for s in scopes.split():
         marker = f"/{key}/"
         if marker in s:
@@ -87,17 +55,13 @@ def _host_of(url: str) -> str:
         return ""
 
 
-# ---- WS-Discovery (multicast) --------------------------------------------
-
 def _open_sockets(ips: list[str]) -> list[socket.socket]:
-    """One UDP socket per interface, each pinned to send/receive on THAT NIC."""
     socks: list[socket.socket] = []
     for ip in ips:
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-            # Pin the multicast egress + reply path to this interface.
             s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF,
                          socket.inet_aton(ip))
             s.bind((ip, 0))
@@ -109,9 +73,6 @@ def _open_sockets(ips: list[str]) -> list[socket.socket]:
 
 
 def _is_onvif_match(types: str, scopes: str, xaddrs: list[str]) -> bool:
-    """Untyped probes also wake non-camera WS-Discovery responders — Windows PCs
-    and WSD printers on :5357. Keep only real ONVIF devices: they advertise the
-    NetworkVideoTransmitter type, an onvif:// scope, or an /onvif/ service path."""
     if "NetworkVideoTransmitter" in types:
         return True
     if "onvif://" in scopes:
@@ -131,12 +92,11 @@ def _parse_matches(data: bytes, src_ip: str, found: dict[str, dict]) -> None:
         scopes = match.findtext(".//Scopes") or ""
         types = match.findtext(".//Types") or ""
         if not _is_onvif_match(types, scopes, xaddrs):
-            continue                          # WSD noise (PC / printer), not a camera
+            continue
         epr = (match.findtext(".//EndpointReference/Address") or "").strip()
-        # Prefer the XAddr on the IP that answered (multi-homed cameras).
         xaddr = next((x for x in xaddrs if src_ip in x), xaddrs[0])
         ip = _host_of(xaddr) or src_ip
-        key = epr or ip                       # EPR is the camera's stable identity
+        key = epr or ip
         found[key] = {
             "xaddr": xaddr,
             "ip": ip,
@@ -150,9 +110,6 @@ def _parse_matches(data: bytes, src_ip: str, found: dict[str, dict]) -> None:
 
 def discover_multicast(timeout: float = 4.0,
                        interfaces: list[str] | None = None) -> list[dict]:
-    """Probe every local interface and collect ProbeMatch replies for `timeout`
-    seconds. Re-probes up to 4 times (alternating typed/untyped) to beat UDP
-    loss and slow cameras."""
     ips = interfaces if interfaces is not None else net.local_ipv4s()
     socks = _open_sockets(ips)
     if not socks:
@@ -193,8 +150,6 @@ def discover_multicast(timeout: float = 4.0,
     return cams
 
 
-# ---- unicast sweep (multicast-blocked fallback) --------------------------
-
 _LIVENESS_ENVELOPE = (
     '<?xml version="1.0" encoding="UTF-8"?>'
     '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>'
@@ -212,9 +167,6 @@ def _tcp_open(host: str, port: int, timeout: float) -> bool:
 
 
 def _verify_onvif(host: str, port: int, timeout: float) -> str | None:
-    """Confirm an open port is really an ONVIF device (not just any web server).
-    GetSystemDateAndTime is unauthenticated by spec — a real camera answers with
-    a SOAP envelope. Returns the device-service xaddr on success."""
     url = f"http://{host}:{port}{_DEVICE_PATH}"
     try:
         resp = requests.post(
@@ -234,9 +186,6 @@ def discover_unicast(timeout: float = 0.35,
                      workers: int = 256,
                      networks=None,
                      max_hosts: int = 1024) -> list[dict]:
-    """Sweep the local subnet(s) for ONVIF cameras when multicast is blocked.
-    Two bounded phases: a fast TCP-connect scan, then a SOAP liveness check on
-    only the open ports."""
     nets = networks if networks is not None else net.local_ipv4_networks()
     own = set(net.local_ipv4s())
     hosts: list[str] = []
@@ -250,7 +199,6 @@ def discover_unicast(timeout: float = 0.35,
     if len(hosts) > max_hosts:
         hosts = hosts[:max_hosts]
 
-    # Phase 1 — which (host, port) pairs accept a TCP connection.
     open_hits: list[tuple[str, int]] = []
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = {ex.submit(_tcp_open, h, p, timeout): (h, p)
@@ -259,7 +207,6 @@ def discover_unicast(timeout: float = 0.35,
             if fut.result():
                 open_hits.append(futs[fut])
 
-    # Phase 2 — of those, which actually speak ONVIF. First port per host wins.
     found: dict[str, dict] = {}
     verify_to = max(timeout * 4, 1.5)
     with ThreadPoolExecutor(max_workers=min(workers, 32)) as ex:
@@ -280,13 +227,8 @@ def discover_unicast(timeout: float = 0.35,
     return cams
 
 
-# ---- orchestration -------------------------------------------------------
-
 def discover(timeout: float = 4.0, deep: bool = False,
              fallback: bool = True) -> list[dict]:
-    """Find cameras. Multicast first (fast); if it finds nothing and `fallback`
-    is on — or `deep` is requested — sweep the subnet and merge. Multicast
-    entries win on overlap (they carry the camera's name/scopes)."""
     cams = discover_multicast(timeout=timeout)
     if cams and not deep:
         return cams
@@ -296,7 +238,7 @@ def discover(timeout: float = 4.0, deep: bool = False,
     ports = _ONVIF_PORTS if deep else _ONVIF_PORTS[:4]
     try:
         swept = discover_unicast(ports=ports)
-    except Exception as exc:                  # a fallback must never break scan
+    except Exception as exc:
         logger.warning("unicast sweep failed: %s", exc)
         swept = []
 
@@ -305,11 +247,6 @@ def discover(timeout: float = 4.0, deep: bool = False,
         by_ip.setdefault(c["ip"], c)
     return sorted(by_ip.values(), key=lambda c: net._ip_sort_key(c["ip"]))
 
-
-# ---- on-device diagnostics ------------------------------------------------
-# Run directly to debug discovery on the Jetson (or any host):
-#     PYTHONPATH=edge python -m onvif.discovery
-# Prints the interfaces/subnets it will scan, then multicast and sweep results.
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(message)s")

@@ -1,23 +1,3 @@
-"""
-Night vision — the camera switches to INFRARED and the stack must follow.
-
-What this pins down, each in BOTH directions (the night rule must act at night
-AND leave the daytime path exactly as it was):
-
-  1. the modality of each camera is read correctly from the picture — colour vs
-     infrared, a tinted monochrome still infrared, a dead band that holds, no
-     flapping — and the camera's own ONVIF IrCutFilter settles only the dead band;
-  2. the ONVIF read is read-only and tells "not reported" (Tapo) from
-     "unreachable";
-  3. a colour<->infrared switch neither fakes a movement nor advances no_motion;
-  4. the two rule sets: an infrared camera runs the night set, everything the
-     night set does not override is inherited from the day set.
-
-Nobody is recognised in 2.0, so night vision is about the picture and the
-rules alone (the identity-era night checks stay on dev_ceravis1.1).
-
-Run:  PYTHONPATH=edge python tests/test_night_vision.py
-"""
 import sys
 import types
 from xml.etree import ElementTree
@@ -45,10 +25,7 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 RNG = np.random.default_rng(7)
 
-# ---- synthetic pictures ----------------------------------------------------
-
 def colour_frame() -> np.ndarray:
-    """A lit room: blocks of different colours."""
     f = np.zeros((360, 640, 3), np.uint8)
     for i in range(8):
         for j in range(4):
@@ -57,10 +34,8 @@ def colour_frame() -> np.ndarray:
 
 
 def ir_frame(tint=(0, 0, 0)) -> np.ndarray:
-    """What the camera streams at night: luminance only (+ an optional UNIFORM
-    tint, which is a cast, not colour)."""
-    g = np.zeros((360, 640), np.uint8)             # a room: things of different
-    for i in range(8):                              # IR brightness, plus sensor noise
+    g = np.zeros((360, 640), np.uint8)
+    for i in range(8):
         for j in range(4):
             g[j * 90:(j + 1) * 90, i * 80:(i + 1) * 80] = RNG.integers(30, 220)
     g = cv2.GaussianBlur(g, (7, 7), 2)
@@ -70,10 +45,7 @@ def ir_frame(tint=(0, 0, 0)) -> np.ndarray:
 
 
 def band_frame(d: int = 5) -> np.ndarray:
-    """Barely-coloured: chroma wobbling +-d around neutral — inside the dead
-    band (the 160-px measurement averages pixel-level chroma noise down, which is
-    exactly what keeps infrared sensor noise from reading as colour)."""
-    y = np.zeros((360, 640), np.uint8)             # the same kind of room
+    y = np.zeros((360, 640), np.uint8)
     for i in range(8):
         for j in range(4):
             y[j * 90:(j + 1) * 90, i * 80:(i + 1) * 80] = RNG.integers(60, 200)
@@ -83,7 +55,6 @@ def band_frame(d: int = 5) -> np.ndarray:
     return cv2.cvtColor(cv2.merge([y, cr, cb]), cv2.COLOR_YCrCb2BGR)
 
 
-# =============================================================================
 print("\n1. modality is read from the picture")
 illumination.reset()
 c, _ = illumination.measure(colour_frame())
@@ -103,11 +74,11 @@ dark = np.full((360, 640, 3), 4, np.uint8)
 check("a black frame cannot be judged (None, not a guess)",
       illumination.measure(dark)[0] is None)
 
-grey = np.full((720, 1280, 3), 128, np.uint8)             # decoder concealment
+grey = np.full((720, 1280, 3), 128, np.uint8)
 check("a flat decoder-grey frame has no modality (not infrared)",
       illumination.measure(grey)[0] is None)
 part = colour_frame().copy()
-part[: part.shape[0] * 3 // 4] = 128                        # 3/4 concealed
+part[: part.shape[0] * 3 // 4] = 128
 check("a mostly-concealed frame has no modality either",
       illumination.measure(part)[0] is None)
 illumination.reset()
@@ -132,7 +103,7 @@ check(f"{n - 1} infrared samples are not enough to switch",
 illumination.observe("cam", ir_frame())
 check(f"the {n}th switches to NIGHT VISION and bumps the epoch",
       illumination.is_ir("cam") and illumination.epoch("cam") == 2)
-for k in range(12):                                  # headlight / lamp flicker
+for k in range(12):
     illumination.observe("cam", colour_frame() if k % 2 else ir_frame())
 check("alternating evidence never flaps the mode",
       illumination.is_ir("cam") and illumination.epoch("cam") == 2)
@@ -151,7 +122,7 @@ check("describe() reports the mode and the evidence",
 print("\n3. the camera's ONVIF IrCutFilter settles ONLY the dead band")
 illumination.reset()
 illumination.observe("c2", colour_frame())
-illumination.set_onvif_ir_cut("c2", "OFF")           # camera: filter out = IR
+illumination.set_onvif_ir_cut("c2", "OFF")
 for _ in range(n):
     illumination.observe("c2", band_frame())
 check("dead band + camera says OFF -> infrared, decided by the camera",
@@ -169,7 +140,6 @@ check("AUTO states nothing about now: dead band holds",
 illumination.reset()
 
 
-# =============================================================================
 print("\n4. ONVIF read: IrCutFilter, read-only, 'not reported' vs 'unreachable'")
 import onvif.client as oc                                  # noqa: E402
 from onvif.soap import OnvifError                          # noqa: E402
@@ -184,7 +154,7 @@ def fake_call(mode, *, fault=False, down=False):
         if down:
             raise OnvifError("cannot reach camera")
         if "GetServices" in body or "GetCapabilities" in body:
-            raise OnvifError("SOAP fault: not supported")   # Tapo does this
+            raise OnvifError("SOAP fault: not supported")
         if "GetVideoSources" in body:
             return ElementTree.fromstring(
                 "<Body><GetVideoSourcesResponse><VideoSources token='vs1'/>"
@@ -226,7 +196,6 @@ finally:
     oc.call = _real_call
 
 
-
 print("\n5. a colour<->infrared switch neither fakes movement nor advances no_motion")
 
 
@@ -256,7 +225,7 @@ for _ in range(settings.pixel_noise_min_samples + 10):
     v = step(day_scene, 1)
 still_before = v.still_secs
 check("daylight: still, accruing", not v.moving and still_before > 5, f"{still_before}")
-v = step(night_scene, 2)                                     # IR-cut clicks
+v = step(night_scene, 2)
 check("the switch is NOT a movement", not v.moving, v.reason)
 check("... and the clock is HELD, not reset", v.still_secs == still_before,
       f"{v.still_secs} vs {still_before}")
@@ -280,7 +249,6 @@ check("(control) without the epoch the same switch reads as a MOVEMENT "
       ", ".join(c.reason for c in ctl))
 
 
-# =============================================================================
 print("\n6. two complete rule sets: an infrared camera runs the night set")
 check("a rule with no night twin is inherited by the night set",
       scene_rules.NIGHT.stillness_window_secs == settings.stillness_window_secs
@@ -296,7 +264,7 @@ from types import SimpleNamespace as _NS                                  # noqa
 from detection.detection_runner import DetectionRunner                    # noqa: E402
 
 runner = DetectionRunner.__new__(DetectionRunner)
-runner._zones = _NS(excludes=lambda *a: False)                            # no zones drawn
+runner._zones = _NS(excludes=lambda *a: False)
 weak = lambda cam: _NS(camera_id=cam, detections=[                         # noqa: E731
     _NS(confidence=0.35, bbox=_NS(x1=0, y1=0, x2=10, y2=10)),
     _NS(confidence=0.80, bbox=_NS(x1=0, y1=0, x2=10, y2=10))])

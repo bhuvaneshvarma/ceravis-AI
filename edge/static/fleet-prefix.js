@@ -4,7 +4,7 @@
     de.classList.add("cv-shell");
     if (localStorage.getItem("cv-sidebar-collapsed") === "1")
       de.classList.add("cv-shell-collapsed");
-    localStorage.removeItem("cv-session");     // an older version's note: unused now
+    localStorage.removeItem("cv-session");
   } catch (e) {}
 })();
 
@@ -12,13 +12,7 @@
   var m = location.pathname.match(/^(\/[^/]+)\/ui(?:\/|$)/);
   var PREFIX = (m && m[1]) || "";
   window.CERAVIS_PREFIX = PREFIX;
-  // The sign-in page, wherever a page sits (the same /<edge_id> through the tunnel).
   window.CERAVIS_LOGIN = PREFIX + "/ui/login.html";
-  // The SERVER decides who is signed in (api/auth): a page opens only for a
-  // signed-in browser, and when its gate answers 401 {signin: true} this
-  // browser's session has ended (idle, another sign-in, a removal) — go to the
-  // sign-in page, with the reason when the server gives one. Any other 401 (a
-  // wrong reboot password, a cloud check) is the page's own business.
   var signInPage = /(?:login|welcome)\.html$/.test(location.pathname);
 
   function signedOut(r) {

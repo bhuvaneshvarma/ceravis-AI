@@ -1,19 +1,3 @@
-"""
-The TensorRT wrapper (edge/detection/trt_engine.py) sizes every buffer from the
-engine itself — driven here with a stand-in TensorRT/PyCUDA that checks every
-shape against the engine's optimisation profile the way TensorRT does:
-
-1. a dynamic ultralytics export (batch, height AND width open; the profile
-   pins 640x640) runs at 640x640 — never at 1x1 — and batches up to max_batch
-2. a batch larger than the engine allows is refused
-3. a static one-frame engine (pose) is unchanged: batch 1, no shape calls
-4. a dynamic-batch engine asked for one frame (ReID, enrollment) runs batch 1
-5. a dynamic input without a readable profile is an error, not a guess
-
-Pure Python: runs anywhere.
-
-Run:  PYTHONPATH=edge python tests/test_trt_engine.py
-"""
 from __future__ import annotations
 
 import sys
@@ -35,15 +19,11 @@ def check(label: str, ok: bool, detail: str = "") -> None:
         failures.append(label)
 
 
-# ---- a stand-in TensorRT --------------------------------------------------
 class _Mode:
     INPUT, OUTPUT = "in", "out"
 
 
 class FakeEngine:
-    """inputs: {name: (shape with -1s, profile (min, opt, max) or None)};
-    outputs: {name: fn(input shape) -> output shape}."""
-
     def __init__(self, inputs, outputs):
         self.inputs, self.outputs = inputs, outputs
         self.names = [*inputs, *outputs]
@@ -150,7 +130,6 @@ def load(engine, max_batch=1):
 
 
 def detector(batch_max=4):
-    """What ultralytics dynamic=True + export_models.py's trtexec shapes give."""
     return FakeEngine(
         {"images": ((-1, 3, -1, -1),
                     ((1, 3, 640, 640), (batch_max, 3, 640, 640), (batch_max, 3, 640, 640)))},

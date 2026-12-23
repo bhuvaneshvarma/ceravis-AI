@@ -1,46 +1,5 @@
 from __future__ import annotations
 
-"""
-Talk-back API — speaking into a room through its camera, and setting it up.
-
-    GET    /api/v1/talkback/cameras                  cameras, readiness, who has the floor
-    GET    /api/v1/talkback/health                   lines, floors, the line record
-    GET    /api/v1/talkback/log                      who spoke into which room, when, how long
-
-The TP-Link password is the device's own (TAPO_PASSWORD, from the install's
-secrets; talkback.credentials.use_device_password): nothing here sets one.
-    POST   /api/v1/talkback/check                    look at every camera now
-    POST   /api/v1/talkback/{camera_id}/test         is this camera's line open
-    WS     /api/v1/talkback/{camera_id}/stream       a carer's microphone, into that camera
-
-THE STREAM. One socket per carer per camera. Connecting claims that camera's
-floor; {"type":"open"} says it is granted. Binary 20 ms A-law frames are speech,
-for as long as the button is held; {"type":"release"} (or just silence) lets the
-floor go after the floor hold. The socket may stay open between presses — the
-next press is instant — without holding the room. The camera side is the edge's
-own always-open LINE (talkback.lines), so no press waits for a camera handshake.
-A refusal is always an {"type":"error"} frame followed by a coded close.
-
-AUTHENTICATION is api.control_auth.authorize, exactly as every other control
-surface on this device: the edge_id (the address) and an access token —
-`talk` to speak (two minutes, used ONCE: the socket checks it at its start) and
-for the camera list and health, ALWAYS, whatever ACCESS_TOKENS says (owner,
-2026-12-07: no token, no talk; the device's own signed-in console counts);
-`talk-setup` for the checks and the log, as ACCESS_TOKENS
-says. Through the fleet
-the edge_id is already in the URL — /<edge_id>/api/v1/talkback/… reaches this
-device only because of it — so there the `edge_id` parameter is optional; one
-that IS sent must still match. A direct LAN call has no prefix and must send it.
-A WebSocket carries both in the URL (?edge_id=…&access_token=…): a browser
-cannot set headers on the handshake (a native app may send the token as
-Authorization: Bearer instead). The talk log never keeps a token whole.
-
-The socket is ACCEPTED before a refusal. Closing a WebSocket before accept() is,
-by the ASGI spec, an HTTP 403 on the handshake: the browser sees 1006 and an empty
-reason whatever we meant to say. Accepting first costs nothing (the edge_id is
-checked before anything is done) and lets a refusal carry its real code.
-"""
-
 import asyncio
 import json
 import logging
@@ -62,18 +21,13 @@ logger = logging.getLogger("talkback.api")
 
 router = APIRouter(prefix="/api/v1/talkback", tags=["Talkback"])
 
-# Close codes. A refusal is an {"type":"error"} frame, then one of these.
-WS_UNAUTHORIZED = 4401    # edge_id or access token missing / not accepted (the frame's code says which)
-WS_BUSY = 4409            # another carer has this camera's floor (or took it)
-WS_COOLDOWN = 4429        # paused after repeated refused passwords (talkback.guard)
-WS_FAILED = 4500          # anything else: the reason's `code:` prefix says what
-WS_UNAVAILABLE = 4503     # talk-back is switched off on this device
+WS_UNAUTHORIZED = 4401
+WS_BUSY = 4409
+WS_COOLDOWN = 4429
+WS_FAILED = 4500
+WS_UNAVAILABLE = 4503
 
-# The WebSocket protocol caps a close reason at 123 BYTES; our sentences carry
-# multi-byte characters, so they are cut by bytes, never by characters.
 _REASON_BYTES = 120
-# One chunk of speech is at most this many bytes of A-law (1 s). Anything larger
-# is a client bug or an attempt to flood the camera.
 _MAX_CHUNK_BYTES = FRAME_BYTES * 50
 _MAX_TEXT_BYTES = 2048
 
@@ -84,13 +38,9 @@ def _reason(code: str, message: str) -> str:
 
 
 def _http(exc: TalkbackError) -> HTTPException:
-    """Map a talk-back failure to the status that says the same thing in HTTP."""
     status = {
         "no_camera": 404,
-        "no_credential": 428,        # Precondition Required: commission it first
-        # NOT 401: a 401 from this API means YOUR edge_id is wrong, and clients
-        # react to it by logging out. The camera refusing ITS password is a
-        # failed dependency.
+        "no_credential": 428,
         "unauthorized": 424,
         "cooldown": 429,
         "unreachable": 502,
@@ -114,8 +64,6 @@ def _require_enabled() -> None:
 def _camera_rows() -> list[dict]:
     return [{**c, "busy": hub.busy(c["camera_id"]),
              "floor": hub.floor(c["camera_id"]),
-             # What the camera's line says right now. This is what lets a page
-             # say "needs the password" BEFORE a carer presses, not after.
              "readiness": lines.readiness(c["camera_id"])}
             for c in hub.cameras()]
 
@@ -124,14 +72,6 @@ def _camera_rows() -> list[dict]:
 @router.get("/")
 @router.get("/cameras")
 def list_cameras(request: Request, edge_id: str | None = Query(None)) -> dict:
-    """Every camera, whether it can be talked to, and who holds its floor.
-    Read-only and cheap — safe on every page load. Authenticated even though it
-    only reads: it names the rooms in someone's home.
-
-    Also answers on the bare /talkback — the address a client naturally asks
-    for "the talk-back state" — so both spellings are the SAME call. Both "" and
-    "/" are declared: a trailing-slash redirect would be built from the path the
-    fleet prefix was already stripped from, and send a fleet client nowhere."""
     authorize(request.scope, "talk", edge_id)
     return {
         "enabled": settings.talkback_enabled,
@@ -144,10 +84,6 @@ def list_cameras(request: Request, edge_id: str | None = Query(None)) -> dict:
 def talk_log(request: Request, edge_id: str | None = Query(None),
              camera: str | None = Query(None), event: str = Query("talk,refused"),
              limit: int = Query(100, ge=1, le=1000)) -> dict:
-    """Who spoke into which room, when and for how long — and who was refused.
-    Newest first. `event` picks the kinds: talk, refused (the default, as the
-    app teams were given it), session (each talk socket as a call and its
-    response, with an audio check), or `all`."""
     authorize(request.scope, "talk-setup", edge_id)
     kinds = None if event.strip() == "all" else {e.strip() for e in event.split(",") if e.strip()}
     return {"entries": audit.recent(hub.canonical(camera) if camera else None, limit, kinds)}
@@ -155,10 +91,6 @@ def talk_log(request: Request, edge_id: str | None = Query(None),
 
 @router.get("/health")
 def health(request: Request, edge_id: str | None = Query(None)) -> dict:
-    """What talk-back is doing right now, in numbers — and the LINE RECORD: for
-    every camera, how long each connection to its speaker lasted and why it
-    ended. That record is the answer to "how long does a camera hold the line".
-    `queued_ms` is the answer to "why does it sound delayed"."""
     authorize(request.scope, "talk", edge_id)
     return {
         "enabled": settings.talkback_enabled,
@@ -171,12 +103,10 @@ def health(request: Request, edge_id: str | None = Query(None)) -> dict:
         },
         "lines": lines.health(),
         **hub.status(),
-        # Cameras paused after repeated refused logins (talkback.guard).
         "guard": guard.snapshot(),
     }
 
 
-# How long a "set the password" or "check now" request waits for the verdicts.
 _CHECK_WAIT_SECS = 30.0
 
 
@@ -195,9 +125,6 @@ def _summary(verdicts: dict) -> dict:
 
 @router.post("/check")
 async def check_all(request: Request, body: dict = Body(default={})) -> dict:
-    """Look at every camera NOW — the "check again" button, for right after
-    re-pairing a camera in the Tapo app. Lines are kept open anyway; this only
-    retries the ones that are not."""
     _require_enabled()
     authorize(request.scope, "talk-setup", field(body, "edgeId", "edge_id"))
     verdicts = await _verdicts()
@@ -207,9 +134,6 @@ async def check_all(request: Request, body: dict = Body(default={})) -> dict:
 @router.post("/{camera_id}/test")
 async def test_camera(camera_id: str, request: Request,
                       body: dict = Body(default={})) -> dict:
-    """Is this camera's line open — and if not, can it be opened now? Silent: a
-    line carries no sound until somebody speaks. `force` skips the lock-out
-    pause, for a technician who has just fixed the account."""
     _require_enabled()
     authorize(request.scope, "talk-setup", field(body, "edgeId", "edge_id"), camera_id)
     force = str(field(body, "force", default="")).lower() in ("1", "true", "yes")
@@ -220,19 +144,13 @@ async def test_camera(camera_id: str, request: Request,
 
 
 def _identity(value: str | None, limit: int) -> str:
-    """A client-supplied label, only ever displayed and logged: printable and
-    bounded."""
     return "".join(ch for ch in (value or "") if ch.isprintable())[:limit].strip()
 
 
 @router.websocket("/{camera_id}/stream")
 async def talk_stream(websocket: WebSocket, camera_id: str) -> None:
-    """A carer's microphone into one camera. Every socket — granted, refused or
-    dropped — ends as ONE `session` entry in the talk log (talkback.audit): the
-    call, the edge's answer, how it closed, and what audio actually arrived."""
     q = websocket.query_params
     edge_id = q.get("edge_id") or q.get("edgeId")
-    # The carer's control: sent again on a reconnect, it gets its floor back.
     client_id = _identity(q.get("client_id") or q.get("clientId"), 64) \
         or "srv-" + uuid.uuid4().hex[:12]
     forwarded = (websocket.headers.get("x-forwarded-for") or "").split(",")[0].strip()
@@ -258,10 +176,9 @@ async def _talk(websocket: WebSocket, log: audit.Session, camera_id: str,
         return await _refuse(websocket, "disabled",
                              "Talk-back is switched off on this device.", log)
     try:
-        # A talk token opens ONE talk: the socket checks it once, at the start.
         try:
             authorize(websocket.scope, "talk", edge_id, camera_id, once=True)
-        finally:                                   # what the token said, either way
+        finally:
             log.access(websocket.scope.get(ACCESS_NOTE))
     except HTTPException as exc:
         if exc.detail == TOKEN_REQUIRED:
@@ -297,12 +214,10 @@ async def _talk(websocket: WebSocket, log: audit.Session, camera_id: str,
             "type": "open", "camera_id": talker.camera_id, "client_id": client_id,
             "codec": "alaw", "sample_rate": SAMPLE_RATE, "frame_bytes": FRAME_BYTES,
             "mic_gain": settings.talkback_mic_gain,
-            # How long this socket may idle between presses before the edge
-            # closes it; the floor itself is only held floor_hold_secs.
             "hold_secs": IDLE_CLOSE_SECS,
             "floor_hold_secs": settings.talkback_floor_hold_secs,
-            "max_turn_secs": 0,                    # none: talk while it is held
-            "frames_per_sec": SAMPLE_RATE // FRAME_BYTES,   # 50 pieces = 1 s of voice
+            "max_turn_secs": 0,
+            "frames_per_sec": SAMPLE_RATE // FRAME_BYTES,
         }
         await websocket.send_json(opened)
         log.answered(opened)
@@ -324,9 +239,6 @@ async def _talk(websocket: WebSocket, log: audit.Session, camera_id: str,
                 if now - last_stats >= 1.0 and hub.floor(talker.camera_id).get(
                         "client_id") == client_id:
                     last_stats = now
-                    # `received_hz`: samples of YOUR audio the edge received per
-                    # second since the last stats (8000 = right). The rest is the
-                    # camera link's running health.
                     await websocket.send_json({"type": "stats",
                                                "received_hz": log.window_hz(),
                                                "expected_hz": SAMPLE_RATE,
@@ -346,16 +258,12 @@ async def _talk(websocket: WebSocket, log: audit.Session, camera_id: str,
             elif kind == "stop":
                 log.closed(1000, "client", "stop")
                 break
-            # "ping" and anything unknown: nothing to do; the frame kept the
-            # connection alive through the proxies, which was its only job.
     except (WebSocketDisconnect, OSError, RuntimeError):
-        log.closed(None, "client", "connection lost")   # the carer left mid-stream
+        log.closed(None, "client", "connection lost")
     except Exception:
         logger.exception("talk stream crashed for %s", client_id)
         log.closed(1011, "edge", "crashed")
     finally:
-        # Every exit lets the floor go (held for the floor hold, so a carer
-        # whose network dropped can come back to it).
         await hub.leave(talker)
         await close(1000, "")
         logger.info("talk %s closed for %s (%s)", talker.camera_id, name or holder, client_id)
@@ -367,8 +275,6 @@ _CLOSE_FOR = {"edge_id": WS_UNAUTHORIZED, "token": WS_UNAUTHORIZED, "disabled": 
 
 async def _refuse(websocket: WebSocket, code: str, message: str,
                   log: audit.Session) -> None:
-    """Say why — the full sentence in a frame, then a close whose code and
-    (byte-capped) reason say the same. Both go into the session's log entry."""
     error = {"type": "error", "code": code, "message": message}
     close_code = _CLOSE_FOR.get(code, WS_FAILED)
     log.answered(error)

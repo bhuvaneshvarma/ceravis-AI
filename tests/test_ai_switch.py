@@ -1,18 +1,3 @@
-"""
-The AI switch (common/ai_switch.py) — when the AI watches, and when it does not.
-
-  1. It watches only while a care recipient is signed in AND the operator has
-     not switched it off; it says which of the two stops it.
-  2. The operator's choice is kept across a restart; a device that never made
-     one is ON; a damaged file reads as ON, never as a silent OFF.
-  3. Switched off, the detector feeds the recorder alone — recordings keep
-     following people (owner, 2026-11-30); with nobody signed in it analyses
-     nothing; on again, the AI's chain is fed again; the replay tool runs
-     without an account (always on).
-  4. The API answers and sets it.
-
-Run:  PYTHONPATH=edge python tests/test_ai_switch.py
-"""
 import os
 import sys
 import tempfile
@@ -36,11 +21,11 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 account = {"in": True}
-ai_switch.signed_in = lambda: account["in"]       # the account file is not under test
+ai_switch.signed_in = lambda: account["in"]
 
 
 def fresh() -> dict:
-    ai_switch._cache = None                       # as after the 1 s cache, or a restart
+    ai_switch._cache = None
     return ai_switch.state()
 
 
@@ -93,7 +78,6 @@ check("on again: analysing", len(calls) > 3, f"{len(calls)} calls")
 runner._running = False
 worker.join(2)
 
-# The live wiring: the AI's buffer and the recorder's own copy.
 ai_buf, rec_buf = DetectionBuffer(), DetectionBuffer()
 rec_gate = {"on": True}
 calls.clear()
@@ -119,7 +103,6 @@ worker.join(2)
 
 
 def one_result(cam: str):
-    """One detection pass on one camera, through the runner's own path."""
     result = NS(camera_id=cam, detections=[object()])
     runner._detector = NS(detect_batch=lambda frames: [result])
     runner._drop_excluded = lambda r: r

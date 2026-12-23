@@ -1,76 +1,35 @@
 #!/usr/bin/env bash
-# =============================================================
-# CERAVIS — DEVELOPMENT SETUP for the Jetson Orin Nano (a git clone)
-# =============================================================
-# Production devices are installed with setup/install.sh (a release bundle in
-# /opt/ceravis, its own service account). This sets up a git clone IN PLACE for
-# development — code and data stay in the clone:
-#
-#   [1/6] deps        — apt + pip stack, MediaMTX, hotspot
-#   [2/6] engines     — YOLO26m detect + pose -> FP16 TRT
-#   [3/6] tunnel      — frpc + the privileged apply-edge-id helper
-#   [4/6] services    — ceravis, the nightly reboot timer and the edge_id hand-over
-#   [5/6] reboot pw   — password for the MANUAL reboot endpoint (optional)
-#   [6/6] doctor      — full verification gate
-#
-# Every stage is idempotent: already-done work is skipped in seconds. If a
-# stage fails, fix it and RE-RUN THIS SAME SCRIPT — nothing completed is
-# repeated, so no progress is lost.
-#
-# Run:  bash setup/setup.sh
 set -euo pipefail
 
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPTS_DIR")"
 # shellcheck source=setup/lib.sh
 . "$SCRIPTS_DIR/lib.sh"
-# This clone becomes the device's layout (/etc/ceravis/layout.env): every
-# script and the app's settings read the same file from now on.
 write_layout
 export_layout
 
 stage() { echo; echo "============ [$1] $2 ============"; }
 skip()  { echo "  [skip] $1"; }
 
-# ---- [1/6] dependencies ---------------------------------------------
 stage "1/6" "dependencies"
 bash "$SCRIPTS_DIR/install_native.sh"
 bash "$SCRIPTS_DIR/install_mediamtx.sh"
 bash "$SCRIPTS_DIR/install_hotspot.sh"
 
-# ---- [2/6] engines ---------------------------------------------------
-# Both YOLO26 models: detection finds people, pose reads their bodies (falls,
-# postures, stillness). Nothing is recognised in 2.0.
 stage "2/6" "TensorRT engines (YOLO26m detect + pose)"
 bash "$SCRIPTS_DIR/export_engines.sh"
 
-# ---- [3/6] fleet tunnel ----------------------------------------------
-# Installs frpc AND the locked-down apply-edge-id helper. That helper is what
-# lets the device push its own edge_id into frpc.toml at account verification;
-# without it the tunnel never learns the token and every live link stays dead.
-# Config: cloud/frpc.toml if you made one, else FRP_SERVER_ADDR + FRP_TOKEN,
-# else the template — the tunnel then stays off until a server is set.
 stage "3/6" "fleet tunnel (frpc)"
 bash "$REPO_DIR/cloud/install_frpc.sh"
 
-# ---- [4/6] services ---------------------------------------------------
 stage "4/6" "systemd services"
-# The app-server API key first, so the service's first start already has it: asks
-# once (a secret, kept root-only in /etc/ceravis/credstore) — or pass
-# CERAVIS_API_KEY=<key>.
 bash "$SCRIPTS_DIR/install_api_key.sh"
 bash "$SCRIPTS_DIR/install_service.sh"
 bash "$SCRIPTS_DIR/install_reboot_timer.sh"
-# The edge_id hand-over (setup/sync_edge_id.sh); a leftover fleet agent from
-# an older CERAVIS is removed (setup/lib.sh).
 remove_fleet_agent
 setup_edge_id
 sudo systemctl restart ceravis
 
-# ---- [5/6] reboot password --------------------------------------------
-# Guards the MANUAL reboot endpoint only; the nightly timer needs no password.
-# Skipped without prompting on a non-interactive run (CI, remote provisioning),
-# so setup never hangs waiting for a terminal that isn't there.
 stage "5/6" "manual-reboot password"
 if sudo -n test -f "$(data_dir)/reboot_auth.json" 2>/dev/null \
    || [ -f "$(data_dir)/reboot_auth.json" ]; then
@@ -82,10 +41,8 @@ else
     skip "non-interactive shell — run setup/set_reboot_password.py later"
 fi
 
-# What runs here, with its version (/etc/ceravis/versions.json).
 bash "$SCRIPTS_DIR/record_versions.sh" >/dev/null || echo "  (the versions file was not written)"
 
-# ---- [6/6] doctor ------------------------------------------------------
 stage "6/6" "verification"
 bash "$SCRIPTS_DIR/check_jetson.sh" || {
     echo "Doctor reported failures — fix the [FAIL] lines and re-run setup.sh"

@@ -1,18 +1,3 @@
-"""
-setup/upgrade.sh must run the steps its OWN pull brings.
-
-bash goes on reading the copy of a script it started with. When upgrade.sh
-pulled a new version of itself, the rest of that upgrade still ran the OLD
-steps — so a step added to it reached a device one
-upgrade late. It now starts again on the pulled copy, once.
-
-This runs the real upgrade.sh with bash and git in a scratch repository: a
-"device" clone runs it, and its pull brings a copy with one extra step. The
-scripts it calls, and sudo / pip3 / python3 / sleep / rm / hostname, are stand-ins:
-nothing is installed, built, restarted or deleted.
-
-Run:  python tests/test_upgrade_self_update.py
-"""
 import os
 import pathlib
 import re
@@ -33,10 +18,9 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 def find_bash():
-    """A real bash. On Windows the `bash` on PATH is usually WSL's launcher, so take Git's."""
     if os.name != "nt":
         return shutil.which("bash")
-    git = shutil.which("git")                         # Git\cmd\git.exe or Git\mingw64\bin\git.exe
+    git = shutil.which("git")
     for folder in pathlib.Path(git).resolve().parents if git else ():
         if (folder / "bin" / "bash.exe").exists():
             return str(folder / "bin" / "bash.exe")
@@ -45,7 +29,7 @@ def find_bash():
 
 def write(path: pathlib.Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))            # LF as written: bash rejects CRLF
+    path.write_bytes(text.encode("utf-8"))
     path.chmod(0o755)
 
 
@@ -75,7 +59,6 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
     def publish(upgrade: str) -> None:
         write(dev / "setup" / "upgrade.sh", upgrade)
         for name in called:
-            # lib.sh is sourced, not run: its stand-in defines what upgrade.sh calls.
             extra = ('write_layout() { echo "ran write_layout"; }\n'
                      'remove_fleet_agent() { echo "ran remove_fleet_agent"; }\n'
                      'setup_edge_id() { echo "ran setup_edge_id"; }\n') if name == "lib.sh" else ""
@@ -87,10 +70,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
 
     git("init", "-q", "--bare", "-b", "main", "origin.git")
     git("clone", "-q", "origin.git", "dev")
-    publish(script)                                   # what the device runs today
+    publish(script)
     git("clone", "-q", "origin.git", "device")
-    publish(newer)                                    # what its upgrade pulls
-    for name in ("sudo", "pip3", "python3", "sleep", "rm", "hostname"):   # Git Bash's hostname has no -I
+    publish(newer)
+    for name in ("sudo", "pip3", "python3", "sleep", "rm", "hostname"):
         write(stubs / name, "#!/bin/sh\nexit 0\n")
 
     run = subprocess.run([BASH, "-c", 'cd "$1" && PATH="$PWD:$PATH" exec bash "$2"', "_",

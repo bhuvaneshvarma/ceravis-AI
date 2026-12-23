@@ -1,34 +1,4 @@
 #!/usr/bin/env python3
-"""
-The tunnel's unit and its checks, by what they DO — never by their text.
-
-On 2026-12-14 frpc.service got `chown root:"$$(id -gn %u)"`, and a test that
-only looked for that text passed. In a system service systemd resolves %u to
-the user running systemd (root), not User=, so every start made the config
-root:root and frpc (User=ceravis / ceravis-svc) failed "permission denied" in
-a loop from its first restart on (bench, 2026-12-17). These checks run the
-lines as systemd 249 would and look at what they change:
-
-1. ExecStartPre, rendered by install_unit for the bench (User=ceravis) and a
-   release (User=ceravis-svc), resolved like systemd (specifiers with the
-   SYSTEM manager's values, then $$ -> $) and run with stubbed systemctl / id /
-   chown / chmod: the config becomes root:<the group of User=> 0640; with no
-   user, or one that does not exist, nothing is changed; its "-" prefix means
-   a failure never keeps the tunnel down. The same harness, given the old
-   line, reproduces root:root - so it would have caught the bug.
-2. No unit in the repository that sets User= uses a specifier for the user,
-   group, home or shell (%u %U %g %G %h %s): they all mean root in a system
-   service.
-3. lib.sh tunnel_ready (the installers' check before an older release is
-   removed): nothing to check without frpc or with a template config; ok for
-   root:<group> 640 that frpc's user can read; refused for root:root, 644 of
-   the wrong group, an unreadable file or a unit with no user. No network.
-4. release_healthy refuses a release whose app is fine but whose tunnel is
-   not; update.sh's check does the same (an older lib.sh without the check is
-   judged by the app alone) and puts the config right before switching.
-
-Needs bash (Git Bash on Windows). Run:  python tests/test_frpc_unit.py
-"""
 from __future__ import annotations
 
 import os
@@ -66,8 +36,6 @@ BIN.mkdir()
 LOG = TMP / "calls.log"
 CONF = TMP / "frpc.toml"
 
-# Stubs: the device's users and groups, systemd's answers, and a log of every
-# change made. FAKE_* env vars set the device's state for one run.
 STUBS = {
     "systemctl": r'''#!/bin/sh
 case "$*" in
@@ -107,14 +75,11 @@ def run(script: str, **fake) -> tuple[subprocess.CompletedProcess, list[str]]:
     return r, calls
 
 
-# The values systemd 249 gives these specifiers in a SYSTEM service (man
-# systemd.unit, "Specifiers"): the manager's user, whatever User= says.
 SYSTEM_SPECIFIERS = {"n": "frpc.service", "N": "frpc", "p": "frpc", "u": "root", "U": "0",
                      "g": "root", "G": "0", "h": "/root", "s": "/bin/sh", "%": "%"}
 
 
 def resolve(value: str) -> str:
-    """An Exec= value as systemd hands it to the program: specifiers, then $$."""
     def spec(m: re.Match) -> str:
         if m.group(1) not in SYSTEM_SPECIFIERS:
             raise ValueError(f"specifier %{m.group(1)} not modelled")
@@ -123,7 +88,6 @@ def resolve(value: str) -> str:
 
 
 def prestart(unit_text: str) -> tuple[str, str]:
-    """(prefix, the /bin/sh -c script) of the unit's ExecStartPre."""
     m = re.search(r"^ExecStartPre=([-+@:!]*)/bin/sh -c '(.*)'$", unit_text, re.M)
     if not m:
         raise ValueError("no ExecStartPre=/bin/sh -c '…' line")
@@ -131,7 +95,6 @@ def prestart(unit_text: str) -> tuple[str, str]:
 
 
 def rendered(user: str) -> str:
-    """frpc.service as install_unit writes it for a device whose user is <user>."""
     out = TMP / f"units-{user}"
     out.mkdir(exist_ok=True)
     stub = 'sudo() { if [ "$1" = tee ]; then cat > "$OUT/$(basename "$2")"; else "$@"; fi; }\n'
@@ -162,7 +125,6 @@ check('"-": a failure here never keeps the tunnel down; "+": it runs as root',
       "-" in prefix and "+" in prefix, prefix)
 check("it runs before frpc starts",
       SOURCE_UNIT.index("ExecStartPre=") < SOURCE_UNIT.index("ExecStart=/usr/local/bin/frpc"))
-# The same harness on the line of 2026-12-14: it must reproduce the bug.
 old = "ExecStartPre=+/bin/sh -c 'chown root:\"$$(id -gn %u)\" /etc/frp/frpc.toml && chmod 0640 /etc/frp/frpc.toml'\nUser=ceravis\n"
 _, old_script = prestart(old)
 _, calls = run(old_script, user="ceravis")

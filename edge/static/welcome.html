@@ -7,8 +7,6 @@
 <title>CERAVIS — Device setup status</title>
 <link rel="stylesheet" href="ceravis.css" />
 <style>
-  /* First-run screen: shown at the device's address until a care account has
-     signed in once (api/setup_routes), then never again. */
   body { background: var(--bg); }
   .wl { max-width: 760px; margin: 0 auto; padding: 28px 16px 48px; }
   .wl-head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
@@ -122,7 +120,6 @@ async function refresh() {
   let s;
   try { s = await (await fetch("/api/v1/setup/state", { cache: "no-store" })).json(); }
   catch (_) {
-    // Asked again in 5 s; what is below is the last answer that came.
     document.getElementById("wl-title").textContent = "Lost contact with the device — trying again…";
     document.getElementById("wl-sub").textContent =
       "Is this phone or computer still on the device's Wi-Fi (hotspot) or the same network? The items below are from the last answer.";

@@ -1,37 +1,8 @@
 #!/usr/bin/env bash
-# =============================================================
-# CERAVIS seal — prepare a MASTER device to be copied (golden image).
-#
-# Removes everything that belongs to THIS device or a customer, so every copy
-# starts fresh and gives itself its own identity at first boot (firstboot.sh):
-#
-#   customer   account (edge_id, care recipient), sign-in sessions, cameras,
-#              zones, events, recordings, any 1.1 enrollment leftovers,
-#              upload queue, talk-back credentials
-#   device     machine-id, SSH host keys, TLS certificate, hotspot, saved
-#              Wi-Fi networks, fleet identity, tunnel routes and prefix
-#   traces     logs, shell histories, temporary files, DHCP leases, delivered
-#              release folders (~/CERAVIS — they hold the keys) and downloaded
-#              release files (CERAVIS-<version>.tar), pip caches, the disk
-#              swap file's pages (written over with zeros: they are this
-#              device's memory)
-#
-# Kept: the installed software, the AI engines, the cloud server settings, the
-# operator's manual-reboot password and the developers' SSH access (keys +
-# the key-and-password rule) — the same on every device of the fleet.
-# The admin account's password is EXPIRED: the first person to log in to a copy
-# must set a new one, so no two devices share it.
-#
-# This cannot be undone. The cloud's record of a care account that was signed
-# in on this device is NOT removed — remove it there if needed.
-#
-# Run:  sudo bash setup/seal.sh            (asks you to type SEAL)
-#       sudo bash setup/seal.sh --yes --poweroff
-# =============================================================
 set -uo pipefail
 
 # shellcheck source=setup/lib.sh
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"     # reads /etc/ceravis/layout.env
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 YES=0; POWEROFF=0
 for a in "$@"; do
@@ -72,14 +43,8 @@ say "the edge_id (each copy gets its own) and what an old fleet agent left"
 rm -f "$CERAVIS_CREDSTORE/edge_id" "$EDGE_ID_SETTLED" "$CENTRAL_AGENT_STARTED"
 remove_fleet_agent
 rm -rf /var/lib/ceravis-fleet-agent 2>/dev/null || true
-# A bench's own settings (in a ceravis.service drop-in) must not ship: every
-# copy signs out after 15 idle minutes. UI_TESTING_OPEN and LIVE_TRUSTED_MACS
-# no longer exist (2026-12-14); an old drop-in's lines go too. The reload below
-# applies it.
 sed -i -E '/UI_SESSION_IDLE_MINUTES|UI_TESTING_OPEN|LIVE_TRUSTED_MACS/d' \
     /etc/systemd/system/ceravis.service.d/*.conf 2>/dev/null || true
-# ceravis.service must no longer load it: systemd refuses to start a unit whose
-# credential file is missing.
 if [ -f /etc/systemd/system/ceravis.service ]; then
     install_unit "$EDGE_DIR/infra/systemd/ceravis.service" && systemctl daemon-reload
 fi
@@ -118,7 +83,7 @@ say "install leftovers: delivered release folders (they hold the keys), caches"
 rm -rf /home/*/CERAVIS /root/CERAVIS /root/.cache/pip /home/*/.cache/pip 2>/dev/null || true
 rm -f /home/*/CERAVIS-*.tar* /home/*/Downloads/CERAVIS-*.tar* /root/CERAVIS-*.tar* 2>/dev/null || true
 rm -f /var/log/ceravis-install.result
-if [ -f /etc/systemd/system/usb-internet.service ]; then      # a testing aid only
+if [ -f /etc/systemd/system/usb-internet.service ]; then
     systemctl disable --now usb-internet >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/usb-internet.service && systemctl daemon-reload
 fi

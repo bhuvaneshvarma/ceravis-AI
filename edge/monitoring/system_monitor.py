@@ -18,19 +18,14 @@ _TEGRA_RE = {
     "ram": re.compile(r"RAM (\d+)/(\d+)MB"),
     "cpu": re.compile(r"CPU \[([^\]]+)\]"),
     "gr3d": re.compile(r"GR3D_FREQ (\d+)%"),
-    # JetPack 6 prints these in lower case (cpu@53.1C), older releases upper.
     "temp_cpu": re.compile(r"\bCPU@([\d.]+)C", re.I),
     "temp_gpu": re.compile(r"\bGPU@([\d.]+)C", re.I),
     "temp_tj": re.compile(r"\btj@([\d.]+)C", re.I),
     "power_in": re.compile(r"VDD_IN (\d+)mW"),
 }
 
-# The board's own over-current event counters (INA3221 power monitor). A rising
-# count means the board drew more than its supply limit and slowed itself down —
-# the "over-current" warning the desktop shows. Read straight from sysfs, so it
-# works without the desktop running.
 _OC_GLOB = "/sys/class/hwmon/hwmon*/oc*_event_cnt"
-_OC_WINDOW_SECS = 600.0       # over-current within the last 10 min counts as "now"
+_OC_WINDOW_SECS = 600.0
 
 
 def _oc_events() -> int | None:
@@ -44,10 +39,7 @@ def _oc_events() -> int | None:
     return total if seen else None
 
 
-
 def _net_counters() -> dict[str, tuple[int, int]]:
-    """Bytes received / sent so far per network interface (loopback left out),
-    from /proc/net/dev; empty where that cannot be read."""
     out: dict[str, tuple[int, int]] = {}
     try:
         with open("/proc/net/dev", encoding="ascii") as fh:
@@ -61,26 +53,11 @@ def _net_counters() -> dict[str, tuple[int, int]]:
     return out
 
 class SystemMonitor:
-    """
-    Polls Jetson tegrastats for CPU / GPU / RAM / temperatures / board power
-    every 2s, and the over-current counters. `problems()` turns them into plain
-    warnings (too hot, over-current) for the status page and the logs.
-
-    Once every system_load_log_secs it also writes ONE journal line with the
-    board's load and the AI's speed over that same span (each pipeline's
-    inferences a second, counted, not the last burst's rate) — the device's own
-    history of how hard it worked; each camera's frame rate has its own line
-    (ingestion). Before this nothing kept the load of a past hour (the per-
-    minute health.jsonl left with the fleet agent, 2026-11-23).
-
-    On non-Jetson hosts it returns empty stats — safe in dev.
-    """
-
     POLL_SECS = 2.0
 
     def __init__(self, metrics_registry=None) -> None:
         self._metrics = metrics_registry
-        self._load_at = 0.0                   # monotonic time of the last load line
+        self._load_at = 0.0
         self._load_totals: dict[str, int] = {}
         self._lock = threading.Lock()
         self._stats: dict = {}
@@ -88,7 +65,7 @@ class SystemMonitor:
         self._running = False
         self._thread: threading.Thread | None = None
         self._tegrastats_path = shutil.which("tegrastats")
-        self._oc_base: int | None = None      # count when we started
+        self._oc_base: int | None = None
         self._oc_last: int | None = None
         self._oc_changed_at = 0.0
         self._warned: set[str] = set()
@@ -196,11 +173,6 @@ class SystemMonitor:
         self._log_load(stats)
 
     def _log_load(self, s: dict) -> None:
-        """One journal line every system_load_log_secs: CPU (average and the
-        busiest core), GPU, RAM, the hottest sensor, board power, the network
-        (Mbit/s in and out per interface — the cameras arrive on one, uploads
-        leave on another) and each AI pipeline's inferences a second, all over
-        the span since the last line."""
         now = time.monotonic()
         span = now - self._load_at
         if settings.system_load_log_secs <= 0 or span < settings.system_load_log_secs:
@@ -236,7 +208,6 @@ class SystemMonitor:
     _net_last: dict = {}
 
     def problems(self) -> list[str]:
-        """Plain warnings for what is wrong right now (empty = fine)."""
         s = self.snapshot()
         out = []
         hottest = max((s.get(k) or 0.0) for k in

@@ -15,16 +15,6 @@ logger = logging.getLogger("pose")
 
 
 class YOLOPose:
-    """
-    YOLO26-Pose / YOLOv8-Pose TensorRT (17-keypoint COCO).
-
-    Handles both Ultralytics output layouts:
-      - YOLO26 end-to-end:  (1, N, 57) -> [x1,y1,x2,y2,conf,cls, 17*(x,y,c)]
-      - YOLOv8 raw:         (1, 56, N) -> [x,y,w,h,conf,      17*(x,y,c)]
-    The keypoint block is always the trailing 51 values; confidence is
-    always column 4 — so we locate keypoints from the column count.
-    """
-
     NUM_KP = 17
 
     def __init__(self) -> None:
@@ -52,8 +42,6 @@ class YOLOPose:
         if preds.ndim == 3:
             preds = preds[0]
 
-        # Normalize to rows = predictions. Channel-first layouts (56/57, N)
-        # get transposed.
         if preds.shape[0] in (56, 57) and preds.shape[1] > preds.shape[0]:
             preds = preds.T
         if preds.shape[-1] < 51 + 5:
@@ -61,7 +49,7 @@ class YOLOPose:
                 camera_id=camera_id, frame_id=frame_id,
                 timestamp=timestamp, poses=[],
             )
-        kp_off = preds.shape[-1] - 3 * self.NUM_KP   # 5 (v8) or 6 (26 e2e)
+        kp_off = preds.shape[-1] - 3 * self.NUM_KP
 
         poses: list[PoseEstimation] = []
         for p in preds:
@@ -72,7 +60,6 @@ class YOLOPose:
             kps: list[Keypoint] = []
             for i in range(self.NUM_KP):
                 kx, ky, kc = kps_flat[3 * i: 3 * i + 3]
-                # un-letterbox keypoints back to original-frame coords
                 kps.append(
                     Keypoint(
                         x=float((kx - dw) / ratio),

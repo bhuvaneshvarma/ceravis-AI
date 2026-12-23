@@ -1,16 +1,3 @@
-"""
-The monitor's logs: GET /api/v1/logs/{name} and the reader behind it.
-
-1. Logbook.tail reads a log from its END: the right lines, oldest first, across
-   rotated files, across 64 KB block edges, never a half line
-2. the endpoint: newest first; only the allowed logs; `since` answers
-   "unchanged" without reading; a line cut mid-write is skipped; limit capped;
-   the video server's log comes as text lines (or, asked, as plain events)
-3. who may read it: a signed-in browser only — not public, not a cloud route,
-   on every device (the bench's monitor page, kept only on the bench, signs in)
-
-    python tests/test_monitor_logs.py
-"""
 from __future__ import annotations
 
 import json
@@ -41,7 +28,7 @@ from common.logbook import Logbook, log_dir                 # noqa: E402
 
 print("\n1. Logbook.tail reads from the end")
 book = Logbook(DATA / "t" / "big.jsonl", max_bytes=10 ** 9, backups=2)
-pad = "x" * 900                       # ~1 KB lines: 300 of them cross several 64 KB blocks
+pad = "x" * 900
 for i in range(300):
     book.write({"n": i, "pad": pad})
 last = [json.loads(r)["n"] for r in book.tail(150)]
@@ -69,14 +56,14 @@ incoming = Logbook(log_dir(DATA) / "incoming.jsonl", max_bytes=10 ** 6, backups=
 for i in range(5):
     incoming.write({"event": "warning_raised", "part": "hardware", "warning": f"w{i}"})
 with open(incoming.path, "a", encoding="utf-8") as fh:
-    fh.write('{"event": "cut mid-wri')              # a crash mid-write
+    fh.write('{"event": "cut mid-wri')
 r = lr.read_log("incoming", limit=10)
 check("newest first; the cut line is skipped",
       [e["warning"] for e in r["entries"]] == ["w4", "w3", "w2", "w1", "w0"], r["entries"][:2])
 same = lr.read_log("incoming", limit=10, since=r["version"])
 check("`since` = the last version: answered `unchanged`, nothing read",
       same == {"name": "incoming", "version": r["version"], "unchanged": True}, same)
-incoming = Logbook(incoming.path, max_bytes=10 ** 6, backups=1)       # the app started again
+incoming = Logbook(incoming.path, max_bytes=10 ** 6, backups=1)
 incoming.write({"event": "warning_cleared", "part": "hardware", "warning": "w4"})
 check("...and once written again (after a restart), the new entry is there — not glued to the cut line",
       lr.read_log("incoming", limit=1, since=r["version"])["entries"][0]["event"] == "warning_cleared")
@@ -90,7 +77,7 @@ check("the video server's log as text lines, newest first",
 check("a log not written yet: empty, no version",
       lr.read_log("mediamtx") == {"name": "mediamtx", "version": None, "entries": []})
 refused_old = []
-for name in ("health", "events", "fleet"):          # the removed fleet agent's logs
+for name in ("health", "events", "fleet"):
     try:
         lr.read_log(name)
     except HTTPException as exc:

@@ -1,22 +1,5 @@
 from __future__ import annotations
 
-"""
-ceravis-status — live health of the RUNNING edge service.
-
-Talks to the local API (the same /api/v1/system/status the monitor uses), so it
-reports what the service is ACTUALLY doing right now: media backbone, per-camera
-stream + recording health, disk headroom + retention window, the NTP-disciplined
-edge clock, and recent cloud activity. This is a production health probe, not a
-unit test — it needs the service to be up.
-
-    python -m tools.status                 # human-readable  (run from edge/)
-    python -m tools.status --json          # machine-readable (monitoring/systemd)
-    python -m tools.status --url http://127.0.0.1:8000
-
-Exit code: 0 healthy, 1 degraded (a subsystem is down), 2 unreachable (service
-not running) — so it drops straight into a cron or systemd health check.
-"""
-
 import argparse
 import json
 import sys
@@ -29,7 +12,6 @@ def _line(label: str, value) -> str:
 
 
 def _light(il: dict) -> str:
-    """'colour' / 'NIGHT (IR)' with the colour-variation reading behind it."""
     if not il:
         return ""
     mode = "NIGHT (IR)" if il.get("night_vision") else "colour"
@@ -57,8 +39,6 @@ def _fmt(d: dict) -> str:
     mb = d.get("media_backbone", {})
     out += ["", "MEDIA BACKBONE",
             _line("mediamtx up", "yes" if mb.get("up") else "NO — links & recording dead")]
-    # Down is not enough to act on — print MediaMTX's own last words, which name
-    # the cause (a rejected config key means it exited on boot and nothing bound).
     for ln in (mb.get("log_tail") or [])[-6:]:
         out.append(f"    {ln}")
 
@@ -115,8 +95,6 @@ def _fmt(d: dict) -> str:
                    f"{q.get('attempts_on_head', 0)} attempts on the next one"
                    if q.get("pending") and age is not None else "empty (all delivered)")
         out += [_line("upload queue", waiting),
-                # Media held on disk. 0 B with an empty queue is the proof that
-                # a delivered upload gives its bytes back.
                 _line("media held", f"{(q.get('pending_bytes') or 0) / 1e6:.1f} MB"),
                 _line("window", f"{q.get('window_hours')}h / {q.get('max_items')} jobs, "
                                 f"{q.get('sent', 0)} sent, {q.get('dropped', 0)} dropped")]

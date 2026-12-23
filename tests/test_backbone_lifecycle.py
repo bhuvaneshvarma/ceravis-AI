@@ -1,29 +1,4 @@
 #!/usr/bin/env python3
-"""
-The media backbone's LIFECYCLE — how MediaMTX is stopped, how its death is
-reported, and that a kill mid-write cannot corrupt the device's config.
-
-Written against the real incident (2026-09-23, 03:34, nightly-reboot window):
-    mediamtx exited (code -15) … Error writing trailer of …/LOUNGE-aac: Broken pipe
-systemd's default KillMode SIGTERMed MediaMTX at the same instant as the app;
-MediaMTX v1.9.x handles ONLY SIGINT, so SIGTERM killed it outright, the open
-recording was cut, and a "DOWN" alarm fired for what was a routine shutdown.
-
-  1. stop() uses SIGINT (MediaMTX's graceful path), hard-kills only on timeout
-  2. an exit is described truthfully (signal name vs exit code)
-  3. an outage is ONE report + ONE recovery — a crash-loop never floods
-  4. a real crash-looping child through the real supervisor loop
-  5. the systemd unit lets the APP order the shutdown (KillMode=mixed)
-  6. config writes are atomic — a failed write leaves the old file intact
-  7. the AI reader waits until MediaMTX RECEIVES its path, opens with the
-     negotiated codec, and never hangs forever in an open. (The 10:50 symptom:
-     both readers stuck in open() from boot, so the AI never got a frame —
-     nothing detected, nothing recorded, and the monitor showed NO SIGNAL.)
-
-No MediaMTX, no camera, no network — runs on the dev box and on the device.
-
-    python tests/test_backbone_lifecycle.py
-"""
 from __future__ import annotations
 
 import io
@@ -53,7 +28,6 @@ def check(label: str, cond: bool, detail: str = "") -> None:
 
 
 class FakeProc:
-    """Popen stand-in that records how it was asked to stop."""
     def __init__(self, obeys: bool = True):
         self.obeys, self.calls, self._code = obeys, [], None
 
@@ -84,7 +58,6 @@ RECORDS: list[dict] = []
 sup.call_log.record = lambda endpoint, ok, **kw: RECORDS.append({"ok": ok, **kw})
 
 
-# --------------------------------------------------------------------------
 print("\n1. stop() asks MediaMTX to close gracefully")
 real_os_name = sup.os.name
 try:
@@ -112,7 +85,6 @@ sup._shutdown(None)
 check("no child at all is a no-op", True)
 
 
-# --------------------------------------------------------------------------
 print("\n2. the exit is described truthfully")
 cause = sup._exit_cause(-15)
 check("-15 reads as SIGTERM from outside", "SIGTERM" in cause and "outside" in cause, cause)
@@ -120,11 +92,10 @@ check("a positive code reads as an exit code", sup._exit_cause(1) == "exited (co
 check("an unknown signal still reads cleanly", "signal 99" in sup._exit_cause(-99))
 
 
-# --------------------------------------------------------------------------
 print("\n3. an outage is one DOWN and one RECOVERED")
 s = sup.MediaMTXSupervisor()
 RECORDS.clear()
-for _ in range(5):                         # a crash-loop: five deaths
+for _ in range(5):
     s._outage("exited (code 1)")
 check("five deaths in one outage -> ONE DOWN report",
       len(RECORDS) == 1 and RECORDS[0]["ok"] is False, str(RECORDS))
@@ -137,13 +108,12 @@ s._outage("was killed by SIGTERM (from outside CERAVIS)")
 check("a NEW death after recovery is a new outage -> reported again", len(RECORDS) == 3)
 
 
-# --------------------------------------------------------------------------
 print("\n4. the real supervisor loop against a real crash-looping child")
 tmp = Path(tempfile.mkdtemp())
 crash = tmp / "crash.py"
 crash.write_text("import sys; sys.exit(3)\n")
 s = sup.MediaMTXSupervisor()
-s._config_file = crash                     # the 'binary' is python, the 'config' the script
+s._config_file = crash
 s._log_file = tmp / "mediamtx.log"
 s._write_config = lambda: None
 real_bin = sup.settings.mediamtx_binary
@@ -154,7 +124,7 @@ try:
     import threading
     t = threading.Thread(target=s._run, daemon=True)
     t.start()
-    time.sleep(4.5)                        # ~3 deaths at 1s/2s backoff
+    time.sleep(4.5)
     s.stop()
     t.join(timeout=35)
 finally:
@@ -166,7 +136,6 @@ check("…naming the real exit code", downs and "code 3" in downs[0].get("error"
 check("stop() ends the loop (no respawn after our own stop)", not t.is_alive())
 
 
-# --------------------------------------------------------------------------
 print("\n5. systemd lets the app order its own shutdown")
 unit = io.open(ROOT / "edge/infra/systemd/ceravis.service", encoding="utf-8").read()
 keys = [l.strip() for l in unit.splitlines() if l.strip() and not l.lstrip().startswith("#")]
@@ -176,21 +145,19 @@ check("graceful HTTP shutdown is bounded",
 check("a stop timeout is declared", any(k.startswith("TimeoutStopSec=") for k in keys))
 
 
-# --------------------------------------------------------------------------
 print("\n6. config writes are atomic")
 store = ConfigStore()
 store.base_path = tmp
 store.save("cameras.json", [{"room_name": "LOUNGE"}])
 check("save -> load round-trips", store.load("cameras.json") == [{"room_name": "LOUNGE"}])
 try:
-    store.save("cameras.json", [{"bad": object()}])     # dies mid-write
+    store.save("cameras.json", [{"bad": object()}])
 except TypeError:
     pass
 check("a write that dies midway leaves the OLD file intact",
       store.load("cameras.json") == [{"room_name": "LOUNGE"}])
 
 
-# --------------------------------------------------------------------------
 print("\n7. the AI reader never waits forever")
 import threading                                          # noqa: E402
 import numpy as np                                        # noqa: E402
@@ -269,7 +236,7 @@ try:
           bool(OPENS) and "nvv4l2decoder" in OPENS[0] and not reader._software, str(OPENS))
     reader._capture = None
     rr.cv2.VideoCapture = lambda src, *a: FakeCap(src, block=gate)
-    reader._open("hw-gst-h264", "rtspsrc ! fake")          # a second open hangs too
+    reader._open("hw-gst-h264", "rtspsrc ! fake")
     OPENS.clear()
     rr.cv2.VideoCapture = lambda src, *a: FakeCap(src)
     reader._connect("h264")
@@ -290,8 +257,6 @@ try:
     check("known codec -> only that codec's pipelines are tried",
           bool(gst) and all("rtph265depay" in o for o in gst), str(gst))
 
-    # A camera sending far more than the AI takes: the hardware decoder is told
-    # to hand over only every Nth frame (learned once, then reused).
     for fps, want in ((25.0, 2), (0.0, 1)):
         skip = rr.RTSPReader(cam, FrameBuffer(),
                              source_url="rtsp://127.0.0.1:8554/edgeXYZ/LOUNGE")
@@ -316,8 +281,6 @@ try:
               str(OPENS))
     FakeCap.FPS = 0.0
 
-    # The whole reader, as at boot: the path is not received yet -> it waits
-    # without opening anything -> MediaMTX receives it -> it opens -> frames.
     object.__setattr__(rr.settings, "is_production", False)
     rr._READY_POLL_SECS = 0.05
     states = iter([(False, None)] * 3)
@@ -329,7 +292,7 @@ try:
                          target_fps=50)
     boot.start()
     time.sleep(1.0)
-    fed = fb.get(cam.camera_id) is not None      # (stop() clears the buffer)
+    fed = fb.get(cam.camera_id) is not None
     boot.stop()
     boot.join(2)
     check("no open is attempted while MediaMTX isn't receiving the path",
@@ -338,8 +301,6 @@ try:
           boot.frames_captured > 0 and fed,
           str(boot.frames_captured))
 
-    # A decoder skip that no longer feeds the AI (the camera slowed down in
-    # low light) is dropped: the reader reconnects decoding every frame.
     real_check, real_need = rr._SKIP_CHECK_SECS, rr._ai_fps
     rr._SKIP_CHECK_SECS, rr._ai_fps = 0.2, (lambda: 1e6)
     mtx.source_state = lambda name: (True, "h264")
@@ -355,8 +316,6 @@ try:
           starve._decode_every == 1 and starve.reconnect_count >= 1,
           f"every={starve._decode_every} reconnects={starve.reconnect_count}")
 
-    # Software decoding is a stop-gap: a reader that could only open FFmpeg
-    # goes back for the hardware decoder every _SW_RETRY_SECS.
     real_sw = rr._SW_RETRY_SECS
     rr._SW_RETRY_SECS = 0.2
     object.__setattr__(rr.settings, "is_production", True)
@@ -374,8 +333,6 @@ try:
           sw.reconnect_count >= 1 and hw_tries >= 2,
           f"reconnects={sw.reconnect_count} hw tries={hw_tries}")
 
-    # stop() must never free a capture while the reader thread is inside
-    # read() (a use-after-free that aborted the process at a later thread exit).
     class SlowCap(FakeCap):
         in_read = False
         bad = []
@@ -401,10 +358,6 @@ try:
           SlowCap.bad and not any(SlowCap.bad), str(SlowCap.bad))
     check("...and the reader has ended", not slow._thread.is_alive())
 
-    # A STALLED read (bench + prodtest SIGSEGVs, 2026-11-16..18): the watchdog
-    # must never release a capture whose read() is running. It abandons the
-    # stuck reader; a new generation takes over at once; the stuck one releases
-    # its OWN capture when read() finally returns.
     class StallCap(FakeCap):
         gate = threading.Event()
         bad: list = []
@@ -413,7 +366,7 @@ try:
         def __init__(self, src, *a, **k):
             super().__init__(src)
             StallCap.n += 1
-            self.stalls = StallCap.n == 1          # only the first capture hangs
+            self.stalls = StallCap.n == 1
             self.reading = False
 
         def read(self):
@@ -448,7 +401,7 @@ try:
           f"captures={StallCap.n} frames={st.frames_captured}")
     check("…the stuck capture is NOT released while its read() runs",
           not first.released and not any(StallCap.bad), str(StallCap.bad))
-    StallCap.gate.set()                          # the stuck read finally returns
+    StallCap.gate.set()
     time.sleep(0.5)
     check("…and once read() returns, the stuck thread releases its OWN capture",
           first.released and not any(StallCap.bad), str(StallCap.bad))
@@ -456,8 +409,6 @@ try:
     st.join(2)
     check("stop(): no capture ever released during a read", not any(StallCap.bad))
 
-    # Reads that never come back: bounded — a clean service restart is asked
-    # for (SIGUSR1, the nightly refresh), never an endless pile of stuck threads.
     class DeadCap(FakeCap):
         forever = threading.Event()
 
@@ -473,7 +424,7 @@ try:
                          target_fps=50)
     try:
         dead.start()
-        usr1 = getattr(rr.signal, "SIGUSR1", None)     # none on a Windows dev box
+        usr1 = getattr(rr.signal, "SIGUSR1", None)
         want = [usr1] if usr1 is not None else []
         for _ in range(80):
             time.sleep(0.1)

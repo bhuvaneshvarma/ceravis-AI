@@ -1,31 +1,5 @@
 from __future__ import annotations
 
-"""
-Camera onboarding: find the CERAVIS cameras on the device's own hotspot and
-connect them with the device's camera login — nothing typed, nothing shown.
-
-    GET  /api/v1/discovery/scan               -> every camera that answered;
-         ?deep=1  also sweeps the local subnet on the ONVIF ports (for a Wi-Fi
-                  that blocks multicast between clients — "AP isolation").
-         A camera on the hotspot is signed in to here, with the device's camera
-         login (camera_username / camera_password, from the install's
-         secrets): "ready" when it accepted it, with its model and PTZ.
-    GET  /api/v1/discovery/{ip}/preview.jpg   -> one fresh still from a ready
-         camera, for the setup screen's preview.
-    POST /api/v1/discovery/{ip}/add {room_name} -> the ready camera saved in that
-         room and started on the device (camera_routes.create_camera).
-
-The login, the stream addresses and the ONVIF address never leave the device:
-the scan keeps them in memory (_READY, by IP) and the browser names a camera by
-its IP only. Preview and add accept nothing but a camera the last scan made
-ready, so the login is never sent to an address a browser chose. A camera on
-another network (the home Wi-Fi) is listed, not connected: CERAVIS cameras join
-the device's hotspot. The chosen stream is READ-ONLY: nothing on the camera is
-reconfigured — the largest H.264 profile at or below CAMERA_PREFERRED_HEIGHT
-feeds the live links, the tiles and the recorder; a bigger HEVC one, when there
-is one, feeds the AI alone (onvif.client.recommend_streams).
-"""
-
 import ipaddress
 import logging
 import threading
@@ -49,9 +23,9 @@ from schemas.cameras import Camera
 router = APIRouter(prefix="/api/v1/discovery", tags=["Discovery"])
 logger = logging.getLogger("onvif")
 
-_READY: dict[str, dict] = {}       # ip -> what saving needs (login included); device only
+_READY: dict[str, dict] = {}
 _LOCK = threading.Lock()
-_READY_TTL_SECS = 15 * 60          # a scan's result is good for this long
+_READY_TTL_SECS = 15 * 60
 _PREVIEW_MAX_PX = 960
 
 
@@ -60,8 +34,6 @@ class AddRequest(BaseModel):
 
 
 def device_login() -> tuple[str, str] | None:
-    """The fleet's camera login (settings.camera_username / camera_password,
-    from the install's secrets), or None when the device has none."""
     user, password = settings.camera_username.strip(), settings.camera_password
     return (user, password) if user and password else None
 
@@ -81,7 +53,6 @@ def _added_ips() -> set[str]:
 
 
 def _viewable(reply: dict) -> dict | None:
-    """The H.264 profile every viewer gets: the recommended one, else the largest."""
     h264 = [p for p in reply.get("profiles") or []
             if p.get("uri") and (p.get("codec") or p.get("encoding") or "").upper() == "H264"]
     if not h264:
@@ -92,8 +63,6 @@ def _viewable(reply: dict) -> dict | None:
 
 
 def _connect(cam: dict, login: tuple[str, str]) -> dict:
-    """Sign in to one camera with the device's login; on success keep what
-    saving it needs (device only) and answer what the screen may show."""
     user, password = login
     try:
         reply = probe(cam["xaddr"], user, password,
@@ -135,8 +104,6 @@ def _ready(ip: str) -> dict:
 
 @router.get("/scan")
 def scan(deep: bool = False):
-    """Find cameras (multicast WS-Discovery, a bounded subnet sweep when that is
-    silent or on a deep scan) and connect every new one on the hotspot."""
     cameras = discover(timeout=settings.onvif_discovery_secs, deep=deep,
                        fallback=settings.onvif_unicast_fallback)
     login = device_login()
@@ -169,7 +136,6 @@ def scan(deep: bool = False):
 
 @router.get("/{ip}/preview.jpg")
 def preview(ip: str):
-    """One fresh still from a camera the last scan connected."""
     frame = grab_one_frame(_ready(ip)["rtsp_url"], timeout_secs=6.0)
     if frame is None:
         raise HTTPException(504, "The camera sent no picture.")
@@ -186,7 +152,6 @@ def preview(ip: str):
 
 @router.post("/{ip}/add")
 def add(ip: str, req: AddRequest, request: Request):
-    """Save a connected camera in a room, with the device's login, and start it."""
     from api.camera_routes import create_camera
     entry = _ready(ip)
     room = req.room_name.strip()

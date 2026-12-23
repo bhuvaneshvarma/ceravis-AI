@@ -1,28 +1,4 @@
 #!/usr/bin/env python3
-"""
-Removing the care recipient from the device (maintenance/recipient_reset.py).
-
-Covered:
-  every place the recipient's data lives is its OWNER's own place (no drift:
-  enrollment, events DB, snapshots, outbox, recordings, proofs — and the
-  call/wire/talk logs, rotated copies included, which are set apart);
-  nothing is erased by asking;
-  request() only leaves the marker; the erasure runs at service start:
-    the logs move under logs/earlier_recipients/<when>/ with whose they
-    were, every other part erased, the marker dropped, a second start does
-    nothing; the device's own files stay byte-identical (cameras, zones,
-    talk-back password, hotspot, local key, app-server key, reboot password,
-    recording mode);
-  sign-ins: after a removal every browser is signed out (a device is never
-    handed over to another person — only a removal frees it);
-  the routes: remove-recipient needs the code AND the app server's unassign;
-  then it clears the account at once, marks the rest, queues the restart;
-  wiring: main.py finishes a removal before the pipeline opens a file; ONE
-  removal dialog (ceravis.js), opened from the header's profile menu on every
-  page and, while Setup is open, from its header button.
-
-    python tests/test_recipient_reset.py
-"""
 from __future__ import annotations
 
 import json
@@ -79,7 +55,7 @@ put("talkback_log.jsonl.1")
 put(f"logs/{VIEWERS_LOG}")
 places = {p for part in rr.parts() for p in part.paths} | set(rr.log_files())
 owners = {
-    "enrollment": Path(settings.data_dir) / "recipients",   # a 1.1 device's leftovers
+    "enrollment": Path(settings.data_dir) / "recipients",
     "events db": Path(settings.sqlite_path),
     "snapshots": events_root(),
     "outbox spool": OutboxStore._spool_dir(),
@@ -205,7 +181,7 @@ put("recipients/160/body/crops/ref_00.jpg", b"c" * 64)
 put("recipients/160/face/embeddings.npy", b"f" * 64)
 put("recipients/160/status.json", b"{}")
 put("recipients/160/labels.json", b"{}")
-put("recipients/old/body/adaptive.npy", b"a" * 64)      # another, earlier folder
+put("recipients/old/body/adaptive.npy", b"a" * 64)
 ac.migrate_legacy_account()
 acct = json.loads((D / "account.json").read_text())
 check("account.json keeps the person, loses the user id (an old edgeId is left to its own migration)",

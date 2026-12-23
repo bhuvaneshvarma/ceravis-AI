@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""
-A snapshot of a past instant (recording/snapshot.archive_snapshot).
-
-The index times a 5 s file by the clock (until the next one starts, or its last
-write); the video inside can stop short of that, jump while the camera drops,
-or still be being written (bench, 2026-12-08: 11 of 30 LIVING ROOM and 8 of 30
-LOUNGE files). An instant in such a hole used to come back as 404 "no footage"
-carrying ffmpeg's warnings. Now:
-
-  1. a frame at the instant: that frame, its time = the instant;
-  2. a hole: the nearest real frame (this file's last, or the next file's
-     first) at most 2 s away, with ITS time (the route's deltaMs);
-  3. nothing near: 404 "no picture recorded at that instant";
-  4. nothing recorded: "no footage recorded at that instant";
-  5. never ffmpeg's text in the answer; no ffmpeg: a fixed sentence.
-
-ffmpeg and ffprobe are stood in for (a file = seconds of video it holds).
-
-    python tests/test_archive_snapshot.py
-"""
 from __future__ import annotations
 
 import subprocess
@@ -46,7 +26,7 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 T0 = datetime(2026, 12, 8, 15, 24, 47).astimezone()
-VIDEO: dict[str, float] = {}        # file name -> seconds of video it really holds
+VIDEO: dict[str, float] = {}
 SEGS: list[Segment] = []
 NOISE = b"[h264 @ 0xaaaaf8bd0fe0] SEI type 764 size 272 truncated at 256"
 ffmpeg_missing = False
@@ -59,8 +39,6 @@ def segment(name: str, start_s: float, claimed: float, video: float) -> Segment:
 
 
 def fake_run(cmd, **kw):
-    """ffprobe: the seconds a file holds. ffmpeg: one 'frame' when the offset
-    lies inside them, else nothing (exit 0) and the camera's warnings."""
     if ffmpeg_missing:
         raise FileNotFoundError(cmd[0])
     name = cmd[cmd.index("-i") + 1] if "-i" in cmd else cmd[-1]
@@ -81,7 +59,6 @@ CAM = SimpleNamespace(camera_id="LIVING_ROOM", camera_name="LIVING ROOM")
 
 
 def shot(at_s: float):
-    """(Snap, None) or (None, the refusal's sentence) for T0 + at_s."""
     asked.clear()
     try:
         return snapshot.archive_snapshot(CAM, T0 + timedelta(seconds=at_s)), None
@@ -93,9 +70,8 @@ def secs(snap) -> float:
     return round((snap.time - T0).total_seconds(), 3)
 
 
-# The bench's shape: files given 7.0 s by the clock, holding 6.0 s of video.
 SEGS[:] = [segment("a.ts", 0.0, 7.0, 6.0), segment("b.ts", 7.0, 7.0, 6.0),
-           segment("c.ts", 20.0, 5.0, 0.04)]          # c: the newest, still being written
+           segment("c.ts", 20.0, 5.0, 0.04)]
 
 print("\n1. a frame at the instant")
 s, why = shot(3.0)

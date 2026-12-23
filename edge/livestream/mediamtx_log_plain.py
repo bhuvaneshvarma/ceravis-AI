@@ -1,35 +1,5 @@
 from __future__ import annotations
 
-"""
-The video server's log in plain words: one line per HAPPENING, not one per
-packet (owner, 2026-12-07).
-
-MediaMTX's own log (data/mediamtx.log) stays the one record. This only reads
-it, so nothing new is written. It turns the lines into events:
-
-    camera     a camera dropped and came back, or is still away, and why: its
-               data arrived scrambled (Wi-Fi), it could not be reached
-               (unplugged, off, off the Wi-Fi), it went silent, or it refused
-               the password. Quick drops of one camera for one reason are ONE
-               event ("dropped 14 times, each time back within 6 s").
-    viewer     one live viewing: the room, from when to when, over which
-               network (the hotspot, the home network, the internet — never an
-               address), how it ended. The viewer is named when the edge let
-               them in (livestream.viewers, matched by MediaMTX's session number).
-    refused    viewing attempts turned away, grouped, and why when the edge knew
-    offline    attempts to watch a camera that was not streaming, grouped
-    slow       a reader on this device too slow for the stream (a viewer's slow
-               connection is told on its viewing)
-    recording  one recording, start to stop
-    server     the video server started or stopped
-    other      any line not understood, as it is — never hidden
-
-What is routine is counted, not shown: the device's own readers coming and going,
-the audio converter's restarts and output, settings reloads, and camera notes.
-Rooms are named by their room, never by the edge_id. Each event keeps its raw
-lines, one click away — they too without the edge_id (`without_edge_id`).
-"""
-
 import ipaddress
 import re
 from collections import Counter
@@ -47,15 +17,14 @@ _PAGE_REFUSED = re.compile(r"^\[WebRTC\] connection \S+ failed to authenticate")
 _READING = re.compile(r"is reading from path '([^']+)'")
 _PUBLISHING = re.compile(r"publishing to path '([^']+)'")
 _CANDIDATE = re.compile(r"remote candidate: (\S+)")
-_EDGE_PREFIX = re.compile(r"(?<=[\['\s/])[A-Za-z0-9_-]{16,}/")    # '<edge_id>/LOUNGE' -> 'LOUNGE'
+_EDGE_PREFIX = re.compile(r"(?<=[\['\s/])[A-Za-z0-9_-]{16,}/")
 _HOTSPOT = ipaddress.ip_network(f"{HOTSPOT_ADDRESS}/24", strict=False)
 
-BLIP_SECS = 60              # a camera back within this was a quick drop ...
-MERGE_GAP_SECS = 15 * 60    # ... merged with the next one this close: same camera, same cause
-BURST_GAP_SECS = 120        # refused / offline / slow lines this close together: one event
+BLIP_SECS = 60
+MERGE_GAP_SECS = 15 * 60
+BURST_GAP_SECS = 120
 _RAW_KEPT = 8
 
-# What made a camera drop, from MediaMTX's words: the first match wins.
 _CAUSES = (
     (re.compile(r"dial tcp|no route to host|connection refused|network is unreachable|host is down", re.I),
      "unreachable", "could not be reached (unplugged, switched off or off the Wi-Fi)"),
@@ -73,7 +42,6 @@ _WHERE = {"internet": "over the internet", "internet (relayed)": "over the inter
 
 
 def room(path: str) -> str:
-    """'<edge_id>/LIVING_ROOM', 'LIVING_ROOM-aac', 'LIVING_ROOM-ai' -> 'LIVING_ROOM'."""
     name = path.rsplit("/", 1)[-1]
     for suffix in ("-aac", "-ai"):
         if name.endswith(suffix):
@@ -82,7 +50,6 @@ def room(path: str) -> str:
 
 
 def network(candidate: str | None) -> str | None:
-    """Where a viewer is, from MediaMTX's 'srflx/udp/1.2.3.4/5678' — never the address."""
     kind, _, rest = (candidate or "").partition("/")
     if kind in ("srflx", "prflx"):
         return "internet"
@@ -94,14 +61,13 @@ def network(candidate: str | None) -> str | None:
     try:
         ip = ipaddress.ip_address(parts[1] if len(parts) > 1 else "")
     except ValueError:
-        return "local network"                       # a browser's name.local
+        return "local network"
     if ip in _HOTSPOT:
         return "hotspot"
     return "home network" if ip.is_private else "internet"
 
 
 def closed_words(reason: str) -> str:
-    """How MediaMTX ended a viewing, in plain words."""
     r = reason.lower()
     if "authentication failed" in r:
         return "refused: no valid access token"
@@ -117,7 +83,6 @@ def closed_words(reason: str) -> str:
 
 
 def span(secs: float) -> str:
-    """'5 s', '3 min 18 s', '1 h 4 min'."""
     secs = max(0, int(round(secs)))
     if secs < 60:
         return f"{secs} s"
@@ -128,13 +93,10 @@ def span(secs: float) -> str:
 
 
 def without_edge_id(line: str) -> str:
-    """A line as the screens show it: the edge_id (an address, never shown on a
-    screen) taken out of its camera paths — '<edge_id>/LOUNGE' reads 'LOUNGE'."""
     return _EDGE_PREFIX.sub("", line)
 
 
 def _clip(text: str, size: int = 160) -> str:
-    """Printable, at most `size` characters."""
     text = re.sub(r"[^\x20-\x7e]+", "…", text).strip()
     return text if len(text) <= size else text[: size - 1] + "…"
 
@@ -153,18 +115,15 @@ def _viewer_words(viewer: str | None) -> str:
 
 
 class _Reader:
-    """Reads lines oldest first and keeps what is still open (a camera away, a
-    viewing, a recording) until the line that ends it."""
-
     def __init__(self, notes: dict) -> None:
-        self.notes = notes              # MediaMTX session (8 hex) -> livestream.viewers entry
+        self.notes = notes
         self.events: list[dict] = []
         self.routine: Counter = Counter()
-        self.down: dict[tuple, dict] = {}       # (room, role) -> a camera away now
-        self.blip: dict[tuple, dict] = {}       # (room, role) -> its last quick drop
-        self.recording: dict[str, dict] = {}    # room -> a recording now
-        self.sessions: dict[str, dict] = {}     # WebRTC session -> what is known so far
-        self.readers: dict[str, str] = {}       # RTSP session -> the room it reads
+        self.down: dict[tuple, dict] = {}
+        self.blip: dict[tuple, dict] = {}
+        self.recording: dict[str, dict] = {}
+        self.sessions: dict[str, dict] = {}
+        self.readers: dict[str, str] = {}
         self.bursts: dict[tuple, dict] = {}
         self.lines = 0
         self.first = self.last = None
@@ -187,7 +146,7 @@ class _Reader:
     def feed(self, line: str) -> None:
         self.lines += 1
         m = _LINE.match(line)
-        if not m:                       # FFmpeg's own output, "Last message repeated", cut bytes
+        if not m:
             self.routine["audio converter output and camera notes"] += 1
             return
         when = datetime(*map(int, m.groups()[:6]), tzinfo=local_tz())
@@ -199,7 +158,6 @@ class _Reader:
             self._new("other", when, line, level={"ERR": "error", "WAR": "warn"}.get(level, "info"),
                       text=_clip(body))
 
-    # ---- cameras and recordings ([path …]) --------------------------------
     def _path(self, when: datetime, level: str, body: str, line: str) -> bool:
         m = _PATH.match(body)
         if not m:
@@ -236,7 +194,7 @@ class _Reader:
         if event:
             event["attempts"] += 1
             if cause != event["cause"]:
-                event["then"] = words           # why it cannot come back, when not why it dropped
+                event["then"] = words
             self._raw(event, line)
             return
         self.down[key] = self._new("camera", when, line, room=key[0], role=key[1],
@@ -244,7 +202,7 @@ class _Reader:
 
     def _camera_back(self, when: datetime, key: tuple, line: str) -> None:
         event = self.down.pop(key, None)
-        if event is None:               # an on-demand stream starting, or the first connection
+        if event is None:
             self.routine["camera connections"] += 1
             return
         event["end"] = when
@@ -264,11 +222,10 @@ class _Reader:
             return
         self.blip[key] = event
 
-    # ---- live viewers ([WebRTC] …) ------------------------------------------
     def _viewer(self, when: datetime, body: str, line: str) -> bool:
         m = _WEBRTC.match(body)
         if not m:
-            if _PAGE_REFUSED.match(body):          # the video server's own player page, no token
+            if _PAGE_REFUSED.match(body):
                 self._burst("refused", when, line, None)
                 return True
             return False
@@ -330,7 +287,6 @@ class _Reader:
             event["viewers"][note["viewer"]] += 1
         self._raw(event, *([lines] if isinstance(lines, str) else lines))
 
-    # ---- the device's own readers ([RTSP] …) and the server itself -----------
     def _reader(self, when: datetime, body: str, line: str) -> bool:
         m = _RTSP.match(body)
         if not m:
@@ -365,7 +321,6 @@ class _Reader:
         return True
 
     def _restarted(self, when: datetime) -> None:
-        """A new MediaMTX: whatever the old one had open ended with it."""
         for event in list(self.down.values()) + list(self.recording.values()):
             event["end"] = when
             event["restart"] = True
@@ -376,12 +331,11 @@ class _Reader:
         self.recording.clear()
         self.sessions.clear()
 
-    # ---- the result -----------------------------------------------------------
     def result(self, limit: int) -> dict:
         shown = [e for e in self.events if not e.get("merged")
                  and not (e["kind"] == "viewer" and not e["watched"] and e["end"] is None)]
         out = [_render(e) for e in shown]
-        out.sort(key=lambda e: (e["now"], e["ts"]), reverse=True)      # what is happening now first
+        out.sort(key=lambda e: (e["now"], e["ts"]), reverse=True)
         out = out[: max(1, limit)]
         return {"events": out,
                 "routine": dict(self.routine.most_common()),
@@ -393,7 +347,6 @@ class _Reader:
 
 
 def _render(e: dict) -> dict:
-    """An event as the monitor shows it: its sentence, its level, how long."""
     kind, end = e["kind"], e["end"]
     secs = (end - e["start"]).total_seconds() if end else None
     where = place(e.get("room")) if e.get("room") else ""
@@ -459,8 +412,6 @@ def _render(e: dict) -> dict:
 
 
 def translate(lines: list[str], limit: int = 120, notes: dict | None = None) -> dict:
-    """Raw MediaMTX lines (oldest first) -> plain events, newest first, what is
-    happening now on top. `notes`: livestream.viewers entries by session."""
     reader = _Reader(notes or {})
     for line in lines:
         if line.strip():
@@ -469,8 +420,6 @@ def translate(lines: list[str], limit: int = 120, notes: dict | None = None) -> 
 
 
 def session_end(session: str, lines: list[str]) -> tuple[str, str] | None:
-    """When and how the log says MediaMTX ended one viewing (its 8-hex number):
-    (ISO time, plain words), or None when the log does not say."""
     mark = f"[WebRTC] [session {session}] closed: "
     for line in reversed(lines):
         at = line.find(mark)

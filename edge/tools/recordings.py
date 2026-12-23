@@ -1,27 +1,5 @@
 from __future__ import annotations
 
-"""
-ceravis-recordings — inspect what the recorder ACTUALLY wrote to disk.
-
-Answers the questions you need before trusting playback:
-  * are the segment LABELS (filenames) valid, chronological, correctly spaced?
-  * are the runs/gaps what person-triggered recording should produce?
-  * how big is a segment really, and what bitrate is the camera emitting?
-  * is anything stale, malformed, or past the retention window?
-  * (--probe) what codec/resolution/fps/audio is actually inside a segment?
-
-It reads the SAME index that playback uses (recording.index), so a clean
-report here means the playlist is built from sound data — it is not a parallel
-implementation that could disagree.
-
-    python -m tools.recordings                # all cameras (run from edge/)
-    python -m tools.recordings --probe        # + ffprobe a real segment
-    python -m tools.recordings --path LIVING_ROOM-aac
-    python -m tools.recordings --json
-
-Exit code: 0 clean, 1 problems found.
-"""
-
 import argparse
 import json
 import subprocess
@@ -41,7 +19,6 @@ def _folders(only: str | None):
 
 
 def _probe(path) -> dict:
-    """Real codec/resolution/duration from the file itself (needs ffprobe)."""
     cmd = [settings.ffmpeg_binary.replace("ffmpeg", "ffprobe"),
            "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)]
     try:
@@ -75,12 +52,10 @@ def _probe(path) -> dict:
 
 
 def inspect(folder, do_probe: bool) -> dict:
-    """Everything worth knowing about one recorded path."""
     segs = ri.segments(folder.name)
     nominal = float(settings.record_segment_secs)
     problems: list[str] = []
 
-    # --- what's physically in the folder vs what the index accepted ---
     files = [f for f in folder.iterdir() if f.is_file()]
     stale = [f.name for f in files if f.suffix.lower() == ".mp4"]
     unparsed = [f.name for f in files
@@ -97,7 +72,6 @@ def inspect(folder, do_probe: bool) -> dict:
         return {"path": folder.name, "segments": 0, "problems": problems,
                 "stale_mp4": len(stale), "bad_labels": len(unparsed)}
 
-    # --- size / bitrate reality ---
     total_bytes = 0
     for s in segs:
         try:
@@ -108,19 +82,17 @@ def inspect(folder, do_probe: bool) -> dict:
     kbps = (total_bytes * 8 / total_secs / 1000) if total_secs else 0
     avg_mb = (total_bytes / len(segs)) / 1e6
 
-    # --- label sanity: chronological + correctly spaced inside a run ---
     odd_spacing = 0
     for a, b in zip(segs, segs[1:]):
         if b.starts_run:
-            continue                       # a real gap, expected
+            continue
         delta = (b.start - a.start).total_seconds()
-        if abs(delta - nominal) > 1.0:     # inside a run they must be ~nominal apart
+        if abs(delta - nominal) > 1.0:
             odd_spacing += 1
     if odd_spacing:
         problems.append(f"{odd_spacing} segment(s) unevenly spaced inside a run "
                         f"(expected ~{nominal:.0f}s apart)")
 
-    # --- retention window ---
     from common import clock
     now = clock.now()
     window_start = now - timedelta(hours=settings.record_retention_hours)
@@ -131,10 +103,6 @@ def inspect(folder, do_probe: bool) -> dict:
                         f"is not deleting (check MediaMTX recordDeleteAfter)")
 
     runs = ri.ranges(folder.name)
-    # Bitrate is the CAMERA's — we remux its main stream, we never re-encode —
-    # so this is reported, not policed. If the footprint is too big, lower the
-    # camera's own main-stream bitrate in its app; that is the only lever, and
-    # it moves live view and the AI with it.
     out = {
         "path": folder.name,
         "segments": len(segs),

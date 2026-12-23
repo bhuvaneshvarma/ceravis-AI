@@ -1,37 +1,5 @@
 from __future__ import annotations
 
-"""
-ceravis-talkback — commission and prove a camera's speaker from the device shell.
-
-The browser path (live wall -> hold Talk) is the product. This is the engineer's
-path, over SSH, with no browser, no HTTPS and no microphone.
-
-    python -m tools.talkback list                          # what is commissioned
-    python -m tools.talkback set                           # THE home password
-    python -m tools.talkback set    --camera KITCHEN       # an override for one camera
-    python -m tools.talkback test   [--camera KITCHEN]     # silent proof
-    python -m tools.talkback lines                         # the line record
-    python -m tools.talkback log    [--camera KITCHEN]     # who spoke, when, how long
-    python -m tools.talkback diagnose --camera KITCHEN --try-password
-                                                       # why auth failed
-    python -m tools.talkback tone   --camera KITCHEN       # a beep in the room
-    python -m tools.talkback duplex --camera KITCHEN       # is the room audible WHILE talking
-    python -m tools.talkback play   --camera KITCHEN --file hello.wav
-    python -m tools.talkback forget --camera KITCHEN
-
-The running service holds every camera's talk line (talkback.lines), and a camera
-has ONE speaker — so `test`, `lines`, `tone` and `play` go THROUGH the service
-(its API and the camera's /stream socket, exactly like a carer) instead of
-opening a second talk session beside it. `set`, `forget`, `list`, `log` and
-`diagnose` work on the device directly.
-
-Run from edge/. `set` prompts for the password without echoing it; pass
---password only in a script, where it lands in your shell history.
-
-Exit code: 0 success, 1 a named failure (unreachable / wrong password / busy),
-2 a usage problem — so it drops into a commissioning script unchanged.
-"""
-
 import argparse
 import asyncio
 import getpass
@@ -56,12 +24,10 @@ from talkback.mpegts import FRAME_BYTES, SAMPLE_RATE, linear_to_alaw
 from talkback.protocol import TalkbackError, attempt
 from talkback.sessions import hub
 
-SERVICE = "http://127.0.0.1:8000"         # the ceravis service (systemd: port 8000)
+SERVICE = "http://127.0.0.1:8000"
 
 
 def _api(method: str, path: str, body: dict | None = None, timeout: float = 45.0) -> dict:
-    """One call to the running service's talk-back API, authenticated like any
-    other caller. Raises SystemExit with a readable sentence on failure."""
     edge = effective_edge_id()
     url = f"{SERVICE}/api/v1/talkback{path}"
     data = None
@@ -89,8 +55,6 @@ def _api(method: str, path: str, body: dict | None = None, timeout: float = 45.0
 
 
 def _resolve_id(label: str) -> str:
-    """Accept KITCHEN, 'Kitchen Camera' or cam_1 — the same addressing the cloud
-    control endpoints use (CameraConfig.get_by_label)."""
     cam = CameraConfig().get_by_id(label) or CameraConfig().get_by_label(label)
     if cam is None:
         raise SystemExit(f"no camera called '{label}' — try: python -m tools.talkback list")
@@ -101,15 +65,13 @@ def _tone(seconds: float, freq: float = 880.0, volume: float = 0.5) -> bytes:
     n = int(SAMPLE_RATE * seconds)
     out = bytearray(n)
     for i in range(n):
-        env = min(1.0, i / 400.0, (n - i) / 400.0)      # fade so it does not click
+        env = min(1.0, i / 400.0, (n - i) / 400.0)
         out[i] = linear_to_alaw(
             int(volume * env * 32000 * math.sin(2 * math.pi * freq * i / SAMPLE_RATE)))
     return bytes(out)
 
 
 def _file_audio(path: str, volume: float) -> bytes:
-    """Any file the device's ffmpeg reads -> 8 kHz mono A-law. One short run,
-    off the audio path; the same ffmpeg the recordings already use."""
     exe = shutil.which(settings.ffmpeg_binary)
     if exe is None:
         raise SystemExit(f"{settings.ffmpeg_binary} not found on this device")
@@ -123,9 +85,6 @@ def _file_audio(path: str, volume: float) -> bytes:
 
 
 async def _speak(camera_id: str, audio: bytes, marks: dict | None = None) -> int:
-    """Play `audio` through the service exactly as a carer does: connect to the
-    camera's /stream (which claims its floor), stream 20 ms frames at real time
-    (a camera fed faster than real time drops most of it), release."""
     try:
         import websockets
     except ImportError:
@@ -149,7 +108,7 @@ async def _speak(camera_id: str, audio: bytes, marks: dict | None = None) -> int
                 await asyncio.sleep(ahead)
         if marks is not None:
             marks["end"] = loop.time()
-        await asyncio.sleep(0.6)          # let the camera drain its buffer
+        await asyncio.sleep(0.6)
         await ws.send(json.dumps({"type": "release"}))
         await ws.send(json.dumps({"type": "stop"}))
     print(f"sent {len(audio) / SAMPLE_RATE:.2f}s of audio")
@@ -161,14 +120,6 @@ def _dbfs(rms: float) -> float:
 
 
 async def _duplex(camera_id: str, seconds: float) -> int:
-    """Is the room still audible WHILE the camera's speaker plays?
-
-    Listens to the camera's own microphone exactly where every carer hears it —
-    the audio in its MediaMTX stream — before, during and after a tone played
-    through its speaker by the running service. If the level collapses while
-    the speaker plays, the CAMERA silences its microphone (half duplex in its
-    firmware); if it holds, the camera is full duplex, and a carer who still
-    hears silence while talking is being muted by their app, browser or OS."""
     if not shutil.which("ffmpeg"):
         raise SystemExit("`duplex` needs ffmpeg on this device")
     from livestream.mediamtx_client import local_rtsp_url
@@ -177,16 +128,16 @@ async def _duplex(camera_id: str, seconds: float) -> int:
         "ffmpeg", "-loglevel", "error", "-rtsp_transport", "tcp",
         "-i", local_rtsp_url(camera_id), "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
         "-f", "s16le", "-", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-    heard: list[tuple[float, float]] = []            # (arrival time, RMS of 100 ms)
+    heard: list[tuple[float, float]] = []
 
     async def listen():
         try:
             while True:
-                chunk = await proc.stdout.readexactly(SAMPLE_RATE // 5)   # 100 ms, s16le
+                chunk = await proc.stdout.readexactly(SAMPLE_RATE // 5)
                 vals = memoryview(chunk).cast("h")
                 heard.append((loop.time(), math.sqrt(sum(v * v for v in vals) / len(vals))))
         except asyncio.IncompleteReadError:
-            return                                   # the stream ended
+            return
 
     reader = asyncio.create_task(listen())
     try:
@@ -209,14 +160,11 @@ async def _duplex(camera_id: str, seconds: float) -> int:
         proc.kill()
         await proc.wait()
 
-    # The stream reaches us a little late: judge each phase away from its edges.
     def level(a, b):
         vals = [rms for t, rms in heard if a <= t <= b]
         return _dbfs(math.sqrt(sum(v * v for v in vals) / len(vals))) if vals else None
 
     before = level(marks["start"] - seconds + 0.5, marks["start"])
-    # …at BOTH edges: room audio stamped at the very end may already be after the
-    # speaker stopped (a coarse clock gives it the same timestamp as the end).
     during = level(marks["start"] + 1.0, marks["end"] - 0.2)
     after = level(marks["end"] + 1.5, marks["end"] + seconds + 1.0)
     print(f"\n  room level before : {before} dBFS\n  while talking     : {during} dBFS"
@@ -241,9 +189,6 @@ async def _duplex(camera_id: str, seconds: float) -> int:
 
 
 def _check_all(force: bool = False) -> int:
-    """Ask the service to look at every camera now, and print one line each.
-    Exit 0 only when every camera is ready, so a commissioning script can gate
-    on it."""
     if force:
         guard.reset()
     res = _api("POST", "/check")
@@ -263,8 +208,6 @@ def _check_all(force: bool = False) -> int:
 
 
 def _print_lines() -> int:
-    """The line record: how long each camera kept its talk line, and why each
-    connection ended — the measured answer to "how long does a camera hold it"."""
     h = _api("GET", "/health")
     lines = h.get("lines") or {}
     if not lines:
@@ -288,7 +231,6 @@ def _print_lines() -> int:
 
 
 def _print_log(camera_id: str | None) -> int:
-    """Who spoke into which room, when and for how long, newest first."""
     rows = audit.recent(camera_id, 50)
     if not rows:
         print("nobody has talked yet")
@@ -305,17 +247,6 @@ def _print_log(camera_id: str | None) -> int:
 
 
 def _candidates(cam, cred, cloud_password: str, email: str) -> list:
-    """Every credential the camera could plausibly mean, from what this device
-    already knows. Each is (label, username, secret).
-
-    This exists because the handshake is PROVEN correct — it is byte-for-byte
-    what pytapo and go2rtc send — so a 401 can only be the secret value, and
-    which secret a Tapo firmware wants has changed more than once. Enumerating
-    is cheap: one local TCP round-trip each, a few milliseconds on the LAN.
-
-    Nothing here is a secret we did not already hold: the stored hashes, the
-    camera's own stream credentials out of cameras.json, and whatever the
-    operator typed at the prompt."""
     def hashes(value: str) -> tuple[str, str]:
         raw = value.encode()
         return (hashlib.md5(raw).hexdigest().upper(),
@@ -339,10 +270,6 @@ def _candidates(cam, cred, cloud_password: str, email: str) -> list:
                 (f"account password as typed, username {email}", email, cloud_password),
             ]
 
-    # The camera's OWN stream account (the Tapo app's "Camera Account", what we
-    # already use for RTSP/ONVIF). Newer firmware moved some local surfaces onto
-    # it, and if it works here the whole cloud-password step disappears from
-    # commissioning — worth knowing either way.
     user = (cam.onvif_username or "").strip()
     pw = (cam.onvif_password or "").strip()
     if not (user and pw):
@@ -363,10 +290,6 @@ def _candidates(cam, cred, cloud_password: str, email: str) -> list:
 
 async def _diagnose(camera_id: str, cam, host: str, cloud_password: str,
                     email: str, force: bool = False) -> int:
-    """Answer the ONE question `test` cannot: the camera rejected us — why?
-
-    Reads the challenge the camera actually sent, then tries every credential
-    shape it could have meant. Prints labels only: no secret is ever echoed."""
     port = settings.talkback_port
     timeout = settings.talkback_timeout_secs
     status, challenge = await attempt(host, port, timeout=timeout)
@@ -387,10 +310,6 @@ async def _diagnose(camera_id: str, cam, host: str, cloud_password: str,
         print("\n  No credential stored yet - run `set` first.")
         return 1
 
-    # Every shape below is a real login attempt on the camera. On 2026-09-21 two
-    # diagnose runs were ~24 of the ~25 refused logins a camera took in one
-    # afternoon — the pattern cameras lock accounts out for. So a paused camera
-    # is not diagnosed without --force, and every refusal here is counted.
     if not force:
         guard.check(camera_id, cred, getattr(cam, "camera_name", camera_id))
     trials = _candidates(cam, cred, cloud_password, email)
@@ -471,8 +390,6 @@ def main(argv=None) -> int:
               f"on this device (TALKBACK_ENABLED), port {settings.talkback_port}")
         return 0
 
-    # No --camera: the HOME. One TP-Link account password for every camera,
-    # then a silent check of each so the technician leaves knowing the answer.
     if args.command in ("set", "test") and not args.camera:
         if args.command == "set":
             password = args.password or getpass.getpass(

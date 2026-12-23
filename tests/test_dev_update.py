@@ -1,18 +1,3 @@
-"""
-setup/dev_update.sh — pull the code, restart only what changed, never the edge_id, keys or units.
-
-Runs the real script with bash and git: a scratch "origin" and a clone of it (the
-bench), stand-ins for sudo and curl that record what they were asked to do.
-
-1. pages only (edge/static): pulled, nothing restarted
-2. app code: pulled, ceravis restarted — and nothing else (no edge_id, no
-   units, no apt)
-3. units / setup files: named for the full upgrade, not applied
-4. --dry-run changes nothing; already up to date says so
-5. it updates bench_ceravis2.0 only: on any other branch it does nothing
-
-    python tests/test_dev_update.py
-"""
 from __future__ import annotations
 
 import os
@@ -33,7 +18,6 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 def find_bash():
-    """A real bash. On Windows the `bash` on PATH is usually WSL's launcher, so take Git's."""
     if os.name != "nt":
         return shutil.which("bash")
     git = shutil.which("git")
@@ -58,7 +42,6 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
     tmp = pathlib.Path(scratch)
     (tmp / "gitconfig").write_text("")
     env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"),
-           # no background `git gc`/maintenance: a detached child would hold the pipe open
            "GIT_CONFIG_COUNT": "3", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "false",
            "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0",
            "GIT_CONFIG_KEY_2": "maintenance.auto", "GIT_CONFIG_VALUE_2": "false",
@@ -71,11 +54,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         return subprocess.run(["git", *args], cwd=cwd, env=env, check=True,
                               capture_output=True, text=True).stdout
 
-    # sudo and curl stand-ins: record every privileged command; the app "answers".
     write(stubs / "sudo", f'#!/bin/sh\necho "sudo $*" >> "{calls.as_posix()}"\n')
     write(stubs / "curl", '#!/bin/sh\necho \'{"version":"1.3.0","code":{"commit":"abc1234"}}\'\n')
-    # The stand-ins go first INSIDE bash: Git for Windows' bash puts its own
-    # /mingw64/bin (a real curl) ahead of the PATH it is given.
     run_env = {**env, "STUBS": str(stubs)}
     STUBBED = ('S="$STUBS"; command -v cygpath >/dev/null && S="$(cygpath -u "$STUBS")"; '
                'PATH="$S:$PATH" exec bash setup/dev_update.sh "$@"')
@@ -100,7 +80,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
     def update(*args) -> tuple[str, str]:
         calls.write_text("")
         log = tmp / "out.txt"
-        with open(log, "w") as fh:          # a file, not a pipe: no child can hold it open
+        with open(log, "w") as fh:
             subprocess.run([BASH, "-c", STUBBED, "dev_update", *args], cwd=bench, env=run_env,
                            stdout=fh, stderr=subprocess.STDOUT, timeout=60)
         return log.read_text(), calls.read_text()

@@ -1,51 +1,4 @@
 #!/usr/bin/env python3
-"""
-3A — access tokens for the cloud's actions on this device (api/control_auth).
-
-Tokens here are built by THIS test from the written rule (JWT, HS256, key =
-HMAC-SHA256(device key, "ceravis-access-v1")) — not by the edge's own code — so
-the edge is held to the rule the app server will implement.
-
-  1. the token rule: a valid token opens its action on this device; a wrong
-     signature, another algorithm ("none" too), an expired or too-long token,
-     another device, another action, another camera, a used one-time token,
-     a device with no key or a renewed key — each refused;
-  2. where a token travels: Authorization: Bearer, else ?access_token=;
-  3. the switch ACCESS_TOKENS (every action but live video): off = the edge_id
-     alone as before; optional = a token when sent must be valid, none still
-     works; required = no token, no action (the device's own signed-in console
-     counts); the address check comes first; refusals say one fixed sentence;
-     every way in is counted;
-  4. live video: MediaMTX's hook — its own RTSP readers and API pass, outside
-     publishing / playback never, HLS never (live is WebRTC only); a WebRTC
-     viewer ALWAYS needs a live token, whatever ACCESS_TOKENS says; the
-     console's own live token; the hook reachable from the device itself only;
-     mediamtx.yml always asks the hook;
-  5. the routes: PTZ and talk-back refuse a bad token with the right answer; PTZ takes a token
-     always (3c): move and revert of its camera, reusable until exp, 1 min;
-     the timeline, the snapshot, camera control and playback take one always
-     (3d): ONE call per token, 1 min (playback's sessions:
-     tests/test_playback_sessions.py);
-  6. a refusal repeated within a minute is counted every time, logged once;
-  7. the app server's stream token (two parts: base64url(payload) "." hex
-     HMAC-SHA256(device key, part 1)): live video opens with it, by Bearer or
-     link, its camera only; a changed payload, another key, a seal over the
-     JSON instead of part 1, a short seal, another device, expired — refused;
-  8. a token is good until its exp and never from that second on (no grace),
-     for both forms; a live token starts ONE stream (MediaMTX's hook refuses
-     it as used the second time); a one-time token's jti is forgotten once it
-     has expired;
-  9. the snapshot's answer is signed — Base64(HMAC-SHA256(device key,
-     Base64(body + the token's iat))), checked by this test's own code —
-     through FastAPI itself: every answer after the token was accepted (a 404
-     too), never a refusal, never the console's; the timeline's and camera
-     control's never (owner, 2026-12-07/08), their tokens still used once.
-     The iat is the one INSIDE the request's token: an X-Ceravis-Timestamp
-     header (another second, or with milliseconds) changes nothing, and the
-     worked example given to the app server is pinned (owner, 2026-12-08).
-
-    python tests/test_access_tokens.py
-"""
 from __future__ import annotations
 
 import asyncio
@@ -83,7 +36,7 @@ def check(label: str, ok: bool, detail: str = "") -> None:
         FAILURES.append(label)
 
 
-DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"   # dummy
+DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"
 EDGE = "EXAMPLE-edge-id-not-a-real-one"
 ME = identity().name
 settings.edge_id = EDGE
@@ -96,7 +49,6 @@ def b64(data: bytes) -> str:
 
 
 def token(claims: dict | None = None, *, key: str = DEVICE_KEY, alg: str = "HS256", **over) -> str:
-    """A token as the app server makes it, from the written rule."""
     now = int(time.time())
     body = {"aud": ME, "act": "playback", "iat": now, "exp": now + 60, "sub": "carer-7"}
     body.update(claims or {})
@@ -116,7 +68,6 @@ def refused(fn) -> str | None:
     return None
 
 
-# --------------------------------------------------------------------------
 print("\n1. the token rule")
 check("a valid playback token opens playback on this device",
       ca.verify_token(token(), "playback")["sub"] == "carer-7")
@@ -174,7 +125,6 @@ check("a token the edge signs is one the RULE accepts (checked by this test's ow
       and sig == b64(hmac.new(rule_key, f"{head}.{pay}".encode(), hashlib.sha256).digest()))
 
 
-# --------------------------------------------------------------------------
 print("\n2. where a token travels")
 
 
@@ -200,7 +150,6 @@ check("a Basic header is not a token; nothing sent = None",
       and ca.token_of(scope()) is None)
 
 
-# --------------------------------------------------------------------------
 print("\n3. the switch")
 
 
@@ -306,7 +255,6 @@ print("\n3d. timeline, snapshot, camera control, playback: a token always, ONE c
 
 
 def one(action, cam=None, life=60, **over):
-    """A fresh one-call token for `action` (its own jti)."""
     now = int(time.time())
     return token(act=action, cam=cam, iat=now, exp=now + life, jti=secrets.token_hex(16), **over)
 
@@ -343,13 +291,11 @@ check("a snapshot or control token for another camera does not open this one",
       == (401, ca.TOKEN_REFUSED))
 
 
-# --------------------------------------------------------------------------
 print("\n4. live video: MediaMTX's hook")
 D = ca.media_decision
 
 
 def live_token(**over) -> str:
-    """A fresh live token: a live token starts ONE stream (its own jti)."""
     return token(act="live", cam="LIVING_ROOM", jti=secrets.token_hex(16), **over)
 
 
@@ -446,8 +392,6 @@ check("the console's live token needs the console's sign-in: without it 403, nev
       "'sign in' 401",
       gate("/api/v1/media/token", client="192.168.0.50") == 200 and unsigned == 403, str(unsigned))
 
-# The console's live token: a signed-in console only, on every device — the
-# bench's trusted laptop (LIVE_TRUSTED_MACS) is gone (owner, 2026-12-14).
 import ipaddress                                                     # noqa: E402
 from api import auth as auth_mod                                     # noqa: E402
 _saved = auth_mod._subnets
@@ -489,7 +433,6 @@ check("mediamtx.yml asks the hook about every viewer, also with ACCESS_TOKENS of
       and {"- action: api", "- action: metrics", "- action: pprof"} <= set(lines), str(lines))
 
 
-# --------------------------------------------------------------------------
 print("\n5. the routes")
 from api import camera_routes, recording_routes, talkback_routes   # noqa: E402
 
@@ -558,7 +501,6 @@ check("the talk log never keeps the access token, not even a part of it; the edg
       json.dumps(entry["request"]["query"]))
 
 
-# --------------------------------------------------------------------------
 print("\n6. refusals: counted every time, logged once a minute")
 import logging                                                       # noqa: E402
 
@@ -586,12 +528,10 @@ check("a viewer without a token, retrying: every try counted, logged once a minu
       str(said.lines))
 
 
-# --------------------------------------------------------------------------
 print("\n7. the app server's stream token (two parts)")
 
 
 def stream(claims: dict | None = None, *, key: str = DEVICE_KEY, **over) -> str:
-    """A stream token as the app server makes it (owner, 2026-12-04)."""
     now = int(time.time())
     body = {"aud": ME, "act": "live", "cam": "LIVING_ROOM", "iat": now, "exp": now + 60,
             "jti": secrets.token_hex(16), "sub": "u-5e4baf"}
@@ -667,9 +607,8 @@ check("the three-part token still works beside it",
       ca.verify_token(token(act="live", cam="LIVING_ROOM"), "live", "LIVING_ROOM") is not None)
 
 
-# --------------------------------------------------------------------------
 print("\n7b. what a refused token said: the device's log and the talk log (owner, 2026-12-08)")
-live_for_talk = stream(cam="LOUNGE")                      # the app's case: a LIVE token on the talk socket
+live_for_talk = stream(cam="LOUNGE")
 facts = ca.token_facts(live_for_talk)
 check("token_facts: what the token asks for — act, cam, sub — and nothing else (owner, 2026-12-08)",
       facts == {"act": "live", "cam": "LOUNGE", "sub": "u-5e4baf"}, json.dumps(facts))
@@ -718,7 +657,6 @@ entry = audit.Session("LOUNGE", {}, holder="h", user_agent="", name="", user_id=
 check("the talk log keeps the caller's web origin (printable, bounded)",
       entry["request"]["origin"] == "https://app.example", entry["request"]["origin"])
 
-# The two refusals by their plain names (owner, 2026-12-08), in the device's log and the talk log.
 said = Lines()
 ca.logger.addHandler(said)
 ca._last_logged.clear()
@@ -741,9 +679,6 @@ check("a token past its exp: 'expired (past its exp)' — the talk log and the l
       old_log.note["why"] == ca.EXPIRED == "expired (past its exp)"
       and any(ca.EXPIRED in x for x in said.lines), f"{old_log.note} {said.lines}")
 
-# uvicorn writes a call's link whole (its access line; a socket's accept line): the
-# token is hidden there too. The filter is taken from main.py's own source (importing
-# main would pull the whole AI stack in).
 import ast                                                          # noqa: E402
 import logging as _logging                                          # noqa: E402
 import re                                                           # noqa: E402
@@ -770,15 +705,13 @@ check("...and the polling filter still reads its arguments (method, status) afte
       http_rec.args[1] == "GET" and http_rec.args[4] == 401)
 
 
-# --------------------------------------------------------------------------
 print("\n8. a token is good until its exp, never from that second on; a live one starts ONE stream"
       " (owner, 2026-12-04)")
-T = 1796362460                                   # 2026-12-04 11:04:20 IST: Java's sample iat
+T = 1796362460
 _real_now = ceravis_api._now
 
 
 def at(when: float, fn):
-    """fn() with this device's (server-corrected) clock pinned at `when`."""
     ceravis_api._now = lambda: when
     try:
         return fn()
@@ -824,7 +757,6 @@ check("a one-time talk token: once before exp; at exp refused as expired, and it
       and "j-exp" not in ca._used)
 
 
-# --------------------------------------------------------------------------
 print("\n9. the signed answer: the snapshot — not the timeline, not camera control (owner, 2026-12-07/08)")
 import types                                                         # noqa: E402
 from datetime import timedelta                                       # noqa: E402
@@ -836,13 +768,11 @@ from recording.snapshot import SnapshotError                         # noqa: E40
 
 
 def rule(body: bytes, iat: int, key: str = DEVICE_KEY) -> str:
-    """The written rule, by this test's own code: Base64( HMAC-SHA256( device
-    key as its text, Base64( body + iat ) ) )."""
     message = base64.b64encode(body + str(iat).encode("ascii"))
     return base64.b64encode(hmac.new(key.encode(), message, hashlib.sha256).digest()).decode()
 
 
-IAT = 1796641200                                  # 2026-12-07 16:30:00 IST: the doc's samples
+IAT = 1796641200
 CONTROL_BODY = b'{"status":"restarted","action":"restart","camera_id":"LOUNGE","cameraLabel":"LOUNGE"}'
 SNAPSHOT_BODY = (b'{"cameraId":"LOUNGE","label":"LOUNGE","source":"recording","timestamp":"2026-12-07T08:28:00+05:30",'
                  b'"requestedTimestamp":"2026-12-07T08:28:00+05:30","deltaMs":0,"format":"jpeg","width":2560,'
@@ -851,8 +781,6 @@ check("the rule's known answer (dummy key, iat 1796641200) — the edge signs th
       rule(SNAPSHOT_BODY, IAT) == "HP3J7LokkY4WGhqkEXfJzugRDUqtOUxhZmDH4qvLCf4="
       and ca.reply_signature(SNAPSHOT_BODY, IAT) == rule(SNAPSHOT_BODY, IAT))
 
-# The routes' own surroundings, stood in for: one camera (LOUNGE) with one
-# stretch of footage, a live frame, a camera that restarts.
 LOUNGE = types.SimpleNamespace(camera_id="LOUNGE", camera_name="LOUNGE")
 
 
@@ -886,8 +814,6 @@ app.include_router(camera_routes.router)
 
 def call(method: str, path: str, *, bearer: str | None = None, cookie: str | None = None,
          query: str = "", body: dict | None = None, headers: dict | None = None) -> dict:
-    """One request through FastAPI itself (routing, parameters, its exception
-    handling): status, headers, body bytes."""
     raw = json.dumps(body).encode() if body is not None else b""
     sent = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
     if body is not None:
@@ -969,10 +895,6 @@ r = call("GET", "/api/v1/recordings/LOUNGE/snapshot", bearer=one("snapshot", "LI
 check("a snapshot token for another camera: 401, unsigned",
       r["status"] == 401 and SIG not in r["headers"])
 
-# The app server's question (2026-12-08): which "ts" is appended? The iat INSIDE
-# the request's token, nothing else (owner). An app server's token is often made
-# a few seconds before the call; an X-Ceravis-Timestamp it sends (the call's own
-# second, or with milliseconds) is not read.
 PAST = "ts=2026-01-01T00:00:00%2B05:30"
 NO_FOOTAGE = b'{"detail":"no footage recorded at that instant"}'
 for query in ("", PAST):
@@ -986,8 +908,6 @@ for query in ("", PAST):
               r["status"] == (404 if query else 200) and signed_by_rule(r, tok)
               and all(r["headers"][SIG] != rule(r["body"], v) for v in sent.values()))
 
-# The worked example for the app server (docs, 6.2): the DUMMY key, a snapshot
-# token made at 1796641200, an instant with no footage — every value fixed.
 ex = stream(act="snapshot", cam="LOUNGE", iat=IAT, exp=IAT + 60, jti="0f1e2d3c4b5a69788796a5b4c3d2e1f0")
 r = at(IAT + 1, lambda: call("GET", "/api/v1/recordings/LOUNGE/snapshot", bearer=ex, query=PAST,
                              headers={"X-Ceravis-Timestamp": f"{IAT + 1}.250"}))

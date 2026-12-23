@@ -1,26 +1,5 @@
 from __future__ import annotations
 
-"""
-ceravis-camera — what a camera CLAIMS versus what it actually sends.
-
-Every label in this system has lied at least once. ONVIF's ver10 encoder schema
-has no H.265 element, so an HEVC camera can only report "H264"; the same camera
-reported H264Profile "Main" on a stream ffprobe read as "High". Those lies are
-not cosmetic — an H.265 profile is a black screen in every browser and
-recordings nobody can play back, and it looks perfectly healthy from every other
-angle.
-
-So this asks the camera, then reads its bitstream, and puts the two side by
-side. Use it when a stream will not play and you need to know WHY, per profile,
-before changing anything.
-
-    python -m tools.camera --host 192.168.0.250 -u tapo260 -p 'secret'
-    python -m tools.camera --camera LIVING_ROOM        # a registered camera
-    python -m tools.camera --camera LIVING_ROOM --json
-
-Exit code: 0 when the recommended profile is playable, 1 when it is not.
-"""
-
 import argparse
 import json
 import sys
@@ -32,16 +11,12 @@ from onvif.soap import OnvifError
 
 
 def _rows(result: dict) -> list[dict]:
-    """One row per profile: the claim, the evidence, and the verdict."""
     rec = (result.get("recommended") or {}).get("token")
     rows = []
     for p in result.get("profiles", []):
         claimed = (p.get("encoding") or "").upper()
         observed = (p.get("observed_codec") or "").upper()
-        # ffprobe says "hevc"; the rest of the system says H265. One name.
         observed = "H265" if observed in ("HEVC", "H265") else observed
-        # Profile.codec already normalises hevc -> H265 and prefers the observed
-        # value; probe() puts it on the dict as `codec`.
         effective = (p.get("codec") or claimed).upper()
         rows.append({
             "token": p.get("token"),
@@ -115,7 +90,6 @@ def main() -> int:
         user, pw = cam.onvif_username or "", cam.onvif_password or ""
         if not xaddr:
             print(f"{args.camera} has no ONVIF endpoint (added manually).")
-            # Still worth reading the stream it is actually configured on.
             seen = observe_stream(cam.rtsp_url)
             print(json.dumps(seen, indent=2) if args.json else f"  wire: {seen}")
             return 0 if (seen or {}).get("codec") == "h264" else 1

@@ -1,19 +1,3 @@
-"""
-SYSTEM problems (rules/system_rule.py, plan 1E) — the device says when it
-can no longer see.
-
-  1. A healthy camera raises nothing.
-  2. A camera with no picture raises ONE system_alert after system_blind_secs,
-     never a second, and ONE system_restored when the picture is back.
-  3. A blank / covered picture (black, flat grey) is the same.
-  4. An AI that stops analysing while the cameras deliver raises one; a switched
-     off AI is not "stalled", and switching off mid-stall is not "analysing
-     again".
-  5. The texts; system_alerts_enabled off = nothing; never sent to the app
-     server, only written to the service log and logs/system.jsonl.
-
-Run:  PYTHONPATH=edge python tests/test_system_rule.py
-"""
 import sys
 import time
 from datetime import timedelta
@@ -26,7 +10,7 @@ from config.settings import settings
 import tempfile                                       # noqa: E402
 settings.data_dir = tempfile.mkdtemp(prefix="ceravis-system-")
 
-settings.system_blind_secs = 0.3                     # test scale
+settings.system_blind_secs = 0.3
 
 from alerts.alert_format import describe              # noqa: E402
 from common import ai_switch, clock                   # noqa: E402
@@ -57,7 +41,6 @@ RNG = np.random.default_rng(3)
 
 
 def room() -> np.ndarray:
-    """A real picture: blocks of colour (judgeable)."""
     f = np.zeros((360, 640, 3), np.uint8)
     for i in range(8):
         for j in range(4):
@@ -67,7 +50,7 @@ def room() -> np.ndarray:
 
 ai = {"on": True}
 system_rule.ai_switch.running = lambda: ai["on"]
-system_rule._MEASURE_EVERY_SECS = 0.0                 # judge every tick in the test
+system_rule._MEASURE_EVERY_SECS = 0.0
 
 
 def world():

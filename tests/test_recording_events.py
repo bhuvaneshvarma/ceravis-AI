@@ -1,28 +1,4 @@
 #!/usr/bin/env python3
-"""
-Prove a recording notification can never hold up an alarm again.
-
-On 2026-09-09 camera start/stop events were queued on the cloud outbox. The
-endpoint was failing, and since the outbox never drops anything, ~10 of them
-retried every 30s for 85 minutes. Delivery is synchronous on one thread, so each
-doomed attempt held the socket for the full 8s timeout — the sender was ~267%
-oversubscribed and a FALL alert raised in that window had to wait for a doomed
-request to finish before it could even be picked.
-
-The fix has two halves and this covers both:
-
-  Reporter  — recording events now go to their own best-effort reporter: one
-              thread, a BOUNDED queue that sheds the oldest, and NO retries.
-              A dead endpoint costs a few slots, never 85 minutes of retries,
-              and /api/v1/recordings/status remains the authoritative state.
-  Retired   — a device upgrading from the old build still has recordingEvent
-              rows in its queue. The sender clears them on sight instead of
-              retrying a kind it can no longer send.
-
-Pure python + sqlite; no network, no camera. Runs on the dev box:
-
-    python tests/test_recording_events.py
-"""
 from __future__ import annotations
 
 import sys
@@ -53,7 +29,6 @@ def check(label: str, cond: bool) -> None:
         FAILURES.append(label)
 
 
-# ===========================================================================
 print("1. the reporter never blocks the recorder, and never retries")
 
 from integration import recording_events                         # noqa: E402
@@ -91,7 +66,6 @@ check("a started event leaves end/seconds null",
 check("a finalized event carries the closed stretch",
       SENT[1]["segment"]["end"] is not None and SENT[1]["segment"]["seconds"] == 300.0)
 
-# THE incident condition: the endpoint is dead.
 STATE["fail"] = True
 SENT.clear()
 for i in range(5):
@@ -101,8 +75,7 @@ check("a failing endpoint delivers nothing", SENT == [])
 check("and NOTHING is left queued to retry — one attempt each, then gone",
       reporter.stats()["pending"] == 0)
 
-# The caller is the 0.5s recording tick: it must never wait on the network.
-STATE["hang"] = 1.5                      # every send now takes 1.5s
+STATE["hang"] = 1.5
 t0 = time.time()
 for i in range(10):
     reporter.queue_recording_event(f"SLOW{i}", "started", "2026-09-09T09:00:00+05:30")
@@ -111,7 +84,6 @@ check(f"handing over 10 events took {handoff * 1000:.0f}ms, not seconds",
       handoff < 0.05)
 STATE["hang"] = 0.0
 
-# Overflow is bounded by construction.
 STATE["fail"] = False
 before = reporter.stats()["dropped"]
 for i in range(recording_events._MAX_PENDING * 3):
@@ -125,7 +97,6 @@ reporter.stop()
 reporter.join(timeout=3)
 check("it shuts down cleanly", True)
 
-# ===========================================================================
 print("\n2. the outbox no longer accepts recording events at all")
 
 check("the producer is gone from the sender",
@@ -133,7 +104,6 @@ check("the producer is gone from the sender",
 check("recordingEvent is listed as a retired kind",
       "recordingEvent" in outbox_sender._RETIRED_KINDS)
 
-# ===========================================================================
 print("\n3. rows left by the OLD build clear themselves on upgrade")
 
 outbox_sender.save_alert = lambda t, m, **kw: {"alertId": 1}
@@ -144,7 +114,6 @@ store = SqliteStore(str(_TMP / "outbox.db"))
 outbox = OutboxStore(store)
 sender = OutboxSender(outbox)
 
-# Exactly what a device upgrading from the 684526c build has sitting in its DB.
 stale = [outbox.enqueue("recordingEvent",
                         {"camera_id": f"CAM{i}",
                          "status": "started", "segment": {}},
@@ -154,7 +123,7 @@ fall = sender.queue_alert("FALL", "someone fell", priority=PRIORITY_FALL)
 check("10 stale rows and a fall are queued", outbox.stats()["pending"] == 11)
 
 t0 = time.time()
-for _ in range(40):                       # drive the drainer to a standstill
+for _ in range(40):
     sender._drain_tick()
     if outbox.stats()["pending"] == 0:
         break
@@ -171,7 +140,6 @@ check("the fall alert was delivered normally alongside them",
 
 store.close()
 
-# ===========================================================================
 import shutil                                                    # noqa: E402
 shutil.rmtree(_TMP, ignore_errors=True)
 

@@ -1,34 +1,3 @@
-"""
-BoT-SORT lost-track expiry is WALL TIME, and an empty frame is still a step.
-
-  1. Missed for less than tracker_lost_secs (turned, hidden): the same id
-     comes back when they are seen again at the same spot.
-  2. Gone longer (the room stayed empty): the next person at that spot gets
-     a NEW id — the old one is never inherited.
-  3. The same holds at any detection rate: a slow (idle) rate does not keep a
-     lost track alive longer.
-  4. A box under tracker_new_track_thresh that holds its place
-     (tracker_persist_frames sightings over at least tracker_lost_secs) starts a
-     track: a person first seen already lying scores 0.45-0.6. A short gap does
-     not restart it; a box that moves never starts one; a person missed for a
-     moment is re-found by their own track; a box inside a tracked person
-     (their upper body) is that person.
-  5. Such a track counts as a person for the rules only once a skeleton has
-     been found in it — a chair or a coat never shows one.
-  6. A quick fall keeps the person's id (owner, 2026-12-14): a standing box
-     that becomes a lying one where the person stood is the same person —
-     sideways, toward the camera or away from it — but never when the lying
-     box could be one of two people, nor a box far from where they stood.
-  7. A box under the person bar (start_floor) only continues someone already
-     tracked: it never starts a track, held in place or not.
-  8. A person lost while DOWN (box well under their standing height) is
-     waited for tracker_down_lost_secs at that spot (11-29 F2: no box at all
-     for 3.5 s on the floor) — a person lost standing still only
-     tracker_lost_secs. A track held by an unsure box counts as a person only
-     while skeletons keep being found in it.
-
-Run:  PYTHONPATH=edge python tests/test_tracker_expiry.py
-"""
 import sys
 from datetime import timedelta
 
@@ -39,7 +8,7 @@ from tracking.botsort import BoTSORT
 
 failures: list[str] = []
 NOW = [1000.0]
-bs.time.monotonic = lambda: NOW[0]          # a clock the test drives
+bs.time.monotonic = lambda: NOW[0]
 
 
 def check(label: str, ok: bool, detail: str = "") -> None:
@@ -82,7 +51,7 @@ bt = tracker()
 for _ in range(5):
     tid = seen(bt)
 empty(bt, 3.0)
-seen(bt)                                     # a new track confirms on its 2nd sighting
+seen(bt)
 new = seen(bt)
 check("empty 3 s (> lost_secs), someone at the same spot: a NEW id",
       new is not None and new != tid, f"{tid} -> {new}")
@@ -91,15 +60,15 @@ print("\n3. the same at a slow (idle) detection rate")
 bt = tracker()
 for _ in range(5):
     tid = seen(bt)
-empty(bt, 3.0, dt=0.5)                       # 2 fps idle rate: only 6 steps
+empty(bt, 3.0, dt=0.5)
 seen(bt, dt=0.5)
 new = seen(bt, dt=0.5)
 check("3 s at 2 fps also expires the lost track", new is not None and new != tid,
       f"{tid} -> {new}")
 
 print("\n4. a weak box that stays in place starts a track (a person found lying)")
-WEAK = np.array([0.52], np.float32)              # stage-1 box, under new_track_thresh
-LOW = np.array([0.46], np.float32)               # stage-2 box
+WEAK = np.array([0.52], np.float32)
+LOW = np.array([0.46], np.float32)
 
 
 def step(bt, box, score, dt=0.1):
@@ -133,14 +102,14 @@ check("a weak box flickering (missing every 4th frame) still starts one, after 2
 
 bt = tracker()
 for _ in range(10):
-    step(bt, BOX, WEAK)                          # 1 s, then gone 3 s
+    step(bt, BOX, WEAK)
 for _ in range(30):
     step(bt, *EMPTY)
 back = [len(step(bt, BOX, WEAK)) for _ in range(15)]
 check("a weak box gone longer than 2 s starts counting again", max(back) == 0, f"{back}")
 
 bt = tracker()
-step(bt, *EMPTY)                                 # past the tracker's first frame
+step(bt, *EMPTY)
 strong = [step(bt, BOX, SCORE) for _ in range(3)]
 check("a strong box is unchanged: a track on its 2nd frame, not weak-born",
       [len(s) for s in strong] == [0, 1, 1] and not strong[1][0].weak_born)
@@ -154,16 +123,16 @@ check("a tracked person whose score sinks keeps one track, no second born",
 
 bt = tracker()
 ids = {t.track_id for _ in range(5) for t in step(bt, BOX, SCORE)}
-step(bt, *EMPTY)                                 # missed once: their track is LOST
-ids |= {t.track_id for _ in range(15) for t in step(bt, BOX, LOW)}   # 1.5 s of weak boxes
+step(bt, *EMPTY)
+ids |= {t.track_id for _ in range(15) for t in step(bt, BOX, LOW)}
 ids |= {t.track_id for _ in range(5) for t in step(bt, BOX, SCORE)}
 check("a person missed for a moment, then weak, is re-found by their own track",
       len(ids) == 1, f"{ids}")
 
 bt = tracker()
-step(bt, *EMPTY)                                 # past the tracker's first frame
-PERSON = np.array([[300.0, 400.0, 120.0, 360.0]], np.float32)      # full body
-UPPER = np.array([[300.0, 290.0, 100.0, 130.0]], np.float32)       # its upper body
+step(bt, *EMPTY)
+PERSON = np.array([[300.0, 400.0, 120.0, 360.0]], np.float32)
+UPPER = np.array([[300.0, 290.0, 100.0, 130.0]], np.float32)
 both = np.concatenate([PERSON, UPPER])
 counts = [len(step(bt, both, np.array([0.9, 0.52], np.float32))) for _ in range(30)]
 check("a weak box inside a tracked person (the upper body) never starts a second track",
@@ -171,8 +140,8 @@ check("a weak box inside a tracked person (the upper body) never starts a second
 
 bt = tracker()
 step(bt, *EMPTY)
-CARER = np.array([[300.0, 300.0, 120.0, 360.0]], np.float32)       # standing
-LYING = np.array([[420.0, 470.0, 300.0, 90.0]], np.float32)        # on the floor beside
+CARER = np.array([[300.0, 300.0, 120.0, 360.0]], np.float32)
+LYING = np.array([[420.0, 470.0, 300.0, 90.0]], np.float32)
 pair = np.concatenate([CARER, LYING])
 counts = [len(step(bt, pair, np.array([0.9, 0.5], np.float32))) for _ in range(25)]
 check("someone lying on the floor beside a standing carer still gets a track",
@@ -209,9 +178,9 @@ check("not a person before its skeleton, a person after; others unaffected",
       before == [1] and after == [1, 2], f"{before} -> {after}")
 
 print("\n6. a quick fall keeps the person's id")
-STAND = [300.0, 400.0, 120.0, 360.0]                 # cx, cy, w, h: feet at y=580
+STAND = [300.0, 400.0, 120.0, 360.0]
 FALLS = {
-    "sideways": [420.0, 540.0, 340.0, 90.0],        # lying to the right, feet where they stood
+    "sideways": [420.0, 540.0, 340.0, 90.0],
     "toward the camera": [300.0, 640.0, 160.0, 150.0],
     "away from the camera": [300.0, 500.0, 140.0, 150.0],
 }
@@ -248,7 +217,7 @@ check("a lying box the detector is unsure of (0.3) still continues the person",
 stood, after, bt = fall_ids([900.0, 560.0, 300.0, 90.0])
 check("a lying box far from where they stood is not them",
       not (after & stood) or len(after) > 1, f"{stood} -> {after}")
-NEXT = [440.0, 400.0, 120.0, 360.0]                  # a second person standing beside
+NEXT = [440.0, 400.0, 120.0, 360.0]
 bt = BoTSORT(track_high_thresh=0.5, track_low_thresh=0.1, new_track_thresh=0.6,
              match_thresh=0.8, lost_secs=2.0)
 for _ in range(10):
@@ -256,7 +225,7 @@ for _ in range(10):
     bt.update(np.array([STAND, NEXT], np.float32), np.array([0.9, 0.9], np.float32))
 stood = {t.track_id for t in bt.tracked_stracks}
 after = set()
-for _ in range(6):                                   # both missed; one body on the floor between
+for _ in range(6):
     NOW[0] += 0.1
     after |= {t.track_id for t in bt.update(np.array([[370.0, 540.0, 300.0, 90.0]], np.float32),
                                             np.array([0.9], np.float32), start_floor=0.45)}
@@ -267,7 +236,7 @@ check("a body on the floor within reach of two people is given to neither",
 print("\n7. a box under the person bar continues a person, never starts one")
 bt = tracker()
 ids = set()
-for _ in range(40):                                 # 4 s of a chair at 0.3, held in place
+for _ in range(40):
     NOW[0] += 0.1
     ids |= {t.track_id for t in bt.update(BOX, np.array([0.3], np.float32), start_floor=0.45)}
 check("an unsure box held still for 4 s never becomes a person", not ids, f"{ids}")
@@ -301,7 +270,7 @@ def lost_then_back(boxes_before, gap, back):
     return before, ids
 
 
-DOWN = [300.0, 540.0, 260.0, 90.0]                    # on the floor where they stood
+DOWN = [300.0, 540.0, 260.0, 90.0]
 fell = [STAND] * 20 + [[300.0, 470.0, 160.0, 220.0], DOWN, DOWN]
 before, ids = lost_then_back(fell, 3.5, DOWN)
 check("on the floor, unseen 3.5 s, found again unsure: the same person", ids == before,

@@ -1,16 +1,3 @@
-"""The device's own logs: one JSON object per line, in one folder, one rule.
-
-    <data dir>/logs/incoming.jsonl   every request INTO the device
-
-Every log here rotates the same way and never fills the disk: past
-`max_bytes` the file becomes `.1`, `.1` becomes `.2` … and the oldest beyond
-`backups` is deleted. What every field means: edge/LOGS.md. (health, events
-and fleet.jsonl were the fleet agent's, removed 2026-11-23; old copies on a
-device are left as they are.)
-
-Standard library only. Writing never raises: a full or read-only disk must
-never cost the device its real work.
-"""
 from __future__ import annotations
 
 import json
@@ -27,28 +14,23 @@ LOG_FOLDER = "logs"
 
 
 def log_dir(data_dir) -> Path:
-    """The ONE folder of the device's own logs, inside its data folder."""
     return Path(data_dir) / LOG_FOLDER
 
 
 def now_iso() -> str:
-    """Device-local time with its offset — the edge's one clock (common/clock)."""
     return clock.now().isoformat(timespec="milliseconds")
 
 
 class Logbook:
-    """An append-only JSON-lines file with size-based rotation."""
-
     def __init__(self, path, max_bytes: int, backups: int) -> None:
         self.path = Path(path)
         self.max_bytes = max_bytes
         self.backups = backups
         self._lock = threading.Lock()
-        self._failed = False                 # a write failure is logged once, not every line
-        self._started = False                # first write of this process: end a cut line
+        self._failed = False
+        self._started = False
 
     def write(self, record: dict) -> None:
-        """Append one record, stamped with `ts` first when it has none."""
         line = json.dumps({"ts": now_iso(), **record} if "ts" not in record else record,
                           ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
         try:
@@ -68,8 +50,6 @@ class Logbook:
             self._failed = True
 
     def tail(self, lines: int) -> list[str]:
-        """The newest `lines` lines, oldest first, across the rotated files. Reads
-        only the end of each file, so a full 25 MB log costs a few kilobytes."""
         out: list[str] = []
         for path in [self.path] + [self._numbered(n) for n in range(1, self.backups + 1)]:
             if len(out) >= lines:
@@ -78,7 +58,6 @@ class Logbook:
         return out
 
     def version(self) -> str | None:
-        """Changes whenever the log is written: its size and modification time."""
         try:
             st = self.path.stat()
         except OSError:
@@ -102,8 +81,6 @@ _BLOCK = 64 * 1024
 
 
 def _after_cut_line(path: Path) -> str:
-    """A newline when the file ends mid-line (a crash during a write), so the
-    next record starts on its own line instead of being glued to the cut one."""
     try:
         with open(path, "rb") as fh:
             if fh.seek(0, os.SEEK_END) == 0:
@@ -115,7 +92,6 @@ def _after_cut_line(path: Path) -> str:
 
 
 def _last_lines(path: Path, n: int) -> list[str]:
-    """The last `n` lines of a file, read backwards in blocks from its end."""
     if n <= 0:
         return []
     try:
@@ -130,4 +106,4 @@ def _last_lines(path: Path, n: int) -> list[str]:
     except OSError:
         return []
     rows = data.decode("utf-8", errors="replace").splitlines()
-    return (rows[1:] if pos > 0 else rows)[-n:]      # a block's first line may be cut
+    return (rows[1:] if pos > 0 else rows)[-n:]

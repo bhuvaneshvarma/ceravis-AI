@@ -1,35 +1,5 @@
 from __future__ import annotations
 
-"""
-The Tapo talk-back protocol — the camera's own local speaker endpoint.
-
-This is the WHOLE protocol; there is no SDK behind it and no cloud round-trip:
-
-  1. Plain TCP to <camera>:8800. Not TLS, despite what the write-ups say, and
-     not the ONVIF port.
-  2. POST /stream with `Content-Type: multipart/mixed; boundary=--client-stream-
-     boundary--`. The camera answers 401 with a Digest challenge; we answer it
-     with a hash of the TP-Link cloud password (talkback.credentials) and the
-     socket becomes a two-way stream of multipart parts that stays open.
-  3. `{"params":{"talk":{"mode":"aec"},...},"seq":3,"type":"request"}` opens a
-     TALK session and returns its id. We deliberately never open the PREVIEW
-     session (seq 1): asking for video here would make the camera open a second
-     encoder connection for us, and the one-stream policy (MediaMTX pulls each
-     camera exactly once) is worth more than anything this socket could show us.
-  4. Audio goes back as MPEG-TS parts on that session id. Only the camera's
-     OUTBOUND media is AES-encrypted; ours is sent with `X-If-Encrypt: 0`, so
-     there is no crypto on the speaker path at all.
-
-Asyncio because its one caller is a WebSocket handler in the API process: a
-microphone is a slow trickle of 20 ms frames, and a thread parked on a blocking
-socket per talking user is the wrong shape for that.
-
-Everything that can fail here fails as TalkbackError with a sentence a support
-engineer can act on — the failure modes (wrong password, firmware without the
-talk API, someone already talking through the phone app) are indistinguishable
-at the socket level and very distinguishable to a human.
-"""
-
 import asyncio
 import hashlib
 import logging
@@ -46,28 +16,14 @@ DEFAULT_PORT = 8800
 CLIENT_BOUNDARY = b"--client-stream-boundary--"
 DEVICE_BOUNDARY = b"--device-stream-boundary--"
 
-_MAX_HEADER_BYTES = 16 * 1024        # a header block this big is a broken peer
-_MAX_PART_BYTES = 4 * 1024 * 1024    # ditto for a part body
+_MAX_HEADER_BYTES = 16 * 1024
+_MAX_PART_BYTES = 4 * 1024 * 1024
 
-# Backpressure is measured in MILLISECONDS OF SPEECH, never in bytes, because
-# milliseconds are what it costs: every byte sitting in this socket's write
-# buffer is a word the room has not heard yet.
-#
-# TCP gives us no way to withdraw something already queued, so the only lever on
-# a backlog is to stop adding to it. Past _QUEUE_STALE_MS the newest frame is
-# dropped — the room hears a short gap instead of falling permanently further
-# behind the carer's voice. Past _QUEUE_DEAD_MS the camera has stopped reading
-# altogether, and the session is torn down so the client's reconnect can open a
-# clean socket. That reconnect IS our drop-the-oldest: a new socket has no
-# backlog, which is the only way to discard one.
 _QUEUE_STALE_MS = 400
 _QUEUE_DEAD_MS = 4000
 
 
 class TalkbackError(RuntimeError):
-    """A talk-back attempt failed. `code` is a stable, machine-readable reason;
-    str() is the sentence shown to a person."""
-
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
@@ -84,8 +40,6 @@ def _between(text: str, start: str, end: str) -> str:
 
 def digest_header(challenge: str, username: str, password: str,
                   method: str = "POST", uri: str = "/stream") -> str:
-    """RFC 7616 Digest response for the camera's challenge. Separated out so the
-    hard-to-eyeball part is directly testable."""
     realm = _between(challenge, 'realm="', '"')
     nonce = _between(challenge, 'nonce="', '"')
     qop = _between(challenge, 'qop="', '"') or "auth"
@@ -104,7 +58,6 @@ def digest_header(challenge: str, username: str, password: str,
 
 
 def parse_headers(block: str) -> tuple[str, dict[str, str]]:
-    """An HTTP head -> (status line, lower-cased headers)."""
     first, _, rest = block.partition("\r\n")
     headers = {}
     for line in rest.split("\r\n"):
@@ -115,7 +68,6 @@ def parse_headers(block: str) -> tuple[str, dict[str, str]]:
 
 
 def request_bytes(host: str, port: int, authorization: str = "") -> bytes:
-    """The one POST /stream every path here sends, with or without auth."""
     lines = [
         "POST /stream HTTP/1.1",
         f"Host: {host}:{port}",
@@ -139,14 +91,6 @@ async def _head(reader, timeout: float) -> tuple[str, dict[str, str]]:
 
 async def attempt(host: str, port: int, username: str = "", password: str = "",
                   timeout: float = 8.0) -> tuple[str, str]:
-    """ONE authentication attempt on a FRESH socket -> (status line, challenge).
-
-    With no credential it just reads the challenge; with one it reports what the
-    camera made of it. This exists for `tools.talkback diagnose`, because
-    `unauthorized` is the one failure whose cause is invisible from outside: the
-    difference between a wrong password, a firmware that wants the OTHER hash,
-    and a firmware using the published fixed account is only ever visible by
-    reading the challenge and trying each."""
     try:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(host, port, limit=_MAX_PART_BYTES), timeout)
@@ -180,12 +124,6 @@ async def attempt(host: str, port: int, username: str = "", password: str = "",
 
 
 class TapoTalkSession:
-    """One open speaker session on one camera.
-
-    Not reusable: `close()` is final. The caller (talkback.sessions) guarantees there
-    is at most one of these per camera at a time — the camera itself will accept
-    a second one and then mix two people into the room."""
-
     def __init__(self, host: str, credential, port: int = DEFAULT_PORT,
                  timeout: float = 8.0, mode: str = "aec") -> None:
         self.host = host
@@ -198,7 +136,6 @@ class TapoTalkSession:
         self.challenge = ""
         self.bytes_sent = 0
         self.opened_at = 0.0
-        # Health, reported all the way up to the carer's screen.
         self.frames_sent = 0
         self.frames_dropped = 0
         self.queued_ms = 0.0
@@ -209,15 +146,9 @@ class TapoTalkSession:
         self._muxer = AudioMuxer()
         self._drain_task: asyncio.Task | None = None
         self._closed = False
-        # Set the moment the session is over for ANY reason — we closed it, or
-        # the camera hung up (idle timeout, reboot, a second talker). Whoever
-        # keeps this session open waits on it to know when to reconnect.
         self.gone = asyncio.Event()
 
-    # -- wire helpers ------------------------------------------------------ #
-
     async def _readline_block(self) -> str:
-        """Read a CRLFCRLF-terminated header block."""
         try:
             raw = await asyncio.wait_for(
                 self._reader.readuntil(b"\r\n\r\n"), self.timeout)
@@ -252,7 +183,7 @@ class TapoTalkSession:
     async def _send_part(self, content_type: str, body: bytes) -> None:
         head = [b"--" + CLIENT_BOUNDARY, f"Content-Type: {content_type}".encode()]
         if content_type != "application/json":
-            head.append(b"X-If-Encrypt: 0")            # speaker audio is plaintext
+            head.append(b"X-If-Encrypt: 0")
             if self.session_id:
                 head.append(f"X-Session-Id: {self.session_id}".encode())
         head.append(f"Content-Length: {len(body)}".encode())
@@ -271,30 +202,17 @@ class TapoTalkSession:
         _, headers = self._parse_headers(await self._readline_block())
         return headers, await self._read_body(headers)
 
-    # -- lifecycle --------------------------------------------------------- #
-
     async def open(self) -> None:
-        """Connect, authenticate, and open the talk session. On return the
-        speaker is live and `send()` may be called."""
         t0 = time.monotonic()
         try:
             self._reader, self._writer = await asyncio.wait_for(
-                # A generous read limit: once the session is up some firmwares
-                # push their own mic stream at us in large parts, and the default
-                # 64 kB limit would turn that into a spurious protocol error.
                 asyncio.open_connection(self.host, self.port, limit=_MAX_PART_BYTES),
                 self.timeout)
-            # Nagle's algorithm exists to spare the network from small writes.
-            # This IS a stream of small writes — one 20 ms frame at a time — and
-            # coalescing them means holding a carer's voice back waiting for an
-            # ACK that has nothing to do with the room. Off, always.
             sock = self._writer.get_extra_info("socket")
             if sock is not None:
                 try:
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 except OSError:
-                    # A platform that will not take the option is not a reason
-                    # to refuse the call; it is a reason to say so once.
                     logger.debug("TCP_NODELAY refused on %s", self.host)
         except asyncio.TimeoutError:
             raise TalkbackError("unreachable",
@@ -347,8 +265,6 @@ class TapoTalkSession:
                    or _between(text, '"session_id":', ",").strip().strip('}"'))
             if sid:
                 self.session_id = sid
-                # Header-carried session ids are used from here on; the drain
-                # task keeps the camera's own chatter from filling the socket.
                 self._drain_task = asyncio.create_task(self._drain())
                 return
             logger.debug("talk handshake, unexpected part: %s", text.strip())
@@ -361,17 +277,6 @@ class TapoTalkSession:
         raise TalkbackError("timeout", "The camera never granted a speaker session.")
 
     async def _drain(self) -> None:
-        """Swallow whatever the camera sends us (notifications, its own mic
-        stream if the firmware volunteers it). We want none of it — but an unread
-        socket fills its buffer and the camera then stops reading OURS, which
-        shows up as audio that plays for a few seconds and dies.
-
-        An EMPTY read is the camera hanging up, and it must end this loop. At end
-        of stream `read()` returns b"" at once, forever, without ever yielding to
-        the event loop — so a loop that only checked `_closed` spun at ~1.7 M
-        reads a second and starved every other task in the process: the whole
-        edge API froze, and nothing could run to set `_closed` and stop it
-        (reproduced 2026-09-22 before this fix)."""
         try:
             while not self._closed:
                 if not await self._reader.read(65536):
@@ -385,35 +290,21 @@ class TapoTalkSession:
 
     @property
     def alive(self) -> bool:
-        """Open, and the camera has not hung up."""
         return bool(self.session_id) and not self._closed and not self.gone.is_set()
 
     async def start_audio(self) -> None:
-        """Send the PAT/PMT. Separate from open() so a caller can verify the
-        session without making a sound (see talkback.lines)."""
         await self._send_part("audio/mp2t", self._muxer.header())
 
     def _queued_ms(self, per_frame: int) -> float:
-        """How much speech is already waiting in the socket, in milliseconds."""
         transport = self._writer.transport if self._writer else None
         if transport is None or per_frame <= 0:
             return 0.0
         try:
             return transport.get_write_buffer_size() * FRAME_MS / per_frame
         except Exception:
-            # Not every transport exposes its buffer. Reporting "empty" is the
-            # safe answer: it costs us the drop policy, never correctness.
             return 0.0
 
     async def send(self, alaw: bytes) -> None:
-        """Push one chunk of 8 kHz mono A-law at the speaker.
-
-        Deliberately does NOT await drain(). A drain per frame makes the handler
-        wait on the camera's flow control every 20 ms, which turns one slow
-        camera into a stalled carer — and the 8 s ceiling it needed meant a dead
-        camera could park a live microphone for eight seconds before admitting
-        it. The write buffer is bounded here instead, in milliseconds of speech,
-        so backpressure is measured rather than waited on."""
         if self._closed or self.gone.is_set():
             raise TalkbackError("closed", "The speaker session is closed.")
         payload = self._muxer.frame(alaw)
@@ -433,8 +324,6 @@ class TapoTalkSession:
         if queued >= _QUEUE_DEAD_MS:
             raise TalkbackError("stalled", "The camera stopped accepting audio.")
         if queued >= _QUEUE_STALE_MS:
-            # Everything queued ahead of this frame is already late. Adding to it
-            # would put the carer further behind with every word they say.
             self.frames_dropped += 1
             return
 
@@ -446,7 +335,6 @@ class TapoTalkSession:
         self.frames_sent += 1
 
     def health(self) -> dict:
-        """What this session is costing, for the carer's screen and the fleet."""
         return {
             "frames_sent": self.frames_sent,
             "frames_dropped": self.frames_dropped,

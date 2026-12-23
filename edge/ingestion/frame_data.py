@@ -9,18 +9,6 @@ import numpy as np
 
 @dataclass(slots=True)
 class FrameData:
-    """
-    The latest frame of one camera.
-
-    `image` is the picture as the reader delivered it: from the hardware
-    decoder, 4-channel BGRx straight out of the GPU's colour converter (no CPU
-    colour pass over the whole frame); from a software fallback, BGR. The hot
-    paths — detection and pose (letterbox resizes it first), the person crops
-    (common.crops) — read `image` and take three channels of only what they
-    use. `frame` is the whole picture as BGR, converted on first use and kept,
-    for the occasional whole-frame reader (snapshots, stills, the proof frame).
-    """
-
     camera_id: str
 
     image: np.ndarray

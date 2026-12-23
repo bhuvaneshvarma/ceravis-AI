@@ -1,30 +1,4 @@
 #!/usr/bin/env python3
-"""
-3A — recorded-video playback sessions (recording/playback_sessions, the
-recordings routes), through FastAPI itself, over real files on disk.
-
-Tokens here are built by THIS test from the written rule (JWT, HS256, key =
-HMAC-SHA256(device key, "ceravis-access-v1")), not by the edge's own code.
-
-  1. opening: no ticket, a bad one, one for another camera or action -> 401,
-     whatever ACCESS_TOKENS says; a good ticket -> a one-line pointer playlist
-     (BANDWIDTH, a relative session link with a 43-character key, no edge_id,
-     no ticket); the same ticket again -> 401; the device's own signed-in
-     console opens one without a ticket;
-  2. the session: its playlist (relative segment links with nothing added, an
-     ETag and 304) and its pieces open with the key alone; another camera, a
-     made-up key, a malformed key -> one 401 sentence; a bad piece name -> 404;
-  3. its end: 5 minutes unused, 4 hours at most, the service stopping, too
-     many open (the longest unused closes) -> 401 from then on;
-  4. the record: logs/playback.jsonl gets one "played" line per playback (who,
-     camera, pieces, bytes, why it ended) and one "refused" line per refused
-     opening; the key is in no log (the playback log, incoming.jsonl,
-     uvicorn's lines);
-  5. the old ways are gone: /{camera}/segment/{file} by edge_id is no route;
-     the recording status list keeps ACCESS_TOKENS (its own action).
-
-    python tests/test_playback_sessions.py
-"""
 from __future__ import annotations
 
 import asyncio
@@ -65,7 +39,7 @@ def check(label: str, ok: bool, detail: str = "") -> None:
         FAILURES.append(label)
 
 
-DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"   # dummy
+DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"
 EDGE = "EXAMPLE-edge-id-not-a-real-one"
 ME = identity().name
 settings.edge_id = EDGE
@@ -92,7 +66,6 @@ def ticket(act="playback", cam="LIVING_ROOM", life=60, **over) -> str:
     return f"{head}.{pay}.{b64(hmac.new(k, f'{head}.{pay}'.encode(), hashlib.sha256).digest())}"
 
 
-# ---- two cameras with real recorded pieces ---------------------------------
 def record(path: str, count: int = 3, size: int = 50_000) -> list[str]:
     folder = REC / path
     folder.mkdir(parents=True, exist_ok=True)
@@ -176,7 +149,6 @@ def playback_log() -> list[dict]:
     return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
 
 
-# --------------------------------------------------------------------------
 print("\n1. opening a playback")
 for switch in ("off", "optional", "required"):
     settings.access_tokens = switch
@@ -223,7 +195,6 @@ check("a camera with no footage -> 404, and no session opened",
       open_with(ticket(cam="EMPTY"), "EMPTY")["status"] == 404 and ps.sessions.open_count() == n0)
 
 
-# --------------------------------------------------------------------------
 print("\n2. the session")
 S = f"{BASE}/LIVING_ROOM/session/{KEY}"
 r = call(f"{S}/playback.m3u8")
@@ -243,11 +214,11 @@ check("a piece opens with the key: 200, the file as recorded, private cache",
       and r["headers"].get("cache-control", "").startswith("private"), str(r["status"]))
 call(f"{S}/segment/{LIVING[1]}")
 refusals = [
-    call(f"{BASE}/LOUNGE/session/{KEY}/playback.m3u8"),            # another camera
+    call(f"{BASE}/LOUNGE/session/{KEY}/playback.m3u8"),
     call(f"{BASE}/LOUNGE/session/{KEY}/segment/{LOUNGE[0]}"),
-    call(f"{BASE}/LIVING_ROOM/session/{secrets.token_urlsafe(32)}/playback.m3u8"),   # made up
-    call(f"{BASE}/LIVING_ROOM/session/short/playback.m3u8"),       # malformed
-    call(f"{BASE}/NOWHERE/session/{KEY}/playback.m3u8"),           # unknown camera
+    call(f"{BASE}/LIVING_ROOM/session/{secrets.token_urlsafe(32)}/playback.m3u8"),
+    call(f"{BASE}/LIVING_ROOM/session/short/playback.m3u8"),
+    call(f"{BASE}/NOWHERE/session/{KEY}/playback.m3u8"),
 ]
 check("another camera, a made-up key, a malformed key, an unknown camera -> one 401 sentence",
       [x["status"] for x in refusals] == [401] * 5
@@ -261,7 +232,6 @@ check("a bad piece name -> 404, nothing outside the recordings",
       and call(f"{S}/segment/not-a-piece.ts")["status"] == 404)
 
 
-# --------------------------------------------------------------------------
 print("\n3. its end")
 sess = ps.sessions._open[KEY]
 sess.last -= ps.IDLE_SECS
@@ -278,7 +248,7 @@ check("the service stopping ends every session -> 401",
       and ps.sessions.open_count() == 0)
 keys = [key_of(open_with(ticket())) for _ in range(ps.MAX_OPEN)]
 for k in keys[1:]:
-    call(f"{BASE}/LIVING_ROOM/session/{k}/playback.m3u8")         # all used but the first
+    call(f"{BASE}/LIVING_ROOM/session/{k}/playback.m3u8")
 extra = key_of(open_with(ticket()))
 check(f"more than {ps.MAX_OPEN} open: the longest unused closes, the rest stay",
       ps.sessions.open_count() == ps.MAX_OPEN and keys[0] not in ps.sessions._open
@@ -286,7 +256,6 @@ check(f"more than {ps.MAX_OPEN} open: the longest unused closes, the rest stay",
 ps.sessions.stop()
 
 
-# --------------------------------------------------------------------------
 print("\n4. the record")
 log = playback_log()
 played = [x for x in log if x.get("event") == "played"]
@@ -366,7 +335,6 @@ check("the monitor's log answer puts the playbacks open now on top ('playing', p
 ps.sessions.stop()
 
 
-# --------------------------------------------------------------------------
 print("\n5. the old ways are gone")
 r = call(f"{BASE}/LIVING_ROOM/segment/{LIVING[0]}", query=f"edge_id={EDGE}")
 check("/{camera}/segment/{file} with the edge_id: no such route any more (404)", r["status"] == 404,

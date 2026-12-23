@@ -1,31 +1,4 @@
 #!/usr/bin/env python3
-"""
-Prove event retention expires the right things and nothing else.
-
-Event snapshots were the last unbounded writer on the data volume: one JPEG per
-event, forever. The sweep that now bounds them is only safe if it is exact —
-deleting a still that an alert still needs, or a row a snapshot still points at,
-would be worse than the disk filling slowly.
-
-Covered:
-  Window     — rows and snapshot day-folders past EVENT_RETENTION_DAYS go; the
-               ones inside it stay, untouched.
-  Both halves— the row and its file expire together, so the record is never half
-               deleted in either direction.
-  Strays     — a day folder left by a PREVIOUS device_id ages out too (that is
-               what sweeping by folder buys), and a folder whose name is not a
-               date is never touched.
-  Outbox     — a queued upload survives its source snapshot being deleted,
-               because the outbox spooled its own copy of the bytes. This is the
-               reason retention needs no coupling to the queue at all.
-  Disabled   — 0 days keeps everything, forever, as documented.
-  Wired      — the sweep actually RUNS: EventWriter, the thread that already
-               owns writing events, applies it without anything else starting.
-
-Pure python + sqlite; no cv2, no camera, no network. Runs on the dev box:
-
-    python tests/test_event_retention.py
-"""
 from __future__ import annotations
 
 import os
@@ -39,8 +12,6 @@ from pathlib import Path
 EDGE = Path(__file__).resolve().parents[1] / "edge"
 sys.path.insert(0, str(EDGE))
 
-# Scratch dirs BEFORE settings is read, so the test never touches the real data/
-# tree (events root, the spool and the db are all derived from settings).
 _TMP = Path(tempfile.mkdtemp(prefix="ceravis-events-"))
 os.environ["DATA_DIR"] = str(_TMP)
 os.environ["EVENTS_DIR"] = str(_TMP / "events")
@@ -66,7 +37,6 @@ def check(label: str, cond: bool) -> None:
 
 
 def snapshot(device: str, days_ago: int, event_id: str) -> Path:
-    """Write a stand-in JPEG exactly where EventEnricher would have."""
     day = (clock.now() - timedelta(days=days_ago)).strftime("%Y-%m-%d")
     f = event_snapshots.events_root() / device / day / f"{event_id}.jpg"
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +55,6 @@ store = SqliteStore(settings.sqlite_path)
 events = EventStore(store)
 dev = settings.device_id
 
-# --------------------------------------------------------------------------
 print("\n1. a record older than the window is expired, both halves")
 old_file = snapshot(dev, 30, "old-1")
 fresh_file = snapshot(dev, 1, "fresh-1")
@@ -102,9 +71,8 @@ check("the recent row is still there",
       events.snapshot_path("fresh-1") is not None)
 check("the recent snapshot file is still there", fresh_file.exists())
 
-# --------------------------------------------------------------------------
 print("\n3. strays age out, unreadable names never do")
-stale_dev = snapshot("edge-PREVIOUS-ID", 20, "orphan-1")   # no row ever existed
+stale_dev = snapshot("edge-PREVIOUS-ID", 20, "orphan-1")
 junk = event_snapshots.events_root() / dev / "not-a-date"
 junk.mkdir(parents=True, exist_ok=True)
 (junk / "keep.jpg").write_bytes(b"\xff\xd8\xff")
@@ -116,10 +84,7 @@ check("its emptied device folder is cleaned up too",
       not stale_dev.parent.parent.exists())
 check("a folder that is not a date is left alone", (junk / "keep.jpg").exists())
 
-# --------------------------------------------------------------------------
 print("\n4. a queued upload outlives the snapshot it came from")
-# Exactly what CloudAlertPublisher does: read the JPEG at event time and hand
-# the BYTES to the outbox, which spools its own copy.
 about_to_expire = snapshot(dev, 9, "queued-1")
 body = about_to_expire.read_bytes()
 outbox = OutboxStore(store)
@@ -133,7 +98,6 @@ check("the upload is still pending", job["state"] == "pending")
 check("and still carries its bytes — the spool is a separate copy",
       outbox.blob(job) == body)
 
-# --------------------------------------------------------------------------
 print("\n5. 0 days = keep forever")
 settings.event_retention_days = 0
 ancient = snapshot(dev, 400, "ancient-1")
@@ -143,13 +107,12 @@ check("nothing is swept when retention is disabled",
       (rows, folders) == (0, 0) and ancient.exists()
       and events.snapshot_path("ancient-1") is not None)
 
-# --------------------------------------------------------------------------
 print("\n6. the sweep is actually wired to a running thread")
 settings.event_retention_days = 7
 stale = snapshot(dev, 40, "wired-1")
 events.save_event(event("wired-1", 40, f"{dev}/z/wired-1.jpg"))
 writer = EventWriter(EventBus(), events)
-writer.start()                       # nothing else is started: no rules, no API
+writer.start()
 deadline = time.monotonic() + 5.0
 while stale.exists() and time.monotonic() < deadline:
     time.sleep(0.1)
@@ -158,7 +121,6 @@ writer.join(2.0)
 check("the event writer expires the old record on its own",
       not stale.exists() and events.snapshot_path("wired-1") is None)
 
-# --------------------------------------------------------------------------
 store.close()
 shutil.rmtree(_TMP, ignore_errors=True)
 print()

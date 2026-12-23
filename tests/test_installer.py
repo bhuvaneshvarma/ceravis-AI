@@ -1,32 +1,3 @@
-"""
-The installer's building blocks, run for real in bash (sudo stubbed, nothing
-on the system touched):
-
-1. every setup script parses (bash -n)
-2. install_unit writes the development unit and the production one (service
-   account, virtualenv, DATA_DIR/MODELS_DIR); both get the API key as a systemd
-   credential, only once it exists, and no secrets EnvironmentFile
-2b. the ONE layout file (/etc/ceravis/layout.env): write_layout writes it,
-   every script reads it back as data, the environment wins over it
-3. frpc starts only on a real config — the ExecCondition taken from the unit
-   file itself: template, server-but-no-account -> off; claimed -> on
-4. frpc_set_user adds then replaces the device prefix, and refuses a bad name;
-   the edge_id helper keeps it; frpc_reset_routes (seal) puts every route and
-   the prefix back to placeholders but keeps the shared fleet domain
-5. a release is ONE folder (installer, bundle, fingerprint, README — never a
-   secret); the bundle holds the committed code, the installer and a manifest
-   whose hashes match — and none of the dev/test/cloud-server files
-6. install.sh reads the secrets file as data: spaces, quotes, CRLF, a last line
-   without a newline; nothing executed, unknown keys ignored
-7. install_frpc.sh keeps a keyed tunnel config when server and token are the same
-8. lessons from the first real device: the NVIDIA hold, the offline .deb files,
-   the uplink, the hotspot taken last, the seal removing delivered folders
-9. send_to_device.sh --code puts the committed code in ~/CERAVIS/patch and installs again
-10. --package: ONE file to download — the folder, the keys encrypted (opened only
-   with the passphrase, by the folder installer's own cipher setting), SSH keys
-
-Needs bash and git (Git Bash on Windows). Run:  python tests/test_installer.py
-"""
 from __future__ import annotations
 
 import hashlib
@@ -63,7 +34,6 @@ def sh(script: str, env: dict | None = None) -> subprocess.CompletedProcess:
 
 
 def posix(p: Path) -> str:
-    """A path bash on this OS understands (Git Bash: /c/Users/...)."""
     s = str(p).replace("\\", "/")
     m = re.match(r"^([A-Za-z]):/(.*)", s)
     return f"/{m.group(1).lower()}/{m.group(2)}" if m and os.name == "nt" else s
@@ -153,7 +123,6 @@ unit = (ROOT / "cloud/systemd/frpc.service").read_text()
 cond = re.search(r'^ExecCondition=\+/bin/sh -c "(.*)"$', unit, re.M)
 check("frpc.service has an ExecCondition (run as root: it can read a private config)",
       cond is not None)
-# What frpc.service's ExecStartPre DOES (as systemd runs it): tests/test_frpc_unit.py.
 lib = (ROOT / "setup/lib.sh").read_text(encoding="utf-8")
 check("install_frpc.sh and upgrade.sh make the config private (lib.sh)",
       "frpc_private_config()" in lib and "chmod 0640" in lib
@@ -217,7 +186,6 @@ if shutil.which("git"):
     dist, pc = out / "dist", out / "pc"
     pc.mkdir()
     (pc / "ceravis-secrets.env").write_text("CERAVIS_API_KEY=never-in-the-folder\n")
-    # The device's package list, as `apt-get install --print-uris` writes it.
     repo = out / "aptrepo"
     repo.mkdir()
     pkg = repo / "gstreamer1.0-plugins-bad_1.0_arm64.deb"
@@ -308,7 +276,7 @@ if shutil.which("git"):
         check("--no-ssh-keys: the same package without the SSH keys (SSH on the device untouched)",
               keyless.returncode == 0 and "CERAVIS/authorized_keys" not in names_k
               and "CERAVIS/ceravis-secrets.env.enc" in names_k, str(sorted(names_k)))
-        r = release("--package")             # the keyed build again, for the checks below
+        r = release("--package")
         with tarfile.open(packed) as tf:
             enc = tf.extractfile("CERAVIS/ceravis-secrets.env.enc").read()
         phrase = (pc / f"CERAVIS-{version}.passphrase").read_text().strip()
@@ -323,7 +291,6 @@ if shutil.which("git"):
         check("the folder installer's own setting opens them with that passphrase",
               opened.stdout.strip() == "CERAVIS_API_KEY=never-in-the-folder", opened.stderr[-120:])
         check("…and refuses any other", sh(f'printf "wrong\\n" | {dec}').returncode != 0)
-        # The folder installer's own passphrase loop, each typed answer from a list.
         usb = (ROOT / "setup/usb/install.sh").read_text(encoding="utf-8")
         loop = re.search(r"^# Encrypted secrets: the passphrase.*?^fi\n", usb, re.S | re.M).group(0)
         here = out / "here"
@@ -353,7 +320,7 @@ if shutil.which("git"):
         r = typed([phrase] * 3, (out / "noise.enc").read_bytes() if noise.returncode == 0 else b"")
         check("a file that opens to something without the keys counts as not opened",
               r.returncode != 0 and not (here / "opened").exists(), r.stdout[-120:])
-    pkg.write_bytes(b"a CHANGED package")                       # not what the device listed
+    pkg.write_bytes(b"a CHANGED package")
     shutil.rmtree(pc / "debs", ignore_errors=True)
     bad = release()
     check("a package that does not match the device's checksum stops the build",
@@ -416,9 +383,6 @@ debdir.mkdir()
 for name in ("newpkg_1.0_arm64.deb", "libold_1.5_arm64.deb", "libsame_1.0_arm64.deb",
              "libup_1.0_arm64.deb", "libgone_1.0_arm64.deb"):
     (debdir / name).write_bytes(b"deb")
-# Under the installer's own settings (set -euo pipefail), with dpkg-query as on
-# a fresh device: a package not installed is an error (exit 1, message on
-# stderr). A fresh client device once stopped silently right here.
 r = sh('set -euo pipefail\n'
        'dpkg-deb() { local b="${2##*/}"; b="${b%_arm64.deb}"; '
        'if [ "$3" = Package ]; then echo "${b%%_*}"; else echo "${b#*_}"; fi; }\n'
@@ -434,8 +398,6 @@ check("a .deb whose package is already there at the same or a newer version is l
       "(apt refuses a downgrade); one missing, older or only half-removed is installed",
       r.stdout.split()[:-1] == ["libgone_1.0_arm64.deb", "libup_1.0_arm64.deb", "newpkg_1.0_arm64.deb"],
       r.stdout + r.stderr[-120:])
-# Every captured "nothing found" in the device-side scripts is allowed for, so a
-# missing route, power mode or file can never end an install silently.
 r = sh('set -euo pipefail\nip() { return 2; }\n'
        + re.search(r"^UPLINK_DEV=.*$", (ROOT / "setup/install.sh").read_text(encoding="utf-8"), re.M).group(0)
        + '\necho "survived:[$UPLINK_DEV]"')
@@ -533,8 +495,6 @@ if shutil.which("git"):
           and "ON DEVICE" not in r.stdout, r.stderr[-120:])
 
 print("\n11. sending over a link that drops (send_to_device.sh)")
-# A stand-in device: every remote command runs here for real, with HOME = a
-# folder; `sudo` ones are only reported. It can drop the link mid-copy once.
 dev2, pc2 = out / "dev2", out / "pc2"
 dist2 = out / "dist2" / "CERAVIS"
 for d in (dev2, pc2, dist2):
@@ -556,12 +516,11 @@ fake2.mkdir()
 (fake2 / "ssh").write_text(
     '#!/bin/bash\nfor a in "$@"; do last="$a"; done\necho "$last" >> "$SEND_LOG"\n'
     'case "$last" in *sudo*) echo "ON DEVICE: $last"; exit 0 ;; esac\n'
-    # SEND_DROP holds how many more copies the link cuts, each after SEND_CHUNK bytes
     'if [[ "$last" == *"cat >"* ]] && [ -s "$SEND_DROP" ]; then\n'
     '    n=$(cat "$SEND_DROP"); if [ "$n" -gt 1 ]; then echo $((n - 1)) > "$SEND_DROP"; else rm -f "$SEND_DROP"; fi\n'
     '    head -c "${SEND_CHUNK:-1500000}" | HOME="$SEND_DEV" bash -c "$last"; exit 255\n'
     'fi\nHOME="$SEND_DEV" bash -c "$last"\n')
-(fake2 / "timeout").write_text("#!/bin/bash\nexit 0\n")           # the link is back at once
+(fake2 / "timeout").write_text("#!/bin/bash\nexit 0\n")
 for f in ("ssh", "timeout"):
     os.chmod(fake2 / f, 0o755)
 send_log, drop = out / "send.log", out / "drop"
@@ -601,12 +560,12 @@ r = send()
 check("sent again, the same build already whole -> not copied again",
       "already on the device" in r.stdout and len(copies()) == n, r.stdout[-200:])
 
-(there / rel).write_bytes(blob[:2_200_000])                     # a partial copy of THIS build
+(there / rel).write_bytes(blob[:2_200_000])
 r = send()
 check("a partial copy of the same build (an earlier run cut off) is resumed, not restarted",
       (there / rel).read_bytes() == blob and "resuming at 2 of 3 MB" in r.stdout, r.stdout[-200:])
 
-(there / rel).write_bytes(b"x" * 1_000_000)                     # another build's file
+(there / rel).write_bytes(b"x" * 1_000_000)
 (there / f"{rel}.sha256").write_text("0" * 64 + f"  {rel}\n")
 (there / "patch").mkdir()
 r = send()
@@ -615,7 +574,7 @@ check("another build's file is replaced from the start, and old leftovers (patch
       and not (there / "patch").exists(), r.stdout[-200:])
 
 (there / rel).unlink()
-drop.write_text("3")                     # cut three times; the last one after the final byte
+drop.write_text("3")
 n = len(copies())
 r = send()
 check("three drops in one copy (the last right after the final byte) -> resumed each time, whole",
@@ -623,7 +582,7 @@ check("three drops in one copy (the last right after the final byte) -> resumed 
       and r.returncode == 0, str(copies()[n:]) + r.stderr[-160:])
 
 (there / rel).unlink()
-drop.write_text("40")                    # the link keeps failing: 100 kB per try
+drop.write_text("40")
 env2["SEND_CHUNK"] = "100000"
 r = send()
 got = (there / rel).stat().st_size if (there / rel).exists() else 0
@@ -636,12 +595,12 @@ r = send()
 check("…and the next run resumes there (1.9 MB already on the device), the copy whole",
       (there / rel).read_bytes() == blob and "resuming at 1 of 3 MB" in r.stdout, r.stdout[-200:])
 
-(there / rel).write_bytes(blob + b"more")                       # longer than this release
+(there / rel).write_bytes(blob + b"more")
 r = send()
 check("a file longer than this release is not it -> copied again from 0",
       (there / rel).read_bytes() == blob, r.stdout[-200:])
 
-(fake2 / "systemctl").write_text("#!/bin/bash\nexit 0\n")      # an install is running
+(fake2 / "systemctl").write_text("#!/bin/bash\nexit 0\n")
 os.chmod(fake2 / "systemctl", 0o755)
 (there / rel).write_bytes(b"in use by the running install")
 r = send()

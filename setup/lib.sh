@@ -1,38 +1,9 @@
 # shellcheck shell=bash
-# =============================================================
-# Shared by every setup script: ONE definition of where CERAVIS lives and who
-# runs it, and ONE way to install a systemd unit.
-#
-# The layout is ONE file on the device, /etc/ceravis/layout.env, written by the
-# installer (write_layout) — setup/setup.sh for a development clone,
-# setup/install.sh for a production release — and read here by every script
-# and by the app's own settings (edge/config/settings.py). So a script or tool
-# run by hand later uses exactly the folders, account and interpreter the
-# services use. A value already in the environment wins: an installer staging
-# a NEW release points CERAVIS_ROOT etc. at it before sourcing this.
-#
-#   development (the git clone):
-#       CERAVIS_ROOT=<the clone>, CERAVIS_USER=<who installed>, system python,
-#       data and engines in the clone (edge/data, edge/models: DATA_DIR and
-#       MODELS_DIR empty)
-#
-#   production (the release):
-#       CERAVIS_ROOT=/opt/ceravis/current        the release in use (read-only)
-#       CERAVIS_USER=ceravis-svc                 a service account, no login
-#       CERAVIS_PYTHON=<release>/venv/bin/python its own virtualenv
-#       CERAVIS_DATA_DIR=/var/lib/ceravis        everything the device writes
-#       CERAVIS_MODELS_DIR=<release>/models      engines, built on this device
-#
-#   both:
-#       CERAVIS_CREDSTORE=/etc/ceravis/credstore root-only secret files, handed
-#                                                over as systemd credentials
-# =============================================================
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CERAVIS_LAYOUT_FILE="${CERAVIS_LAYOUT_FILE:-/etc/ceravis/layout.env}"
 LAYOUT_KEYS=(CERAVIS_ROOT CERAVIS_USER CERAVIS_PYTHON CERAVIS_DATA_DIR CERAVIS_MODELS_DIR CERAVIS_CREDSTORE)
 if [ -r "$CERAVIS_LAYOUT_FILE" ]; then
-    # KEY=value lines, read as data (never executed); only the layout keys.
     while IFS='=' read -r _k _v || [ -n "$_k" ]; do
         case " ${LAYOUT_KEYS[*]} " in
             *" $_k "*) [ -n "${!_k+set}" ] || printf -v "$_k" '%s' "${_v%$'\r'}" ;;
@@ -48,20 +19,10 @@ CERAVIS_MODELS_DIR="${CERAVIS_MODELS_DIR-}"
 CERAVIS_CREDSTORE="${CERAVIS_CREDSTORE-/etc/ceravis/credstore}"
 EDGE_DIR="$CERAVIS_ROOT/edge"
 
-# The secret files the app reads as systemd credentials (pydantic secrets_dir:
-# the file name is the setting name). edge_id: the device's routing address,
-# stored by setup/sync_edge_id.sh.
 CREDENTIALS=(ceravis_api_key edge_id camera_username camera_password tapo_password fms_hmac_secret)
 
-# The fleet agent this repository used to ship (enroll + heartbeat) is REMOVED
-# (owner, 2026-11-23; another agent comes from the devops team). A device that
-# still has it: stop it, and remove its unit, its sudoers rule and its FMS
-# enrollment key (a secret nothing reads any more). Its identity
-# (/var/lib/ceravis-fleet-agent) stays: it is where the device's edge_id came
-# from, and setup/sync_edge_id.sh still reads it. Idempotent; silent when
-# there is nothing left.
 remove_fleet_agent() {
-    local found=0 root="${CERAVIS_SYS_ROOT:-}"      # a test points this at a scratch folder
+    local found=0 root="${CERAVIS_SYS_ROOT:-}"
     if [ -e "$root/etc/systemd/system/ceravis-fleet-agent.service" ]; then
         sudo systemctl disable --now ceravis-fleet-agent >/dev/null 2>&1 || true
         sudo rm -f "$root/etc/systemd/system/ceravis-fleet-agent.service"
@@ -78,25 +39,15 @@ remove_fleet_agent() {
     return 0
 }
 
-# The central server's agent may change the edge_id at any time (owner,
-# 2026-12-14): its identity always wins, and the hand-over units stay on. The
-# marks 2.0.0 left to make its first edge_id final are removed.
 EDGE_ID_SETTLED="${CERAVIS_EDGE_ID_SETTLED:-/etc/ceravis/edge_id.settled}"
 CENTRAL_AGENT_STARTED="${CERAVIS_CENTRAL_AGENT_STARTED:-/etc/ceravis/.central-agent-started}"
 
-# The hand-over units on: at boot, and whenever the agent's identity changes.
-# Idempotent.
 edge_id_watch() {
     sudo rm -f "$EDGE_ID_SETTLED" "$CENTRAL_AGENT_STARTED"
     sudo systemctl enable ceravis-edge-id.service >/dev/null 2>&1 || true
     sudo systemctl enable --now ceravis-edge-id.path >/dev/null 2>&1 || true
 }
 
-# A production device keeps ONE release on disk (owner, 2026-12-14): once the
-# release in use is healthy, every other one goes — its code, its virtualenv and
-# its AI models (a 1.x release's ReID and face models with it) — and so do the
-# leftovers of earlier runs. Nothing is removed unless /opt/ceravis/current is
-# the release named here.   prune_releases <release dir in use>
 prune_releases() {
     local keep dir rels="${CERAVIS_RELEASES_DIR:-/opt/ceravis/releases}"
     keep="$(readlink -f "$1" 2>/dev/null || true)"
@@ -112,9 +63,6 @@ prune_releases() {
     sudo rm -rf "$(dirname "$rels")/current.new" /tmp/ceravis-export-venv 2>/dev/null || true
 }
 
-# Every release talks to the pilot app server (owner, 2026-12-14): a ceravis
-# drop-in that points it elsewhere loses that line (one left with no setting
-# goes); the release's own jetson.env decides. A dev clone never runs this.
 release_app_server() {
     local d="${CERAVIS_UNIT_DIR:-/etc/systemd/system}/ceravis.service.d" f changed=0
     for f in "$d"/*.conf; do
@@ -127,10 +75,6 @@ release_app_server() {
     [ "$changed" = 0 ] || sudo systemctl daemon-reload
 }
 
-# The release in use is healthy: the app answers /health "ok" with its media
-# server up, within <seconds> (default 240), and the tunnel can start
-# (tunnel_ready) - a device must never drop its rollback while its remote
-# access is broken.
 release_healthy() {
     local until=$((SECONDS + ${1:-240})) body
     while [ "$SECONDS" -lt "$until" ]; do
@@ -145,10 +89,6 @@ release_healthy() {
     return 1
 }
 
-# The edge_id hand-over (setup/sync_edge_id.sh): the root-only credential the
-# app reads, kept in step with ceravis.service at every boot (and with the
-# agent's identity, where one exists). Installs its units, switches them on,
-# then stores what there is to store. Never clears a stored edge_id.
 setup_edge_id() {
     install_unit "$EDGE_DIR/infra/systemd/ceravis-edge-id.service"
     install_unit "$EDGE_DIR/infra/systemd/ceravis-edge-id.path"
@@ -160,7 +100,6 @@ setup_edge_id() {
 data_dir()   { if [ -n "$CERAVIS_DATA_DIR" ];   then echo "$CERAVIS_DATA_DIR";   else echo "$EDGE_DIR/data";   fi; }
 models_dir() { if [ -n "$CERAVIS_MODELS_DIR" ]; then echo "$CERAVIS_MODELS_DIR"; else echo "$EDGE_DIR/models"; fi; }
 
-# Export the layout so child scripts and the app's own settings agree on it.
 export_layout() {
     export CERAVIS_LAYOUT_FILE "${LAYOUT_KEYS[@]}"
     [ -n "$CERAVIS_DATA_DIR" ] && export DATA_DIR="$CERAVIS_DATA_DIR"
@@ -168,8 +107,6 @@ export_layout() {
     return 0
 }
 
-# Record the current layout as the device's layout file (the installers call
-# this once their layout is decided). World-readable: it holds no secret.
 write_layout() {
     local k tmp
     tmp="$(mktemp)"
@@ -183,19 +120,11 @@ write_layout() {
     rm -f "$tmp"
 }
 
-# Install a unit template for this layout. Templates are written for the
-# development clone (/home/ceravis/ceravis2, User=ceravis, /usr/bin/python3);
-# this swaps in the real root, account and interpreter, and adds the data and
-# models folders and the credentials right after [Service].
-#   install_unit <template> [unit name]
 install_unit() {
     local src="$1" name="${2:-$(basename "$1")}" extra=""
     [ -n "$CERAVIS_DATA_DIR" ]   && extra+="Environment=DATA_DIR=$CERAVIS_DATA_DIR\n"
     [ -n "$CERAVIS_MODELS_DIR" ] && extra+="Environment=MODELS_DIR=$CERAVIS_MODELS_DIR\n"
     if [ "$name" = "ceravis.service" ]; then
-        # Only credentials that exist: systemd refuses to start a unit whose
-        # LoadCredential file is missing. install_api_key.sh re-renders this
-        # unit when it adds one.
         local c
         for c in "${CREDENTIALS[@]}"; do
             sudo test -s "$CERAVIS_CREDSTORE/$c" \
@@ -210,10 +139,6 @@ install_unit() {
     | sudo tee "/etc/systemd/system/$name" >/dev/null
 }
 
-# A production release's code is not readable by anyone who logs in: root owns
-# it, the service's group may read and run it, everyone else sees nothing (the
-# developers read it with sudo). The engines stay the service's own — its
-# start-up self-heal may build a missing one.   lock_release <release dir>
 lock_release() {
     local grp
     grp="$(id -gn "$CERAVIS_USER")"
@@ -224,8 +149,6 @@ lock_release() {
     sudo chmod 0750 "$(dirname "$1")"
 }
 
-# Install a sudoers drop-in only if visudo accepts it — a malformed file locks
-# everyone out of sudo.   install_sudoers <name> <rule line>
 install_sudoers() {
     local tmp
     tmp="$(mktemp)"
@@ -239,20 +162,12 @@ install_sudoers() {
     rm -f "$tmp"
 }
 
-# The tunnel config holds the fleet tunnel token: root-owned, readable by the
-# service's group only (frpc runs as $CERAVIS_USER), nobody else. frpc.service
-# does the same before every start.   frpc_private_config [<frpc.toml>]
 frpc_private_config() {
     local conf="${1:-/etc/frp/frpc.toml}"
     sudo test -f "$conf" || return 0
     sudo chown "root:$(id -gn "$CERAVIS_USER")" "$conf" && sudo chmod 0640 "$conf"
 }
 
-# The tunnel can start: its config is root:<frpc's group> 0640 and frpc's own
-# user (User= of frpc.service) can read it. Nothing to check while frpc is not
-# installed or its config is still a template (its ExecCondition keeps it off).
-# No network: a cloud server that is down is not a broken release.
-#   tunnel_ready   (FRPC_TOML for another file)
 tunnel_ready() {
     local conf="${FRPC_TOML:-/etc/frp/frpc.toml}" u g have
     systemctl cat frpc.service >/dev/null 2>&1 && sudo test -f "$conf" || return 0
@@ -268,8 +183,6 @@ tunnel_ready() {
         || { echo "  tunnel: frpc ($u) cannot read $conf"; return 1; }
 }
 
-# frp proxy names must be unique on the server: prefix them with this device's
-# own name (frpc's `user`).   frpc_set_user <frpc.toml> <name>
 frpc_set_user() {
     local file="$1" name="$2"
     [[ "$name" =~ ^[a-z0-9-]{3,63}$ ]] || { echo "refusing frp user '$name'" >&2; return 2; }
@@ -280,9 +193,6 @@ frpc_set_user() {
     fi
 }
 
-# Put a tunnel config back to its placeholders (seal.sh): no edge_id routes, no
-# device prefix — the server address and token are kept.
-#   frpc_reset_routes <frpc.toml>
 frpc_reset_routes() {
     sudo sed -i \
         -e 's|^locations = \["/[^"/]*"\].*# ceravis:edge-id|locations = ["/EDGE_ID"]  # ceravis:edge-id|' \
@@ -292,8 +202,6 @@ frpc_reset_routes() {
         "$1"
 }
 
-# The first Python that really runs (on a Windows PC `python3` can be a stub
-# that only opens the Store).   host_python
 host_python() {
     local p
     for p in python3 python; do
@@ -303,9 +211,6 @@ host_python() {
     return 1
 }
 
-# apt-get that waits for another apt run instead of failing at once: a freshly
-# flashed system with internet runs its daily update for minutes after boot.
 apt_get() { sudo apt-get -o DPkg::Lock::Timeout=900 "$@"; }
 
-# This device's name (ceravis-<code>) from the app's own identity module.
 device_name() { (cd "$EDGE_DIR" && "$CERAVIS_PYTHON" -m common.device_identity name); }

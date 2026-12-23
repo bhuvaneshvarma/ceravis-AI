@@ -9,8 +9,6 @@
 <link rel="stylesheet" href="ceravis.css" />
 <style>
   .wizard-actions { display: flex; justify-content: space-between; margin-top: 18px; }
-  /* camera + zone panel styles now live in ceravis.css (shared with the
-     dedicated cameras.html / zones.html pages via cameras-panel/zones-panel). */
   .contact-row { display: grid; grid-template-columns: 1fr 130px 1fr 36px;
                  gap: 8px; margin-bottom: 8px; }
   .review-block { padding: 13px 15px; border: 1px solid var(--line-soft);
@@ -27,8 +25,6 @@
               display: flex; align-items: center; gap: 9px; }
   .rec-meta { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
 
-  /* full-height flush accent: clip the bar to the card's rounded rect so its
-     ends follow the corners exactly instead of poking past them. */
   .recipient-card { overflow: hidden; }
   .recipient-card.accent-left::before { top: 0; bottom: 0; left: 0;
     border-radius: 0; width: 4px; }
@@ -39,7 +35,6 @@
   .prow b { text-align: right; word-break: break-all; color: var(--navy); }
   @media (max-width: 760px) { .rec-grid { grid-template-columns: 1fr; } }
 
-  /* Remove the care recipient: quiet in the header, says what it does on hover */
   .ph-remove { position: relative; display: inline-flex; align-items: center; gap: 8px;
                flex: 0 0 auto; white-space: nowrap;
                height: 36px; padding: 0 14px; border-radius: 10px; cursor: pointer;
@@ -92,10 +87,8 @@
     </div>
   </section>
 
-  <!-- Cameras (shared cameras-panel.js — same as the dedicated cameras.html) -->
   <section id="step-3" hidden><div id="cam-root"></div></section>
 
-  <!-- Room zones (shared zones-panel.js — same as the dedicated zones.html) -->
   <section id="step-4" hidden><div id="zone-root"></div></section>
 
   <div class="wizard-actions">
@@ -121,9 +114,6 @@ let camPanel = null, zonePanel = null;
 async function initSetup() {
   try {
     const a = await api("/api/v1/account");
-    // Setup is finished: its details and removal live in the header's profile
-    // menu, cameras and zones on their own pages — Setup returns only for the
-    // next care recipient.
     if (a && a.user && a.setupDone !== false) { location.replace("live.html"); return; }
     if (a && a.user) { ACCOUNT.verified = !!a.verified; ACCOUNT.user = a.user; }
     if (a) ACCOUNT.device_id = a.device_id || "";
@@ -136,8 +126,6 @@ async function initSetup() {
 
 function renderStepper() {
   const wrap = document.getElementById("stepper");
-  // Build the stepper ONCE, then update classes in place so the connector fill
-  // can animate on step change (rebuilding each time would kill the transition).
   if (!wrap.dataset.built) {
     wrap.dataset.built = "1";
     wrap.innerHTML = STEPS.map((s, i) => {
@@ -173,7 +161,7 @@ function show(n) {
 }
 document.getElementById("w-back").onclick = () => show(step - 1);
 document.getElementById("w-next").onclick = async () => {
-  if (step === 2 && camPanel) await camPanel.syncCameras();   // saveCamera + top-right popup
+  if (step === 2 && camPanel) await camPanel.syncCameras();
   if (step === 3 && zonePanel) await zonePanel.finalize();
   if (step === STEPS.length) {
     try { await api("/api/v1/account/setup-done", { method: "POST" }); } catch (_) {}
@@ -214,7 +202,6 @@ function initRecipient() {
     + `</div>`;
 }
 
-// Remove the care recipient: the shared dialog (ceravis.js), as in the header's menu.
 document.getElementById("r-remove-btn").onclick = () =>
   cvRemoveRecipient(ACCOUNT.user && ACCOUNT.user.email);
 

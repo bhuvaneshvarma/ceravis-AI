@@ -35,8 +35,6 @@
   }
   @keyframes lg-rise { from { opacity: 0; transform: translateY(15px) scale(.96); }
                        to   { opacity: 1; transform: none; } }
-  /* The brand column: the Edge AI picture across its full width (it carries the
-     Ceravis wordmark), then the headline beneath it, on the picture's own tint. */
   .login-brand {
     display: flex; flex-direction: column; overflow: hidden;
     background: #eef8f9; border-right: 1px solid #e3eef0;
@@ -170,10 +168,8 @@
 <script src="ceravis.js"></script>
 <script>
 let resendTimer = null;
-let lgView = 0;   // bumped on every screen change; a reply for an older screen is dropped
+let lgView = 0;
 
-// The corner pop: green for done, red ("bad") for a refusal. Built as text —
-// a refusal carries the server's own words, which must never render as HTML.
 function loginToast(msg, kind) {
   document.querySelectorAll(".lg-toast").forEach(t => t.remove());
   const t = document.createElement("div");
@@ -188,7 +184,6 @@ function loginToast(msg, kind) {
   setTimeout(() => t.remove(), kind === "bad" ? 4000 : 2600);
 }
 
-// A refusal: the red pop, and the same words kept under the field.
 function lgFail(el, text) {
   lgMsg(el, "bad", text);
   loginToast(text, "bad");
@@ -355,13 +350,9 @@ document.getElementById("lg-verify").onclick = async () => {
   }
   clearInterval(resendTimer);
   loginToast("Signed in");
-  // A new care recipient -> the onboarding wizard; a returning sign-in -> the
-  // page that sent the browser here, else the Live Wall.
   location.replace(r.fresh ? "setup.html" : nextPage());
 };
 
-// Where a signed-in browser goes: the page the device sent it here from
-// (?next=, a plain page name on this device only), else the Live Wall.
 function nextPage() {
   const next = new URLSearchParams(location.search).get("next") || "";
   return /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.html$/.test(next) && next !== "login.html"
@@ -369,7 +360,6 @@ function nextPage() {
 }
 
 async function initLogin() {
-  // The server knows whether this browser is signed in.
   try {
     const s = await (await fetch("/api/v1/session", { cache: "no-store" })).json();
     if (s && s.signedIn) { location.replace(nextPage()); return; }

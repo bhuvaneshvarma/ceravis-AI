@@ -1,17 +1,3 @@
-"""
-One signal, one name.
-
-`no_motion` carried THREE names at once: the internal event type `no_motion`,
-the operator-facing title "No movement", and the wire AlertType `NO_MOTION`.
-The monitor showed "No movement", so bench testing for "no motion" looked like
-the signal was never firing when it was — a naming drift that cost real
-debugging time.
-
-This is a STATIC check (no TRT, no FAISS, no camera): it reads the source, so it
-runs anywhere and cannot be skipped by a missing engine.
-
-Run:  PYTHONPATH=edge python tests/test_signal_naming.py
-"""
 import ast
 import io
 import pathlib
@@ -22,8 +8,6 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 EDGE = ROOT / "edge"
 
-# The wire value the backend's AlertType enum expects. NOT display text —
-# changing it breaks saveAlert, so it is pinned here deliberately.
 WIRE_ALERT_TYPE = "NO_MOTION"
 DISPLAY = "No motion"
 BANNED = re.compile(r"no\s+movement", re.IGNORECASE)
@@ -57,9 +41,6 @@ src = io.open(EDGE / "events" / "event_enricher.py", encoding="utf-8").read()
 tree = ast.parse(src)
 alert_map: dict[str, tuple[str, str]] = {}
 for node in ast.walk(tree):
-    # _ALERT_MAP carries a type annotation, so it is an AnnAssign (one .target)
-    # rather than an Assign (.targets) — handle both, or this silently finds
-    # nothing and every check below "passes" against an empty dict.
     if isinstance(node, ast.AnnAssign):
         targets = [node.target]
     elif isinstance(node, ast.Assign):

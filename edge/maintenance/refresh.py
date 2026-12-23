@@ -1,24 +1,5 @@
 from __future__ import annotations
 
-"""
-The nightly REFRESH — the light form of nightly maintenance.
-
-maintenance/reboot.scheduled_decision picks tonight's strength: a full reboot
-once the device has been up REBOOT_INTERVAL_DAYS (weekly), and this refresh on
-every other night, inside the same window and behind the same safety gates.
-
-  1. The cameras are restarted ONE AT A TIME (ONVIF SystemReboot), each given
-     time to stream again before the next — so two rooms are never dark
-     together, and camera-side memory is fresh.
-  2. The edge service is restarted cleanly: it is signalled (SIGUSR1), shuts
-     down exactly as `systemctl stop` would, and exits with a code systemd
-     restarts (main.py). Its heap, buffers, connections and GPU contexts all
-     start fresh — the useful part of a reboot, in ~20 s instead of minutes.
-
-It deliberately does NOT drop the kernel page cache: that memory is already
-reclaimable on demand, and dropping it only makes the next reads slower.
-"""
-
 import logging
 import os
 import signal
@@ -35,7 +16,6 @@ SERVICE_UNIT = "ceravis"
 
 
 def restart_cameras() -> list[str]:
-    """Reboot each ONVIF camera in turn; one report line per camera."""
     from config.camera_config import CameraConfig
     from livestream.mediamtx_client import source_state, stream_path
     from onvif.client import OnvifCamera
@@ -51,7 +31,7 @@ def restart_cameras() -> list[str]:
         except Exception as exc:
             report.append(f"{cam.camera_id}: reboot refused ({exc})")
             continue
-        time.sleep(15)                    # let it actually go down first
+        time.sleep(15)
         deadline = time.monotonic() + settings.refresh_camera_ready_timeout_secs
         back = False
         while time.monotonic() < deadline:
@@ -60,7 +40,7 @@ def restart_cameras() -> list[str]:
                     back = True
                     break
             except Exception:
-                pass                      # MediaMTX API blip — keep watching
+                pass
             time.sleep(5)
         report.append(f"{cam.camera_id}: rebooted, "
                       + ("streaming again" if back else
@@ -69,7 +49,6 @@ def restart_cameras() -> list[str]:
 
 
 def restart_service() -> bool:
-    """Ask the edge service to restart itself cleanly (main.py, SIGUSR1)."""
     try:
         out = subprocess.run(
             ["systemctl", "show", SERVICE_UNIT, "-p", "MainPID", "--value"],

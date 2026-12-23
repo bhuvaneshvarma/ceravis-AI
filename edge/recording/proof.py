@@ -1,20 +1,5 @@
 from __future__ import annotations
 
-"""
-Recording proof frames — one annotated still per clip, for false-positive triage.
-
-The recording archive answers "was anyone here"; this answers "what did YOLO
-think it saw the instant it decided to record", without scrubbing video. When a
-clip OPENS, the frame that triggered it is saved with every person box drawn
-(and its confidence), so a night of phantom clips can be audited at a glance —
-an empty office, a green box on a white chair, and the number that let it
-through are all right there in one image.
-
-A pure add-on: it never blocks or fails the recorder (best-effort, swallows
-everything), holds no frames, and self-expires on the SAME horizon as the clips
-it documents, so it can be deleted wholesale with no other change.
-"""
-
 import logging
 import time
 from pathlib import Path
@@ -32,7 +17,7 @@ except ImportError:                                  # pragma: no cover
 
 logger = logging.getLogger("media")
 
-_SWEEP_EVERY_SECS = 600.0                             # housekeeping cadence
+_SWEEP_EVERY_SECS = 600.0
 
 
 def _proof_root() -> Path:
@@ -40,16 +25,11 @@ def _proof_root() -> Path:
 
 
 class ProofWriter:
-    """Saves an annotated still when a recording opens, and prunes old ones."""
-
     def __init__(self, frame_buffer) -> None:
         self._frames = frame_buffer
         self._last_sweep = 0.0
 
-    # ---- capture -----------------------------------------------------
     def capture(self, camera_id: str, result) -> None:
-        """Save the current frame with `result`'s person boxes drawn. Best-effort
-        — a proof frame is never worth interrupting a recording for."""
         if not settings.record_proof_frames or not _HAVE_CV2 or self._frames is None:
             return
         try:
@@ -78,10 +58,7 @@ class ProofWriter:
         except Exception:
             logger.exception("recording proof frame failed camera=%s", camera_id)
 
-    # ---- housekeeping ------------------------------------------------
     def sweep(self) -> None:
-        """Delete proof stills past the recording retention window. Throttled, so
-        it is safe to call every recording tick."""
         now = time.monotonic()
         if (now - self._last_sweep) < _SWEEP_EVERY_SECS:
             return
@@ -99,7 +76,6 @@ class ProofWriter:
                         jpg.unlink()
                 except OSError:
                     continue
-            # drop now-empty day/device folders so the tree doesn't accrete
             for d in sorted(root.rglob("*"), reverse=True):
                 if d.is_dir():
                     try:

@@ -5,19 +5,6 @@ import numpy as np
 
 def crop_person(frame: np.ndarray, x1: float, y1: float, x2: float, y2: float,
                 pad_frac: float = 0.08) -> tuple[np.ndarray, int, int]:
-    """
-    Crop a padded person region from a frame.
-
-    Padding (a small margin around the detection box, ~pad_frac of box size)
-    keeps the limbs/feet that detectors often clip — important for pose. Only
-    this crop is handed downstream; the surrounding pixels are dropped, which
-    is what keeps a close look at one person cheap.
-
-    Returns (crop, x_offset, y_offset) so keypoints found in crop space can be
-    mapped back to full-frame coordinates: frame_x = crop_x + x_offset.
-    The crop is always 3-channel BGR: from a 4-channel BGRx frame (the hardware
-    decoder's own output) only the crop's pixels lose the fourth channel.
-    """
     h, w = frame.shape[:2]
     bw, bh = (x2 - x1), (y2 - y1)
     px, py = bw * pad_frac, bh * pad_frac

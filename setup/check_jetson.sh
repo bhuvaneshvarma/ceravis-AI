@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# =============================================================
-# CERAVIS Jetson doctor — verifies every dependency, with fixes.
-# Read-only: changes nothing on the system.
-#
-# Run:  bash setup/check_jetson.sh
-# Exit code 0 = ready to run CERAVIS; 1 = something needs fixing.
-# =============================================================
 
 PASS=0; FAIL=0; WARN=0
 
@@ -15,14 +8,13 @@ warn() { echo "  [WARN] $1"; [ -n "$2" ] && echo "         note: $2"; WARN=$((WA
 
 SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=setup/lib.sh
-. "$SETUP_DIR/lib.sh"      # EDGE_DIR, the service's python, data + models folders
+. "$SETUP_DIR/lib.sh"
 export_layout
 PY="$CERAVIS_PYTHON"
 cd "$EDGE_DIR"
 
 echo "================ CERAVIS Jetson doctor ================"
 
-# ---- 1. Platform ------------------------------------------------
 echo "-- platform"
 if [ -f /etc/nv_tegra_release ]; then
     L4T="$(head -c 60 /etc/nv_tegra_release)"
@@ -34,7 +26,6 @@ else
     bad "Not a Jetson? /etc/nv_tegra_release missing"
 fi
 
-# ---- 2. CUDA toolkit (nvcc — needed once, to compile pycuda) ----
 echo "-- cuda"
 NVCC=""
 command -v nvcc >/dev/null 2>&1 && NVCC="nvcc"
@@ -46,7 +37,6 @@ else
         "sudo apt update && sudo apt install -y cuda-toolkit-12-6"
 fi
 
-# ---- 3. TensorRT ------------------------------------------------
 echo "-- tensorrt"
 TRT_VER="$("$PY" -c 'import tensorrt; print(tensorrt.__version__)' 2>/dev/null)"
 if [ -n "$TRT_VER" ]; then
@@ -66,7 +56,6 @@ else
         "sudo apt update && sudo apt install -y libnvinfer-bin   (or: sudo apt install -y nvidia-jetpack)"
 fi
 
-# ---- 4. OpenCV + numpy ------------------------------------------
 echo "-- opencv / numpy"
 CV="$("$PY" - 2>/dev/null <<'PY'
 import cv2
@@ -81,15 +70,12 @@ if [ -n "$CV" ]; then
                      "hardware decode path unavailable; FFmpeg fallback will be used" ;;
     esac
 else
-    # Most common cause: a pip numpy 2.x in ~/.local shadowing JetPack's
-    # numpy 1.x — apt-opencv is built against the 1.x ABI.
     bad "python3 cannot import cv2" \
         "pip3 install --user 'numpy<2' && sudo apt install -y python3-opencv"
 fi
 NP="$("$PY" -c 'import numpy; print(numpy.__version__)' 2>/dev/null)"
 [ -n "$NP" ] && ok "numpy $NP" || bad "numpy missing" "sudo apt install -y python3-numpy"
 
-# ---- 5. GStreamer elements --------------------------------------
 echo "-- gstreamer"
 if command -v gst-inspect-1.0 >/dev/null 2>&1; then
     gst-inspect-1.0 nvv4l2decoder >/dev/null 2>&1 \
@@ -102,7 +88,6 @@ else
     bad "gst-inspect-1.0 missing" "sudo apt install -y gstreamer1.0-tools"
 fi
 
-# ---- 6. Python runtime deps -------------------------------------
 echo "-- python runtime deps (pip)"
 for mod in fastapi uvicorn pydantic pydantic_settings websockets \
            requests scipy pycuda; do
@@ -118,7 +103,6 @@ for mod in fastapi uvicorn pydantic pydantic_settings websockets \
     fi
 done
 
-# ---- 7. Models ----------------------------------------------------
 echo "-- models"
 MODELS="$(models_dir)"
 for m in detection/yolo26m pose/yolo26m-pose; do
@@ -131,11 +115,9 @@ for m in detection/yolo26m pose/yolo26m-pose; do
     fi
 done
 
-# ---- 8. System health ---------------------------------------------
 echo "-- system"
 command -v tegrastats >/dev/null 2>&1 && ok "tegrastats (dashboard metrics)" \
     || warn "tegrastats missing" "system metrics card will be empty"
-# Swap (setup/tune_swap.sh): NVIDIA's zram in RAM first, a file on the SSD as the backstop.
 ZRAM_MB=$(awk '$1 ~ /^\/dev\/zram/ {s += $3} END {print int(s / 1024)}' /proc/swaps 2>/dev/null)
 if [ "${ZRAM_MB:-0}" -ge 3000 ]; then ok "zram swap in RAM: ${ZRAM_MB} MB (NVIDIA's nvzramconfig)"
 else warn "zram swap is ${ZRAM_MB:-0} MB" "sudo systemctl enable nvzramconfig, then reboot"; fi
@@ -151,7 +133,6 @@ if command -v nvpmodel >/dev/null 2>&1; then
     MODE="$(sudo -n nvpmodel -q 2>/dev/null | head -1 || nvpmodel -q 2>/dev/null | head -1)"
     [ -n "$MODE" ] && ok "power mode: $MODE" || warn "couldn't query nvpmodel" "sudo nvpmodel -q"
 fi
-# Board health: the hottest thermal zone, and over-current events since boot.
 HOT=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)
 if [ -n "${HOT:-}" ]; then
     HOT_C=$((HOT / 1000))
@@ -173,7 +154,6 @@ HELD=$(apt-mark showhold 2>/dev/null | grep -c '^nvidia-l4t-core$' || true)
 NAME="$(device_name 2>/dev/null)"
 [ -n "$NAME" ] && ok "device name $NAME (hostname $(hostname))"
 
-# ---- 9. Service ----------------------------------------------------
 echo "-- service"
 if systemctl list-unit-files 2>/dev/null | grep -q '^ceravis.service'; then
     STATE="$(systemctl is-active ceravis 2>/dev/null)"
@@ -182,13 +162,10 @@ if systemctl list-unit-files 2>/dev/null | grep -q '^ceravis.service'; then
 else
     warn "ceravis.service not installed" "bash setup/install_service.sh"
 fi
-# The fleet agent is no longer part of CERAVIS (2026-11-23): one left behind
-# by an older install is removed by the next upgrade.
 if systemctl list-unit-files 2>/dev/null | grep -q '^ceravis-fleet-agent.service'; then
     warn "an old fleet agent is still installed" "bash setup/upgrade.sh (removes it; the edge_id is kept)"
 fi
 
-# ---- 10. Fleet tunnel + hotspot ------------------------------------
 echo "-- tunnel + hotspot"
 if systemctl list-unit-files 2>/dev/null | grep -q "^frpc.service"; then
     TSTATE="$(systemctl is-active frpc 2>/dev/null)"
@@ -197,9 +174,6 @@ if systemctl list-unit-files 2>/dev/null | grep -q "^frpc.service"; then
     else
         warn "frpc.service installed but $TSTATE" "sudo systemctl restart frpc && journalctl -u frpc -n 30"
     fi
-    # A tunnel that lost its edge_id routing looks healthy from here right up
-    # until every live link is dead, so check what the config actually carries.
-    # The edge_id: root's credential file, else a bench's pin.
     EID="$(sudo -n cat "$CERAVIS_CREDSTORE/edge_id" 2>/dev/null \
            || "$PY" -c 'from config.account_config import effective_edge_id; print(effective_edge_id())' 2>/dev/null)"
     if [ -n "${EID:-}" ]; then
@@ -215,10 +189,6 @@ else
     ok "frpc not installed (LAN-only device)"
 fi
 
-# Ask NM what this user may actually do rather than trust a file path: polkit
-# has two rule formats (rules.d vs .pkla) and either could be the live one, so
-# the grant — not the filename — is what matters. A rule with the wrong user
-# parses fine and never matches, which only shows up as a "no"/"auth" here.
 if nmcli -t -f PERMISSION,VALUE general permissions 2>/dev/null \
         | grep -q "settings.modify.system:yes"; then
     ok "hotspot: $(id -un) may drive NetworkManager (AP grant active)"
@@ -229,7 +199,6 @@ elif [ -f /etc/polkit-1/rules.d/50-ceravis-network.rules ] \
 else
     warn "hotspot not enabled (cameras must use the house WiFi)" "bash setup/install_hotspot.sh"
 fi
-# The camera radio must never doze or share its antenna (see install_hotspot.sh).
 if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "ceravis-hotspot"; then
     if [ "$(nmcli -g 802-11-wireless.powersave connection show ceravis-hotspot 2>/dev/null)" = "disable" ]; then
         ok "hotspot power saving off"
@@ -243,7 +212,6 @@ else
     ok "Bluetooth off (antenna is the hotspot's alone)"
 fi
 
-# ---- summary -------------------------------------------------------
 echo "======================================================="
 echo "  $PASS ok · $WARN warnings · $FAIL failures"
 if [ "$FAIL" -gt 0 ]; then

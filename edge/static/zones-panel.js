@@ -1,25 +1,3 @@
-/* =====================================================================
-   Shared zone-labeler panel — ONE implementation used by BOTH the setup
-   wizard (Step 3) and the dedicated zones.html page.
-   mountZones(root, { showSaveAll }) renders the camera picker, an animated
-   polygon-drawing canvas (the shape forms live as points are dropped; it
-   closes itself at 3+ points — no "close polygon" button), a per-camera zone
-   list, a "Save to <camera>" action (commit + persist this camera's zones),
-   and — on the standalone page only — a "Save all zones" action that writes
-   the whole zones.json and uploads to the account. Returns
-   { refresh, finalize, destroy }. Depends on ceravis.js (api, toast, cvNotify,
-   cvConfirm, prettyLabel), loaded first.
-
-   Every zone is WATCHED unless the installer switches on "Ignore this zone"
-   (a TV, a mirror, a picture — a person seen inside it is not detected; one
-   standing in front of it still is): when naming a zone, and on every saved
-   zone (zone.ignored). A name never ignores anything by itself; a name like
-   "TV wall" only suggests it. What a zone then is
-   (ignored / rest place / area) is decided on the device by ONE reader
-   (common/zone_roles.py); this panel only shows it — beside every zone, as a
-   zone is named and marked, and in a legend — from GET /api/v1/zones/roles,
-   so the page and the analytics never disagree.
-   ===================================================================== */
 function mountZones(root, opts = {}) {
   root.innerHTML = `
   <div class="zone-panel">
@@ -72,20 +50,18 @@ function mountZones(root, opts = {}) {
               dirty: false };
   const zCanvas = gid("z-canvas");
   const zCtx = zCanvas.getContext("2d");
-  // Red is kept for IGNORED zones only (IGNORED_STROKE), so it always means one thing.
   const COLORS = ["#2dd4bf", "#60a5fa", "#fbbf24", "#e879f9", "#c084fc", "#34d399", "#fb923c"];
   const escAttr = (s) => String(s == null ? "" : s).replace(/"/g, "&quot;");
   const escHtml = (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   let CAMS = [];
 
-  /* ---- what each zone is (the device's one reader, cached by name + choice) ---- */
-  const ROLE = {};                                  // key(name, ignored) -> describe()
+  const ROLE = {};
   const PILL = { ignored: "pill-bad", rest: "pill-warn", area: "pill-ok" };
   const IGNORED_STROKE = "#f87171";
   const flag = (v) => (v === true ? "true" : v === false ? "false" : "");
   const key = (name, ignored) => `${flag(ignored)}|${name}`;
-  async function roles(items) {                     // items: [{ name, ignored }]
+  async function roles(items) {
     const seen = new Set();
     const want = items.filter(i => i.name && !(key(i.name, i.ignored) in ROLE)
                                    && !seen.has(key(i.name, i.ignored))
@@ -104,7 +80,6 @@ function mountZones(root, opts = {}) {
     return `<span class="pill ${PILL[d.role] || "pill-mute"}" title="${escAttr(d.note)}">${escHtml(d.label)}</span>`;
   }
 
-  /* ---- the choice for the zone being drawn ---- */
   const IGNORE_NOTE = {
     false: "Off — people in it are watched: falls, no-motion and moves are detected.",
     true: "On — a person seen inside it (a reflection, someone on a screen) is not " +
@@ -139,7 +114,6 @@ function mountZones(root, opts = {}) {
         ? `<div class="zone-hint">“${escHtml(name)}” sounds like a screen, a mirror or a picture.
              If nobody ever stands, sits or lies here, switch on <b>Ignore this zone</b>.</div>`
         : "";
-      // Ignored: the switch's own note already says what it costs.
       const note = d.role === "ignored" ? "" : `<span class="faint">${escHtml(d.note)}</span>`;
       box.innerHTML = `${rolePill(d)}<div>${note}${hint}</div>`;
     }, 250);
@@ -220,7 +194,6 @@ function mountZones(root, opts = {}) {
     zList(); zDraw();
   }
 
-  /* ---- rendering (committed zones are static; the active drawing animates) ---- */
   function zDraw(now) {
     zCtx.fillStyle = "#000"; zCtx.fillRect(0, 0, zCanvas.width, zCanvas.height);
     if (Z.img) zCtx.drawImage(Z.img, 0, 0, zCanvas.width, zCanvas.height);
@@ -248,10 +221,6 @@ function mountZones(root, opts = {}) {
       zCtx.fillStyle = color; zCtx.fillText(label, pts[0][0] + 15, pts[0][1] - 10);
     }
   }
-  /* The zone being drawn: connecting lines the moment there's a 2nd point, a
-     filled closed shape once there are 3, marching-ants outline + a ripple on
-     the freshest dot — a premium "forming live" feel. Red while "Ignore" is
-     chosen, so the shape already says what it will be. */
   function drawActive(now) {
     const pts = Z.drawing;
     if (!pts.length) return;
@@ -274,7 +243,7 @@ function mountZones(root, opts = {}) {
       zCtx.fillStyle = "#fff"; zCtx.fill();
       zCtx.lineWidth = 2; zCtx.strokeStyle = stroke; zCtx.stroke();
     });
-    if (now && lastDotT) {                       // expanding ripple on the newest dot
+    if (now && lastDotT) {
       const t = (now - lastDotT) / 450;
       if (t >= 0 && t <= 1) {
         const last = pts[pts.length - 1];
@@ -319,10 +288,9 @@ function mountZones(root, opts = {}) {
   zCanvas.addEventListener("click", e => {
     if (Z.drag) return;
     const [x, y] = zPos(e);
-    for (let zi = 0; zi < Z.zones.length; zi++)         // click an existing zone → select it
+    for (let zi = 0; zi < Z.zones.length; zi++)
       for (const [px, py] of Z.zones[zi].polygon)
         if ((px - x) ** 2 + (py - y) ** 2 < 144) { Z.sel = zi; zList(); zDraw(); return; }
-    // Can't drop points without an active frame (camera) and a zone name.
     if (!Z.cam) return toast("Select a camera first.", "err");
     if (!gid("z-name").value.trim()) return toast("Name the zone first.", "err");
     Z.drawing.push([x, y]); lastDotT = performance.now(); startDrawAnim();
@@ -337,7 +305,7 @@ function mountZones(root, opts = {}) {
 
   function zList() {
     const items = Z.zones.map(z => ({ name: z.zone_name, ignored: z.ignored }));
-    if (items.some(i => i.name && !(key(i.name, i.ignored) in ROLE)))  // learn, then redraw
+    if (items.some(i => i.name && !(key(i.name, i.ignored) in ROLE)))
       roles(items).then(() => { zList(); zDraw(); });
     gid("z-list").innerHTML = Z.zones.length === 0
       ? `<div class="faint">No zones yet for this camera.</div>`
@@ -366,8 +334,6 @@ function mountZones(root, opts = {}) {
     root.querySelectorAll("[data-rn]").forEach(inp =>
       inp.onchange = () => {
         const z = Z.zones[+inp.dataset.rn];
-        // A zone saved before the choice existed keeps what it is now: a new
-        // name must never ignore (or un-ignore) it behind the installer's back.
         if (z.ignored == null) z.ignored = isIgnored(z);
         z.zone_name = inp.value.trim(); markDirty(); zList(); zDraw();
       });
@@ -381,8 +347,6 @@ function mountZones(root, opts = {}) {
       b.onclick = () => { Z.zones.splice(+b.dataset.zdel, 1); Z.sel = -1; markDirty(); zList(); zDraw(); });
   }
 
-  /* Commit the drawn polygon (if any) into this camera's list, then persist the
-     camera's zones. This is the per-camera save; it does NOT hit the cloud. */
   async function saveCurrentCamera() {
     if (!Z.cam) { cvNotify("Select a camera first.", false); return false; }
     if (Z.drawing.length) {
@@ -411,9 +375,6 @@ function mountZones(root, opts = {}) {
       cvNotify(`Saved to ${Z.camName || prettyLabel(Z.cam)} · ${Z.zones.length} zone(s)`, true);
   };
 
-  /* Persist the current camera, then write the consolidated zones.json for ALL
-     cameras and upload it to the account (the embeddings/zoning cloud call). Used
-     by the standalone page's "Save all zones" and the wizard's Continue. */
   async function finalize(manual) {
     if (Z.cam) await saveCurrentCameraSilent();
     try {

@@ -17,27 +17,18 @@ from rules.system_rule import SystemRule
 
 logger = logging.getLogger("rules")
 
-# Ambient snapshots that give way when the SAME camera produced another event
-# in the same tick: that event's picture already shows the moment.
 _GIVES_WAY = {"person_motion_snapshot"}
 
 
 class RuleEngine:
-    """
-    Periodic rule evaluation loop.
-
-    Runs at 1 Hz — rules are O(persons) and cheap. The expensive
-    inference upstream (detection/pose) sets its own cadence.
-    """
-
     TICK_HZ = 1.0
 
     def __init__(self, context: RuleContext, bus: EventBus,
                  enricher=None) -> None:
         self._ctx = context
         self._bus = bus
-        self._enricher = enricher          # EventEnricher | None
-        self.stillness = StillnessRule()      # held by name
+        self._enricher = enricher
+        self.stillness = StillnessRule()
         self._rules = [FallRule(), PostureRule(), self.stillness,
                        LocationRule(), PersonMotionRule(), SystemRule()]
         self._running = False
@@ -61,16 +52,6 @@ class RuleEngine:
 
     @staticmethod
     def _merge_same_frame(batch: list) -> list:
-        """Drop a person-moving snapshot when the SAME camera produced another
-        event in the same tick.
-
-        Someone walking past while someone else stands up fires two rules in
-        one tick, and both snapshot the identical frame. Sending both means two
-        near-identical images competing for the outbox's sliding window, and a
-        reader seeing two entries for one moment. Only the ambient snapshot
-        gives way: the other event may be an ALERT, and its picture already
-        shows everyone there — counted in its text by the enricher. One moment,
-        one picture."""
         cams = {e.camera_id for e in batch if e.event_type not in _GIVES_WAY}
         if not cams:
             return batch
@@ -92,10 +73,6 @@ class RuleEngine:
                 try:
                     if self._enricher is not None:
                         event = self._enricher.enrich(event, self._ctx)
-                    # Every detection lands on the monitor's sync console
-                    # (endpoint "event") — including the ones the cloud gate
-                    # drops later — so a physical test is verifiable on
-                    # screen whether or not it reached the server.
                     call_log.record(
                         "event", True,
                         label=f"{(event.severity or 'info').upper()} · "

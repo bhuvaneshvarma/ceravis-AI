@@ -1,15 +1,3 @@
-/* =====================================================================
-   Shared camera-management panel — ONE implementation used by BOTH the
-   setup wizard (Step 2) and the dedicated cameras.html page.
-   mountCameras(root, { cloudSaveOnAdd }) renders: the camera scan (the device
-   connects every camera on its hotspot with its own camera login — nothing is
-   typed, no login or stream address reaches this page), a preview of the
-   picked camera with its room and Save, a registered-cameras table
-   (start/stop/restart/delete — delete also clears the cloud), and a live
-   verification wall (click a tile → fullscreen + PTZ). Returns
-   { refresh, syncCameras, destroy }. Depends on ceravis.js (api, toast,
-   cvNotify, el, healthPill) and live-view.js (liveView).
-   ===================================================================== */
 function mountCameras(root, opts = {}) {
   const CAM_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>`;
   const ROOMS = ["KITCHEN", "BEDROOM", "LIVING ROOM", "LOUNGE", "LIVE FEED"];
@@ -78,7 +66,6 @@ function mountCameras(root, opts = {}) {
     return _edgeId;
   }
 
-  /* ---- friendly, short messages (never raw server text) ---- */
   function friendlyCloudError(reason) {
     const d = (reason || "").toString().toLowerCase();
     if (d.includes("no camera") || d.includes("registered yet"))
@@ -90,11 +77,6 @@ function mountCameras(root, opts = {}) {
     return "Not saved — please try again.";
   }
 
-  /* ---- registered cameras (table + controls) + room list + live wall ---- */
-  /* Talk-back lives inside camera setup, not beside it: each camera's state is
-     the device's own silent check, with the device's own TP-Link login. Hidden
-     entirely when talk-back is switched off or the talk panel is not on this
-     page. */
   async function talkStatus(res) {
     const card = gid("t-card");
     if (!card || !window.cvTalkPanel) return;
@@ -107,7 +89,6 @@ function mountCameras(root, opts = {}) {
     if (!res.enabled) return;
     const box = gid("t-status");
     box.innerHTML = "";
-    // One row per camera, with a Test of its talk line.
     (res.cameras || []).forEach(c => {
       const r = c.readiness || { state: c.configured ? "unknown" : "needs_password" };
       const name = prettyLabel(c.camera_name || c.camera_id);
@@ -122,9 +103,6 @@ function mountCameras(root, opts = {}) {
         ? " ready" + (r.elapsed_ms != null ? ` (${r.elapsed_ms} ms)` : "")
         : " — " + (r.message || r.state);
       text.append(b, t);
-      // This page is the INSTALLER's: under a camera that is not working, show
-      // the device's own sentence — the refusal checklist (talkback.advice), or
-      // when a paused camera resumes and how to resume it now.
       if (r.state !== "ready" && r.state !== "connecting" && r.detail) {
         const why = document.createElement("div");
         why.className = "faint talk-src";
@@ -170,7 +148,6 @@ function mountCameras(root, opts = {}) {
     } finally { b.disabled = false; b.textContent = "Check cameras"; }
   };
 
-  // The device re-checks cameras on a minutes scale; 30 s is plenty here.
   let talkRead = 0;
   async function refresh() {
     if (Date.now() - talkRead > 30000) { talkRead = Date.now(); talkStatus(); }
@@ -206,17 +183,15 @@ function mountCameras(root, opts = {}) {
     syncWall(cams);
   }
 
-  /* One camera per room: the dropdown only offers rooms not already taken
-     (keeps the in-progress selection so a background refresh never drops it). */
   function rebuildRooms(cams) {
     const sel = gid("c-room");
     if (!sel) return;
-    if (sel === document.activeElement) return;   // don't rebuild under the user
+    if (sel === document.activeElement) return;
     const cur = sel.value;
     const taken = new Set(cams.map(c => (c.room_name || "").toUpperCase()));
     const avail = ROOMS.filter(r => !taken.has(r.toUpperCase()) || r.toUpperCase() === cur.toUpperCase());
     const sig = cur + "|" + avail.join(",");
-    if (sel.dataset.sig === sig) return;      // nothing changed — don't churn
+    if (sel.dataset.sig === sig) return;
     sel.dataset.sig = sig;
     sel.innerHTML = `<option value="">— select room —</option>` +
       avail.map(r => `<option${r.toUpperCase() === cur.toUpperCase() ? " selected" : ""}>${r}</option>`).join("");
@@ -238,7 +213,7 @@ function mountCameras(root, opts = {}) {
       await api("/api/v1/cameras/control", { method: "POST", body: JSON.stringify(
         { edgeId: await edgeId(), cameraLabel: b.dataset.del, action: "stop" }) }).catch(() => {});
       try {
-        await api(`/api/v1/cameras/${b.dataset.del}`, { method: "DELETE" });  // edge also clears the cloud
+        await api(`/api/v1/cameras/${b.dataset.del}`, { method: "DELETE" });
         cvNotify("Camera removed", true);
       } catch (e) { cvNotify("Couldn't remove the camera — try again", false); }
       refresh();
@@ -247,7 +222,6 @@ function mountCameras(root, opts = {}) {
   const ptzSend = (cam, body) => api(`/api/v1/cameras/${cam}/ptz`,
     { method: "POST", body: JSON.stringify(body) }).catch(() => {});
 
-  /* ---- fullscreen live viewer (click a tile) + PTZ joystick box ---- */
   const MON_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>`;
   let fsOverlay = null, fsStream = null, fsEscHandler = null;
 
@@ -336,7 +310,6 @@ function mountCameras(root, opts = {}) {
   function syncWall(cams) {
     const grid = gid("c-grid");
     if (!grid) return;
-    // matrix: 1 → 1 col, 2-4 → 2 cols (2×1 / 2×2), 5+ → 3 cols (3×2), scrolls beyond.
     const cols = cams.length <= 1 ? 1 : cams.length <= 4 ? 2 : 3;
     grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
     const want = new Set(cams.map(c => c.camera_id));
@@ -368,12 +341,6 @@ function mountCameras(root, opts = {}) {
     });
   }
 
-  /* ---- the camera scan ----
-     The device signs in to every camera on its hotspot with its own camera
-     login while it scans; a green dot is a connected camera. Added ones are
-     locked; a connected one not added yet is picked (its dot lights up), shown
-     in the preview and saved with a room. The page names a camera by its IP
-     only — the device keeps the login and the stream addresses. */
   const esc = (x) => String(x == null ? "" : x).replace(/[&<>"']/g,
     ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
   const WHY = {
@@ -424,8 +391,6 @@ function mountCameras(root, opts = {}) {
     } catch (e) { out.innerHTML = `<span class="bad">✗ Scan failed — try again.</span>`; }
   }
 
-  /* The picked camera: its preview runs (a fresh still every PREVIEW_MS) until
-     another is picked, it is saved, or the page goes. */
   const PREVIEW_MS = 2500;
   let previewTimer = null, previewUrl = null;
   function pick(cam) {
@@ -451,7 +416,7 @@ function mountCameras(root, opts = {}) {
       try {
         const res = await fetch(`/api/v1/discovery/${encodeURIComponent(cam.ip)}/preview.jpg`,
                                 { cache: "no-store", credentials: "same-origin" });
-        if (res.status === 404) {             // the scan's result went stale
+        if (res.status === 404) {
           gid("d-preview-wait").textContent = "SCAN AGAIN";
           return;
         }
@@ -463,15 +428,12 @@ function mountCameras(root, opts = {}) {
           img.src = url; img.hidden = false;
           gid("d-preview-wait").style.display = "none";
         }
-      } catch (_) { /* the next try comes */ }
+      } catch (_) { }
     }
     if (!destroyed && DISC.sel === cam) previewTimer = setTimeout(() => loadPreview(cam), PREVIEW_MS);
   }
 
-  /* ---- cloud save (saveCamera batch) ---- */
   async function syncCamerasRaw(cameraId) {
-    // cameras.html passes the new camera's id so ONLY it is pushed (the server
-    // rejects re-sent cameras as duplicates); setup Continue omits it to push all.
     const q = cameraId ? `?camera_id=${encodeURIComponent(cameraId)}` : "";
     try { return await api("/api/v1/account/sync-cameras" + q, { method: "POST" }); }
     catch (e) { return { synced: false, reason: "__unreachable__" }; }
@@ -484,10 +446,9 @@ function mountCameras(root, opts = {}) {
     return r;
   }
 
-  /* ---- wire the static controls ---- */
   gid("d-scan").onclick = () => runScan(false);
 
-  gid("c-save").onclick = async () => {                  // "Save"
+  gid("c-save").onclick = async () => {
     const cam = DISC.sel;
     const room = gid("c-room").value.trim();
     if (!cam) return cvNotify("Pick a connected camera first.", false);
@@ -502,13 +463,12 @@ function mountCameras(root, opts = {}) {
         { edgeId: await edgeId(), cameraLabel: cid, action: "start" }) }).catch(() => {});
       gid("c-room").value = "";
       await refresh();
-      runScan(false);                                    // the saved one turns "added"
+      runScan(false);
       if (opts.cloudSaveOnAdd) {
-        const r = await syncCamerasRaw(cid);            // push ONLY the new camera
+        const r = await syncCamerasRaw(cid);
         if (r && r.synced)
           cvNotify("Saved — open the tile to set the camera's angle.", true);
         else
-          // The camera IS added + streaming locally; only the account save failed.
           cvNotify("Started on the device, but not saved to your account — "
             + (r && r.reason === "__unreachable__" ? "couldn't reach the server."
                : friendlyCloudError(r && r.reason).replace(/^Not saved — /, "")), false);
@@ -533,9 +493,6 @@ function mountCameras(root, opts = {}) {
     root.innerHTML = "";
   }
 
-  // Auto-scan the network on open so the operator doesn't have to click every
-  // time (the "Scan network" button stays for a manual re-scan). Runs after the
-  // first refresh so already-connected cameras show their green dot immediately.
   refresh().then(() => { if (!destroyed) runScan(false); });
   refreshTimer = setInterval(refresh, 5000);
   return { refresh, syncCameras, destroy };

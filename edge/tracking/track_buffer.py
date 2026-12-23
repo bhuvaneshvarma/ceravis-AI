@@ -6,8 +6,6 @@ from tracking.track_schema import TrackResult
 
 
 class TrackBuffer:
-    """Thread-safe latest-track-result store, one slot per camera."""
-
     __slots__ = ("_lock", "_tracks")
 
     def __init__(self) -> None:

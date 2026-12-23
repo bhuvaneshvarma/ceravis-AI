@@ -1,29 +1,4 @@
 #!/usr/bin/env python3
-"""
-The AI models, in two stages — both idempotent (finished work is skipped):
-
-  1. ONNX  (--onnx-only)  made ONCE, on any machine with the tools: the PC
-     builds them for the release bundle (setup/make_release.sh), so a device
-     needs neither internet nor torch. YOLO26 detection + pose are exported
-     with ultralytics (CPU torch, in a throwaway environment — inference never
-     uses torch). The .pt weights the export downloads are deleted afterwards.
-     Nothing is recognised in 2.0: there is no ReID or face model to build.
-
-  2. engines (default)    ONNX -> FP16 TensorRT engine with JetPack's own
-     trtexec (/usr/src/tensorrt/bin/trtexec, no Python deps). Engines are
-     specific to the GPU and the TensorRT that built them, so they are built
-     on the device itself and never copied from another one. Each engine gets
-     a fingerprint (<engine>.json: its ONNX's SHA-256, the TensorRT version,
-     the board, the build shapes):
-       * --reuse-from DIR (update.sh: the running release's models) takes an
-         engine from DIR only when its fingerprint matches exactly — the same
-         ONNX on the same TensorRT on this same board — else it is built;
-       * an engine whose fingerprint no longer matches this device (TensorRT
-         changed with a JetPack update) is rebuilt, never loaded stale.
-
-Where each file goes comes from the app's own settings (MODELS_DIR included),
-so the engines land exactly where the app loads them from.
-"""
 
 from __future__ import annotations
 
@@ -44,8 +19,6 @@ def _env(key: str, default: str) -> str:
 
 
 def _settings():
-    """The app's own settings. None inside a bare export venv without
-    pydantic-settings: the environment variables are used then."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "edge"))
     try:
         from config.settings import settings
@@ -83,8 +56,6 @@ def _trtexec() -> str | None:
     return str(jetpack_path) if jetpack_path.exists() else None
 
 
-# ONNX opset for the exports: 17 is read by every TensorRT the device may carry
-# (JetPack 6: TensorRT 10.3) and holds every operator these models use.
 ONNX_OPSET = 17
 
 
@@ -108,17 +79,11 @@ def _fingerprint_path(engine: Path) -> Path:
 
 
 class Model:
-    """One AI model: its ONNX file (stage 1) and, when it runs on TensorRT, the
-    engine built from it on the device (stage 2). Subclasses say how the ONNX
-    is made; the engine build is the same for all."""
-
     def __init__(self, name: str, onnx: Path, engine: Path | None = None,
                  shapes: list[str] | None = None) -> None:
         self.name, self.onnx, self.engine, self.shapes = name, onnx, engine, shapes
 
-    # ---- stage 1 ----------------------------------------------------
     def ensure_onnx(self) -> bool:
-        """True when the ONNX is there (made now, or already)."""
         if _have(self.onnx):
             return True
         self.onnx.parent.mkdir(parents=True, exist_ok=True)
@@ -127,14 +92,9 @@ class Model:
     def _make_onnx(self) -> bool:
         raise NotImplementedError
 
-    # ---- stage 2 ----------------------------------------------------
-    # What makes two engines the same; the ONNX's size and time only spare
-    # hashing it again at every start.
     IDENTITY = ("onnx_sha256", "tensorrt", "board", "shapes")
 
     def fingerprint(self, known: dict | None = None) -> dict | None:
-        """What an engine built here, now, from this ONNX would be; None when it
-        cannot be known (no TensorRT here, no ONNX)."""
         trt = _tensorrt_version()
         if trt is None or not _have(self.onnx):
             return None
@@ -157,8 +117,6 @@ class Model:
             return None
 
     def build_engine(self, reuse_from: "list[Path] | Path | None" = None) -> None:
-        """ONNX -> FP16 TensorRT engine via JetPack's trtexec — or, with
-        reuse_from, that folder's engine when its fingerprint matches exactly."""
         if self.engine is None:
             return
         if not _have(self.onnx):
@@ -167,7 +125,6 @@ class Model:
         have = self._recorded(self.engine) if _have(self.engine) else None
         want = self.fingerprint(have)
         if _have(self.engine):
-            # An engine from before fingerprints (none recorded) is trusted as built.
             if want is None or have is None or self._same(have, want):
                 print(f"[skip] {self.engine.name} already built")
                 return
@@ -183,8 +140,6 @@ class Model:
                                                       encoding="utf-8")
 
     def _reuse(self, folder: Path, want: dict) -> bool:
-        """Take the same engine from another release on THIS device — only when
-        its fingerprint proves it identical; then it is copied, never moved."""
         try:
             old = folder / self.engine.relative_to(_models_dir())
         except ValueError:
@@ -209,8 +164,6 @@ class Model:
         print(f"[trtexec] {self.onnx.name} -> {self.engine.name}  (FP16, ~3-8 min)")
         rc = subprocess.run(cmd).returncode
         if rc != 0 and self.shapes:
-            # An ONNX exported with a fixed batch rejects explicit shapes: build
-            # it as the one-frame engine it is.
             print("[trtexec] retrying without batch shapes (fixed-batch ONNX)")
             rc = subprocess.run([a for a in cmd if a not in self.shapes]).returncode
         if rc == 0 and _have(self.engine):
@@ -220,15 +173,10 @@ class Model:
 
 
 class YoloModel(Model):
-    """YOLO26 detection / pose, exported with ultralytics. dynamic=True gives
-    the ONNX a dynamic batch, so its engine detects on several cameras' frames
-    in one call (detection/detection_runner.py)."""
-
     def __init__(self, name: str, weights: str, engine: Path, imgsz: int,
                  batch: int = 1) -> None:
         shapes = None
         if batch > 1:
-            # Ultralytics names the input "images"; batch 1..N at the fixed size.
             s = f"3x{imgsz}x{imgsz}"
             shapes = [f"--minShapes=images:1x{s}", f"--optShapes=images:{batch}x{s}",
                       f"--maxShapes=images:{batch}x{s}"]
@@ -245,10 +193,6 @@ class YoloModel(Model):
             return False
         print(f"[onnx] {self.weights} -> {self.onnx}  (imgsz={self.imgsz}, cpu, "
               f"{'dynamic batch' if self.dynamic else 'batch 1'}, opset {ONNX_OPSET})")
-        # Downloaded into a scratch folder, so the .pt never lingers anywhere.
-        # YOLO26 exports its end-to-end (NMS-free) head by default — output is
-        # final detections [x1,y1,x2,y2,conf,cls], which is exactly what
-        # yolo_detector.py / yolo_pose.py parse.
         here = os.getcwd()
         with tempfile.TemporaryDirectory(prefix="ceravis-onnx-") as tmp:
             os.chdir(tmp)
@@ -271,8 +215,6 @@ class YoloModel(Model):
 
 
 def catalog() -> list[Model]:
-    """Every model the app uses, from its settings — the one list both stages,
-    the installer and the release bundle work from."""
     det_engine = Path(_cfg("detection_model_path", "models/detection/yolo26m.engine"))
     pose_engine = Path(_cfg("pose_model_path", "models/pose/yolo26m-pose.engine"))
     return [
@@ -285,8 +227,6 @@ def catalog() -> list[Model]:
 
 
 def remove_leftover_weights(edge: Path | None = None) -> None:
-    """The .pt weights are only ever an input to the ONNX export; once every
-    ONNX exists nothing reads them. Older exports left them in edge/."""
     edge = edge or Path(__file__).resolve().parents[1] / "edge"
     for name in {_cfg("detection_weights", "yolo26m.pt"), _cfg("pose_weights", "yolo26m-pose.pt")}:
         stale = edge / Path(name).name
@@ -296,26 +236,16 @@ def remove_leftover_weights(edge: Path | None = None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    # Stage 1 alone (needs the export tools). The engine builds then happen in a
-    # separate, torch-free process — keeping ~2 GB of RAM free for trtexec,
-    # which otherwise can fail CUDA init on the shared-memory Orin Nano ("no
-    # CUDA-capable device is detected").
+    ap = argparse.ArgumentParser(
+        description="Build the AI models: ONNX (--onnx-only), then this device's TensorRT engines.")
     ap.add_argument("--onnx-only", action="store_true", help="stage 1: the ONNX models only")
     ap.add_argument("--reuse-from", type=Path, metavar="DIR", action="append",
                     help="take an engine from DIR only when its fingerprint matches exactly "
                          "(repeatable: the first folder that matches)")
-    # The release builder's engine collector (setup/collect_bench_models.sh):
-    # record the fingerprint of every engine already built HERE that has none
-    # (built before fingerprints, from the ONNX beside it), then print the
-    # models folder and every file a release needs — nothing is rebuilt.
     ap.add_argument("--fingerprint", action="store_true",
                     help="record missing engine fingerprints, print the files to ship")
     ap.add_argument("--list", action="store_true",
                     help="print each model's ONNX path under MODELS_DIR (missing ones marked)")
-    # The service's start-up self-heal: when every engine is there, nothing else
-    # is checked (no TensorRT import — seconds off every start). Install and
-    # update run the full check, fingerprints included.
     ap.add_argument("--quick", action="store_true",
                     help="exit at once when every engine exists")
     args = ap.parse_args(argv)

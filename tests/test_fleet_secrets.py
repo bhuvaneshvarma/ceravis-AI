@@ -1,21 +1,3 @@
-"""
-The fleet's secrets from ceravis-secrets.env, on the device (owner, 2026-12-10):
-
-  1. the central FMS's live token — the two-part stream token sealed with the
-     FMS's secret (FMS_HMAC_SECRET): opens LIVE only, on this device only,
-     used once, never after its exp; a device-sealed token cannot pretend to
-     be the FMS's; no secret set = refused;
-  2. the camera login (CAMERA_USERNAME / CAMERA_PASSWORD): a scanned Tapo
-     camera is "auto"; probing it with no login uses the device's and the
-     reply's URIs carry no login; saving it puts the login back on the device;
-     a camera with its own typed login is left alone;
-  3. the Tapo password (TAPO_PASSWORD) becomes talk-back's home password at
-     start, unless an operator typed one;
-  4. the installer takes the new keys, stores them root-only, hands four to
-     the app, and runs the central agent's command once.
-
-    python tests/test_fleet_secrets.py
-"""
 from __future__ import annotations
 
 import base64
@@ -56,13 +38,12 @@ def refused(fn) -> str | None:
     return None
 
 
-DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"   # dummy
-FMS_SECRET = "dummy-fms-secret-for-tests-only"                                    # dummy
+DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"
+FMS_SECRET = "dummy-fms-secret-for-tests-only"
 ME = identity().name
 (_TMP / ceravis_api.EDGE_KEY_FILE).write_text(DEVICE_KEY, encoding="utf-8")
 
 
-# The FMS's snippet, as handed to the devops team (DOCS/fms_live_token.py).
 def live_bearer(secret: str, device_id: str, camera: str | None = None,
                 ttl: int = 60, sub: str = "central-fms", act: str = "live") -> str:
     now = int(time.time())
@@ -76,7 +57,6 @@ def live_bearer(secret: str, device_id: str, camera: str | None = None,
     return f"{part1}.{seal}"
 
 
-# --------------------------------------------------------------------------
 print("\n1. the central FMS's live token")
 settings.fms_hmac_secret = ""
 check("no FMS secret on the device: an FMS token is refused",
@@ -113,9 +93,6 @@ check("a token sealed with the FMS secret but another sub is refused (not the FM
       == "signature does not match")
 check("another secret's seal is refused",
       refused(lambda: ca.verify_token(live_bearer("not-the-secret", ME), "live", once=True)) is not None)
-# A token the DEVICE key sealed that names the FMS marker itself stays a
-# device token: still taken for playback (the device's own rules), never
-# turned into an FMS one.
 forged = dict(aud=ME, act="playback", iat=now, exp=now + 60, jti=uuid.uuid4().hex)
 forged["\x00fms"] = True
 p1 = base64.urlsafe_b64encode(json.dumps(forged).encode()).rstrip(b"=").decode()
@@ -125,7 +102,6 @@ check("a device-sealed token cannot claim to be the FMS's", "\x00fms" not in c)
 check("the device's own tokens still work beside the FMS's (playback with the device key)",
       c.get("act") == "playback")
 
-# --------------------------------------------------------------------------
 print("\n2. the camera login: the scan connects the hotspot's cameras by itself")
 from fastapi import HTTPException                                    # noqa: E402
 from api import discovery_routes as dr                               # noqa: E402
@@ -210,7 +186,6 @@ check("the camera list never carries a login", "fleetcam" not in listed and "p%4
       and "rtsp://10.42.0.20:554/stream1" in listed)
 check("...and the stored record keeps it", stored.rtsp_url.startswith("rtsp://fleetcam:"))
 
-# --------------------------------------------------------------------------
 print("\n3. the Tapo password: talk-back's home password")
 from talkback import credentials as tc                               # noqa: E402
 
@@ -230,7 +205,6 @@ check("the device's Tapo password replaces a typed one, and a typed per-camera o
       and "cam_9" not in tc._read())
 check("...and then stays as it is", tc.use_device_password() is False)
 
-# --------------------------------------------------------------------------
 print("\n4. the installer")
 install = (ROOT / "setup" / "install.sh").read_text(encoding="utf-8")
 lib = (ROOT / "setup" / "lib.sh").read_text(encoding="utf-8")
@@ -249,7 +223,6 @@ check("the central agent's command is NOT handed to the app",
 check("the central agent runs once per command, never printed, at the install's end",
       "install_central_agent.sh" in install and "fingerprint" in agent
       and 'bash -c "$(cat "$CMD_FILE")"' in agent and "echo \"$(cat" not in agent)
-# Run for real (stand-ins for root and systemctl): never installed twice.
 import shutil as _sh, subprocess as _sp                               # noqa: E401,E402
 _bash = _sh.which("bash")
 if _bash is None:
@@ -297,7 +270,6 @@ check("the install ends with every service's state", "---- services ----" in ins
 check("the passphrase is asked on one small screen (whiptail), fed to openssl by stdin",
       "whiptail" in usb and "-pass stdin" in usb)
 
-# --------------------------------------------------------------------------
 print("\n5. the reference device's engines (collect -> ship -> reuse)")
 import contextlib, io, importlib.util, shutil                        # noqa: E401,E402
 spec = importlib.util.spec_from_file_location("export_models", ROOT / "setup" / "export_models.py")
@@ -309,7 +281,7 @@ _catalog = em.catalog
 def on(folder):
     em._models_dir = lambda: folder
     ms = _catalog()
-    for m in ms:                                   # the catalog's paths, re-rooted
+    for m in ms:
         rel_o = m.onnx.relative_to(m.onnx.parents[1]); m.onnx = folder / rel_o
         if m.engine is not None:
             m.engine = folder / m.engine.relative_to(m.engine.parents[1])
@@ -329,7 +301,7 @@ check("--fingerprint records a fingerprint for an engine that had none, rebuilds
 check("...and lists the folder and exactly the ONNX, engines and fingerprints to ship",
       lines[0] == f"DIR {bench}" and sum(l.startswith("FILE ") for l in lines) == 3 * len(ms))
 ms2 = on(device)
-for m, src in zip(ms2, ms):                         # the release's ONNX = the bench's
+for m, src in zip(ms2, ms):
     m.onnx.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(src.onnx, m.onnx)
 em.Model._build = lambda self: (_ for _ in ()).throw(AssertionError("built"))
 with contextlib.redirect_stdout(io.StringIO()):
@@ -339,7 +311,7 @@ check("a device with the same ONNX, TensorRT and board copies the engines (first
       all(m.engine.read_bytes().startswith(b"engine-") for m in ms2))
 built = []
 em.Model._build = lambda self: (built.append(self.name), self.engine.write_bytes(b"built"))
-em._board = lambda: "nvidia,p3767-0003"            # another board
+em._board = lambda: "nvidia,p3767-0003"
 for m in ms2:
     m.engine.unlink(); em._fingerprint_path(m.engine).unlink()
 with contextlib.redirect_stdout(io.StringIO()):

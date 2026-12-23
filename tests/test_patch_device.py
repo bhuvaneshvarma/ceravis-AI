@@ -1,23 +1,4 @@
 #!/usr/bin/env python3
-"""
-setup/patch_device.sh — patching a few files of an installed release.
-
-Run against a stand-in install folder with stand-ins for sudo and systemctl;
-the "GitHub" is a local folder served through curl's file:// URLs.
-
-Covered:
-  files equal to FROM are replaced by TO, backed up, the service restarted and
-  /health waited for;
-  a file that is neither FROM nor TO (hand-edited, another release) stops it
-  before ANY file is changed;
-  running it again is a no-op ("already patched"), no restart;
-  ROLLBACK.sh puts the old files back;
-  a file not in the release is refused (that is a release, not a patch);
-  a branch name instead of a hash and a path leaving the repo are refused;
-  a service that never answers /health is reported (exit 2) with the undo.
-
-    python tests/test_patch_device.py
-"""
 from __future__ import annotations
 
 import os
@@ -29,8 +10,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "setup" / "patch_device.sh"
-# shutil.which, not a bare "bash": on Windows CreateProcess would find System32's
-# WSL launcher before Git Bash.
 BASH = shutil.which("bash")
 FAILURES: list[str] = []
 
@@ -60,7 +39,6 @@ for f, (a, b) in FILES.items():
 BIN.mkdir()
 (BIN / "sudo").write_text('#!/usr/bin/env bash\nexec "$@"\n')
 (BIN / "systemctl").write_text(f'#!/usr/bin/env bash\necho "$@" >> "{TMP.as_posix()}/systemctl.log"\n')
-# Windows cannot hold a Linux owner: chown is a stand-in (chmod is the real one).
 (BIN / "chown").write_text('#!/usr/bin/env bash\nexit 0\n')
 for b in BIN.iterdir():
     b.chmod(0o755)
@@ -126,7 +104,6 @@ check("ROLLBACK.sh restores the FROM files and restarts",
 
 print("\na release whose text file has other line endings is still recognised")
 reset_app()
-# What the 1.3.0 build (Windows, autocrlf) made of a CRLF file: \r\r\n.
 (APP / files[1]).write_bytes(FILES[files[1]][0].replace("\r\n", "\r\r\n").encode())
 r = run(OLD, NEW, *files)
 check("patched, and the file now has exactly the TO bytes",

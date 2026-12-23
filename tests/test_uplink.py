@@ -1,19 +1,3 @@
-"""
-The internet reaches the device by Ethernet cable (its Wi-Fi runs the camera
-hotspot) — what the device sees and what it tells the person at the device:
-
-1. the Ethernet port, read from a stand-in /sys/class/net: plugged or not; the
-   Wi-Fi radio, the USB-C link and virtual interfaces are never taken for it
-2. the one verdict (api/setup_routes.internet_problem) the first-run screen and
-   the status problems share: nothing when the app server answers, else the
-   step that fixes it — plug a cable in, use a LAN port, check the router
-3. the addresses shown for the home network: never the hotspot, the USB-C link
-   or a container's (Docker's 172.17.0.1 once showed as "Home network")
-
-Pure Python: runs anywhere.
-
-Run:  PYTHONPATH=edge python tests/test_uplink.py
-"""
 from __future__ import annotations
 
 import sys
@@ -63,7 +47,7 @@ iface(root / "b", "enP8p1s0", carrier="0")
 down = net.wired_uplink(root / "b")
 check("no cable -> not plugged (the USB-C link and Wi-Fi do not count)",
       down.cable is False and down.iface == "enP8p1s0", str(down))
-iface(root / "c", "enP8p1s0", carrier=None)              # interface down: no carrier file
+iface(root / "c", "enP8p1s0", carrier=None)
 check("a port that is down reads as unplugged", net.wired_uplink(root / "c").cable is False)
 check("not Linux -> unknown", net.wired_uplink(root / "nowhere").cable is None)
 

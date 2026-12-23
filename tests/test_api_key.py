@@ -1,16 +1,3 @@
-"""
-The app-server API key: where it comes from, and what the edge says without it.
-
-The key (it signs a device's very first sendOtp; every call after is signed
-with the device's own key, and no /v1/ai call carries it) is a secret in the root-only
-/etc/ceravis/credstore/ceravis_api_key, which systemd hands ceravis.service as a
-credential (the app reads it from $CREDENTIALS_DIRECTORY). A device without it must not fail silently: /api/v1/system/status lists why, and
-so does a device still on the old key that was published in this repo.
-
-Nothing here calls the app server.
-
-Run:  PYTHONPATH=edge python tests/test_api_key.py
-"""
 import os
 import re
 import sys
@@ -137,14 +124,12 @@ for script in ("setup.sh", "upgrade.sh"):
           and (script == "setup.sh" or at < text.find("systemctl restart ceravis")))
 
 
-
 print("\n5. replacing the key: install_api_key.sh --replace")
 import shutil                                    # noqa: E402
 import subprocess                                # noqa: E402
 
 
 def real_bash():
-    """A real bash. On Windows the `bash` on PATH is usually WSL's launcher, so take Git's."""
     if os.name != "nt":
         return shutil.which("bash") or "bash"
     git = shutil.which("git")
@@ -162,8 +147,6 @@ store.mkdir()
 log = box / "sudo.log"
 layout = box / "layout.env"
 layout.write_text("")
-# sudo runs only what touches the stand-in credstore (test, cat, sh); anything else
-# (unit files, systemctl, rm, chown) is only LOGGED, so nothing on this machine changes.
 (box / "bin" / "sudo").write_text(
     "#!/bin/sh\n"
     'case "$1" in test|cat|sh) exec "$@" ;; esac\n'

@@ -1,25 +1,5 @@
 from __future__ import annotations
 
-"""
-Forwards actionable alerts to the CERAVIS app server.
-
-Subscribes to the same EventBus the MQTT publisher uses. For every enriched
-event whose severity is in CLOUD_ALERT_SEVERITIES (default critical + warning),
-it queues saveAlert with:
-    the patient = the one the app server has this device assigned to
-    alertType     = the event type, upper-cased (e.g. "FALL")
-    messageText   = the event's one wording (alerts.alert_format.describe)
-
-It does not talk to the network itself. Every upload is handed to the sender
-(integration/outbox_sender.py), which sends it live at once and keeps it on the
-SSD only if the send fails — so an alert raised while the internet is down is
-sent when it returns, instead of being logged and lost. Detection, streaming,
-recording and LAN live view are unaffected either way; only the cloud hop waits.
-
-Handing over never blocks this loop and never raises. Stays silent if the app
-server isn't configured or no account has been verified yet.
-"""
-
 import logging
 import queue
 import threading
@@ -44,33 +24,18 @@ from storage.outbox_store import (PRIORITY_ALERT, PRIORITY_AMBIENT,
 
 logger = logging.getLogger("alerts")
 
-# event_type -> the backend AlertType enum. Explicit so the wire value is a
-# deliberate contract, not an artifact of upper-casing the internal event name
-# (fall -> FALL, no_motion -> NO_MOTION). Anything unmapped falls back to upper().
 _ALERT_TYPE = {"fall": "FALL", "no_motion": "NO_MOTION"}
 
-# How many people's open no_motion slots are remembered for linking their
-# follow-up snapshots. A slot lasts minutes, so a handful is plenty; the cap
-# keeps the map from growing with every new track id.
 _MAX_SLOTS = 32
 
 
-
 def _priority_of(etype: str, is_alert: bool) -> int:
-    """How urgently this event's uploads leave the device.
-
-    A fall is the reason the product exists, so it and the media that proves it
-    outrank everything else in the queue: raised during a backlog it is sent
-    FIRST, not after the posture snapshots that happen to be older. Other alerts
-    (no-motion) come next, ambient snapshots last."""
     if etype == "fall":
         return PRIORITY_FALL
     return PRIORITY_ALERT if is_alert else PRIORITY_AMBIENT
 
 
 def _category_of(event) -> str:
-    """The saveSnapshot `category` for an event — its alert/event type
-    (FALL, NO_MOTION, …), the same vocabulary saveAlert's alertType uses."""
     et = (event.event_type or "").lower()
     return _ALERT_TYPE.get(et, et.upper())
 
@@ -78,31 +43,22 @@ def _category_of(event) -> str:
 class CloudAlertPublisher:
     def __init__(self, bus: EventBus, sender: OutboxSender) -> None:
         self._queue = bus.subscribe()
-        # The ONLY way out of this process to the app server for event uploads.
         self._sender = sender
         self._account = AccountConfig()
         self._cameras = CameraConfig()
         self._severities = {s.strip().lower()
                             for s in settings.cloud_alert_severities.split(",")
                             if s.strip()}
-        self._event_types = {s.strip().lower()           # alert + snapshot
+        self._event_types = {s.strip().lower()
                              for s in settings.cloud_alert_event_types.split(",")
                              if s.strip()}
-        self._snapshot_types = {s.strip().lower()         # snapshot ONLY (no alert)
+        self._snapshot_types = {s.strip().lower()
                                 for s in settings.cloud_snapshot_event_types.split(",")
                                 if s.strip()}
         self._running = False
         self._thread: threading.Thread | None = None
         self._warned_no_account = False
-        # (camera_id, track_id) -> the outbox JOB id of that person's current
-        # no_motion alert, so the follow-up no_motion_snapshot burst (fired
-        # minute-by-minute over the rest of the slot) links back to the alert
-        # that opened it. A job id, not an alertId, because offline the server
-        # has not issued one yet — the sender substitutes the real alertId when
-        # the alert lands, so the linkage survives an outage of any length.
         self._slot_alert_job: dict = {}
-        # camera_id -> monotonic time of its last fall clip, so a burst of fall
-        # events for one incident yields a single clip (fall_clip_cooldown_secs).
         self._fall_clip_at: dict = {}
 
     def start(self) -> None:
@@ -132,19 +88,14 @@ class CloudAlertPublisher:
             try:
                 self._publish(event)
             except Exception:
-                # This thread is the only way an event reaches the carer: one
-                # bad event (a broken snapshot, a config read) must never end
-                # it (review AI-13). It is logged and the next one goes on.
                 logger.exception("cloud publish failed for %s %s — skipped",
                                  getattr(event, "event_type", "?"),
                                  getattr(event, "event_id", "?"))
 
     def _publish(self, event) -> None:
-        """Queue one event's alert, snapshot and clip in the outbox."""
         etype = (event.event_type or "").lower()
-        # A system problem (rules/system_rule.py) never leaves the device.
-        is_alert = etype in self._event_types           # saveAlert + saveSnapshot
-        is_snap = etype in self._snapshot_types         # saveSnapshot only
+        is_alert = etype in self._event_types
+        is_snap = etype in self._snapshot_types
         if not (is_alert or is_snap):
             return
         if not (self._account.get().get("email") or "").strip():
@@ -157,9 +108,6 @@ class CloudAlertPublisher:
                 error="not sent — no verified account (run setup step 1)")
             return
         message = describe(event)
-        # The alert is raised FIRST and its media against it, so the server
-        # always sees the alert before the media that belongs to it (the
-        # photo carries the alertId the alert is given) — offline or on.
         alert_job = None
         priority = _priority_of(etype, is_alert)
         if is_alert:
@@ -168,30 +116,16 @@ class CloudAlertPublisher:
                 priority=priority)
             if etype == "no_motion":
                 self._slot_alert_job[(event.camera_id, event.track_id)] = alert_job
-                while len(self._slot_alert_job) > _MAX_SLOTS:   # oldest first
+                while len(self._slot_alert_job) > _MAX_SLOTS:
                     self._slot_alert_job.pop(next(iter(self._slot_alert_job)))
         elif etype == "no_motion_snapshot":
-            # a follow-up snap in the no_motion slot -> the slot's alert job
             alert_job = self._slot_alert_job.get((event.camera_id, event.track_id))
-        # Snapshot goes with both alert and snapshot-only events (Phase B will
-        # populate snapshot_paths with the first/middle/last 3-frame nest).
-        # The media inherits the event's urgency, so a fall's still leaves
-        # with the fall rather than behind the ambient backlog.
         self._queue_snapshots(event, alert_job, priority)
-        # A FALL also gets the moving footage: merge the recorded segments
-        # around the instant and send that clip by its own call,
-        # saveSnapshotVideo, linked by the same alertId + annotation. Deferred
-        # (the post-roll must finish writing) and best-effort — it never blocks
-        # this event, and the still above never waits for it.
         if is_alert and etype == "fall":
             self._schedule_fall_clip(event, message, alert_job)
 
     def _queue_snapshots(self, event, alert_job=None,
                          priority: int = PRIORITY_AMBIENT) -> None:
-        """Queue each still tied to this alert as the multipart `image` file,
-        linked to the alert's outbox job so the server-issued alertId is stamped
-        on it at delivery. One today; the first/middle/last nest once Phase B
-        fills snapshot_paths."""
         paths = list(event.snapshot_paths or [])
         if not paths and event.snapshot_path:
             paths = [event.snapshot_path]
@@ -201,9 +135,6 @@ class CloudAlertPublisher:
         category = _category_of(event)
         n = len(paths)
         for i, rel in enumerate(paths):
-            # Shared resolver (common.event_snapshots) — the file the enricher
-            # wrote. Queued BY REFERENCE: the outbox reads it once, at send time,
-            # so a still is never copied into RAM or a spool to wait its turn.
             f = snapshot_file(rel)
             if f is None:
                 continue
@@ -212,11 +143,7 @@ class CloudAlertPublisher:
                                         depends_on=alert_job, category=category,
                                         priority=priority)
 
-    # ---- fall incident clip ------------------------------------------
     def _schedule_fall_clip(self, event, text: str, alert_job) -> None:
-        """Kick off the deferred fall-clip build for this event (once per camera
-        per incident). Returns immediately — the merge + upload run on a daemon
-        thread so the event loop is never blocked."""
         if not settings.fall_clip_enabled:
             return
         try:
@@ -228,12 +155,12 @@ class CloudAlertPublisher:
         now = time.monotonic()
         last = self._fall_clip_at.get(event.camera_id, 0.0)
         if now - last < settings.fall_clip_cooldown_secs:
-            return                                  # same incident — one clip only
+            return
         self._fall_clip_at[event.camera_id] = now
         try:
             at = datetime.fromisoformat(event.timestamp)
             if at.tzinfo is None:
-                at = at.astimezone()                # naive -> device-local
+                at = at.astimezone()
         except Exception:
             at = clock.now()
         threading.Thread(
@@ -244,15 +171,6 @@ class CloudAlertPublisher:
 
     def _build_and_queue_fall_clip(self, rec_path, at, text, camera_number,
                                    alert_job) -> None:
-        """Wait for the post-roll footage to flush, merge the clip, and queue it
-        as a saveSnapshotVideo linked to the same alert as the still — the clip
-        and its link only; the still and the alert already went.
-
-        The clip is built from LOCAL recordings, so it is produced normally
-        during an outage — the footage never depended on the internet. Only its
-        upload waits in the queue."""
-        # The footage after the fall is still being recorded when the alert
-        # fires: the clip goes as soon as it is on disk up to at + post.
         wait_for_footage(rec_path, at, settings.fall_clip_post_secs)
         try:
             clip = build_incident_clip(rec_path, at, settings.fall_clip_pre_secs,

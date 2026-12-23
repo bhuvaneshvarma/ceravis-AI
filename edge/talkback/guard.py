@@ -1,37 +1,5 @@
 from __future__ import annotations
 
-"""
-Stop our own retries from locking a camera out.
-
-On 2026-09-21 the bench cameras collected ~25 refused logins in an afternoon, and
-almost none of them were a person deciding to try again: a refused socket looked
-like a network blip, so the browser retried it; a vague failure triggered a
-diagnostic test; the self-check re-tried on schedule; diagnose tried twelve
-shapes, twice. Cameras lock accounts out for exactly that pattern, and a locked
-camera is a second fault stacked on the first.
-
-The rule: a camera that has refused the SAME credential several times in a row is
-not asked again until a cool-down passes. A person who changes the password —
-or re-enters it, which is a deliberate act — resets it at once. Anything else
-that would dial the camera is refused locally with a sentence saying why and
-until when, and costs the camera nothing.
-
-    refusals in a row   paused for
-    1 - 2               not paused (typos happen)
-    3                   15 min
-    4                   30 min
-    5                   60 min
-    6+                  3 h
-
-The state is shared across PROCESSES, because the command line runs outside the
-service and its attempts count just the same. So it lives in a small file next to
-the credentials, and the pause is a wall-clock epoch: a monotonic deadline means
-nothing to another process, or after the restart it has to survive. That is the
-same reason the outbox stores `next_attempt` as an epoch (tests/test_time_unified
-DEADLINE_EXEMPT). No secret is stored: the credential is represented by a short
-fingerprint of its hash, enough to notice that it CHANGED.
-"""
-
 import hashlib
 import json
 import logging
@@ -47,17 +15,15 @@ from .protocol import TalkbackError
 
 logger = logging.getLogger("talkback.guard")
 
-_DATA = settings.data_path        # anchored by settings — follows DATA_DIR
+_DATA = settings.data_path
 _FILE = _DATA / "talkback_guard.json"
 _lock = threading.Lock()
 
 FREE_REFUSALS = 2
-# Pause after the 3rd, 4th, 5th and 6th-or-later refusal in a row.
 _PAUSE_SECS = (15 * 60, 30 * 60, 60 * 60, 3 * 60 * 60)
 
 
 def fingerprint(credential) -> str:
-    """Enough to tell that a credential changed; useless for anything else."""
     material = getattr(credential, "sha256", "") or ""
     return hashlib.sha256(("guard:" + material).encode()).hexdigest()[:12]
 
@@ -87,18 +53,14 @@ def _at(epoch: float) -> str:
 
 
 def paused_until(camera_id: str, credential) -> float:
-    """Epoch until which this camera must not be dialled with this credential,
-    or 0 when it may be."""
     row = _read().get(camera_id) or {}
     if row.get("fp") != fingerprint(credential):
-        return 0.0                      # a different credential starts clean
+        return 0.0
     until = float(row.get("until") or 0)
     return until if until > time.time() else 0.0
 
 
 def check(camera_id: str, credential, name: str = "") -> None:
-    """Raise TalkbackError('cooldown') if this camera is paused. Called before
-    ANY connection to the camera, so a paused camera costs nothing."""
     until = paused_until(camera_id, credential)
     if not until:
         return
@@ -111,8 +73,6 @@ def check(camera_id: str, credential, name: str = "") -> None:
 
 
 def refused(camera_id: str, credential, count: int = 1) -> float:
-    """Record `count` refusals of this credential. Returns the pause epoch (0 when
-    not paused yet)."""
     fp = fingerprint(credential)
     with _lock:
         data = _read()
@@ -131,7 +91,6 @@ def refused(camera_id: str, credential, count: int = 1) -> float:
 
 
 def accepted(camera_id: str) -> None:
-    """The camera took the credential: forget every refusal."""
     with _lock:
         data = _read()
         if data.pop(camera_id, None) is not None:
@@ -139,8 +98,6 @@ def accepted(camera_id: str) -> None:
 
 
 def reset(camera_ids=None) -> None:
-    """A person changed or re-entered a password: clear the pause for those
-    cameras (all of them for the home password)."""
     with _lock:
         data = _read()
         if camera_ids is None:
@@ -155,7 +112,6 @@ def reset(camera_ids=None) -> None:
 
 
 def snapshot() -> dict:
-    """For /health: per camera, refusals in a row and the pause, if any."""
     now = time.time()
     out = {}
     for cid, row in _read().items():

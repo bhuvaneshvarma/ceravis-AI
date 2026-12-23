@@ -1,18 +1,3 @@
-"""
-The three foundations every other module stands on:
-
-1. Device identity — the name made from the Jetson serial is unique for every
-   different serial (a one-to-one encoding, not a hash), stable, and valid as a
-   hostname and a Wi-Fi SSID.
-2. Paths — every location in settings is absolute, data/ and models/ follow
-   DATA_DIR / MODELS_DIR, and nothing depends on the folder Python started in.
-3. Atomic writes — a saved file is complete or untouched, a secret is never
-   readable by others, and a failed write leaves no temporary file behind.
-
-Pure Python: runs anywhere.
-
-Run:  PYTHONPATH=edge python tests/test_foundations.py
-"""
 from __future__ import annotations
 
 import os
@@ -66,7 +51,7 @@ check("this machine has an identity", bool(device_identity.identity().code))
 
 
 print("\n2. paths")
-base = Path(tempfile.gettempdir()).resolve()          # absolute on any OS
+base = Path(tempfile.gettempdir()).resolve()
 X, M = base / "srv-x", base / "srv-m"
 s = settings_mod.Settings(_env_file=None, data_dir=str(X), models_dir=str(M))
 check("data_dir stays absolute", Path(s.data_dir) == X)
@@ -92,8 +77,6 @@ check("an absolute path is kept as given",
 check("device_id defaults to the device name",
       d.device_id == device_identity.identity().name)
 
-# The device's layout file (/etc/ceravis/layout.env) — what a tool run by hand
-# reads to find the service's folders; DATA_DIR / MODELS_DIR still win.
 lay = base / "ceravis-layout-test.env"
 LD, LM = base / "lay-data", base / "lay-models"
 lay.write_text(f'# written by the installer\nCERAVIS_ROOT=/opt/ceravis/current\n'

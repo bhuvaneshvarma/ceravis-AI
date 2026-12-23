@@ -8,22 +8,6 @@ from detection.detection_schema import (
 
 
 class DetectionBuffer:
-    """
-    Thread-safe storage for latest detections.
-
-    Stores one DetectionResult
-    per camera.
-
-    Writer:
-        DetectionRunner
-
-    Readers:
-        Tracking
-        Pose
-        Rules
-        APIs
-    """
-
     def __init__(self) -> None:
 
         self._lock = RLock()
@@ -32,10 +16,6 @@ class DetectionBuffer:
             str,
             DetectionResult
         ] = {}
-
-    # ====================================================
-    # Write
-    # ====================================================
 
     def update(
         self,
@@ -47,10 +27,6 @@ class DetectionBuffer:
             self._detections[
                 result.camera_id
             ] = result
-
-    # ====================================================
-    # Read
-    # ====================================================
 
     def get(
         self,
@@ -72,10 +48,6 @@ class DetectionBuffer:
             return dict(
                 self._detections
             )
-
-    # ====================================================
-    # Maintenance
-    # ====================================================
 
     def clear(
         self,

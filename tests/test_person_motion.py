@@ -1,24 +1,3 @@
-"""
-Person moving — with two or more people in view, ONE merged snapshot when
-people change posture (owner, 2026-11-30).
-
-  1. only a posture CHANGE counts: a hand movement, a first sighting and a
-     brief flip send nothing;
-  2. with one person in view nothing is sent (PostureRule narrates), and a
-     burst that drops to one person is dropped;
-  3. every camera's changes in a burst are ONE alert, its photo from the
-     busiest room;
-  4. at most one per interval OVERALL; changes in the cooldown are not saved up;
-  5. a lying down whose fall already alerted is not counted again; getting up
-     is a change;
-  6. a titled cloud SNAPSHOT, never an alert, and nothing gates it; one event
-     that fails to publish never stops the ones after it;
-  7. one frame produces ONE picture: the snapshot gives way;
-  8. the text counts the movers room by room and the others in view, and never
-     names anyone.
-
-Run:  PYTHONPATH=edge python tests/test_person_motion.py
-"""
 import io
 import pathlib
 import sys
@@ -34,7 +13,7 @@ from rules.person_motion_rule import PersonMotionRule
 failures: list[str] = []
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 NOW = [1000.0]
-person_motion_rule.time = NS(monotonic=lambda: NOW[0])   # a clock the test drives
+person_motion_rule.time = NS(monotonic=lambda: NOW[0])
 settings.posture_event_dwell_secs = 3.0
 settings.person_motion_gather_secs = 5.0
 settings.person_motion_interval_secs = 60.0
@@ -49,14 +28,12 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 class Home:
-    """Who is seen, where, in which posture; whose fall has alerted."""
-
     def __init__(self, **people) -> None:
-        self.people = dict(people)       # "camA_1" -> Posture
+        self.people = dict(people)
         self.alerted: set = set()
         self.posture_tracker = NS(fall_alerted=lambda c, t: (c, t) in self.alerted)
 
-    def __call__(self, _now):            # ctx.people(now)
+    def __call__(self, _now):
         out = []
         for key, posture in self.people.items():
             cam, tid = key.rsplit("_", 1)
@@ -65,7 +42,6 @@ class Home:
 
 
 def run(rule, home, secs=1, **changes):
-    """Set postures, then run the 1 Hz rule for `secs` seconds."""
     home.people.update(changes)
     ctx = NS(people=home, posture_tracker=home.posture_tracker)
     out = []
@@ -76,7 +52,6 @@ def run(rule, home, secs=1, **changes):
 
 
 def settled(*people):
-    """A rule and a home whose people have been seen (first sightings done)."""
     home = Home(**{p: S for p in people})
     rule = PersonMotionRule()
     run(rule, home, 2)
@@ -112,22 +87,22 @@ print("\n2. one person in view: nothing (PostureRule narrates)")
 rule, home = settled("camA_1")
 check("alone, a sit down is not sent here", run(rule, home, 12, camA_1=SIT) == [])
 rule, home = settled("camA_1", "camB_5")
-out = run(rule, home, 5, camA_1=SIT)              # confirmed, burst open
+out = run(rule, home, 5, camA_1=SIT)
 home.people.pop("camB_5")
 out += run(rule, home, 10)
 check("a burst that dropped to one person is dropped", out == [], str(out))
 rule, home = settled("camA_1", "camB_5")
-out = run(rule, home, 5, camA_1=SIT)              # confirmed, burst open
+out = run(rule, home, 5, camA_1=SIT)
 missed = home.people.pop("camB_5")
-out += run(rule, home, 1)                         # one missed detection ...
+out += run(rule, home, 1)
 home.people["camB_5"] = missed
 out += run(rule, home, 8)
 check("... does not end a burst", len(out) == 1, str(len(out)))
 
 print("\n3. the whole home is ONE alert, its photo from the busiest room")
 rule, home = settled("camA_1", "camA_2", "camA_3", "camB_5")
-out = run(rule, home, 2, camB_5=W)                # camB first ...
-out += run(rule, home, 12, camA_1=SIT, camA_2=SIT)   # ... two in camA, 2 s later
+out = run(rule, home, 2, camB_5=W)
+out += run(rule, home, 12, camA_1=SIT, camA_2=SIT)
 check("one alert for both rooms", len(out) == 1, str(len(out)))
 ev = out[0] if out else NS(camera_id=None, people=None, moving_elsewhere=None, track_id=None)
 check("the photo is the busiest room's", ev.camera_id == "camA", str(ev.camera_id))
@@ -152,7 +127,7 @@ check("the shipped default is one per minute",
       Settings.model_fields["person_motion_interval_secs"].default == 60.0)
 storm = settled("camA_1", "camA_2", "camB_5", "camC_9")
 n = 0
-for k in range(600):                              # 10 min of people changing
+for k in range(600):
     p = (S, SIT, W)[k // 4 % 3]
     n += len(run(*storm, 1, **{key: p for key in ("camA_1", "camA_2", "camB_5", "camC_9")}))
 check("10 min of four people on three cameras moving: at most 10 alerts", n <= 10, str(n))

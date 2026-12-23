@@ -23,8 +23,6 @@ def list_zones(camera_id: str | None = None):
 
 
 def _choice(value: str | None) -> bool | None:
-    """An ignore choice from the query: "true", "false", anything else = not
-    chosen."""
     v = (value or "").strip().lower()
     return True if v == "true" else False if v == "false" else None
 
@@ -32,13 +30,6 @@ def _choice(value: str | None) -> bool | None:
 @router.get("/roles")
 def zone_name_roles(name: list[str] = Query(default=[]),
                     ignored: list[str] = Query(default=[])):
-    """What each zone means to the analytics (common/zone_roles.py): from its
-    NAME and the installer's ignore choice (`ignored`, one per name in the same
-    order: "true", "false", or empty = not chosen) — ignored, rest place or
-    area, whether it is named in alert texts and whether its name suggests
-    ignoring — plus every role with the
-    words that give it. The zones page shows it beside each zone and as a zone
-    is named and marked."""
     return {"zones": [zone_roles.describe(n, _choice(ignored[i] if i < len(ignored) else None))
                       for i, n in enumerate(name[:64])],
             "roles": zone_roles.legend()}
@@ -52,11 +43,6 @@ def create_zone(zone: Zone):
 
 @router.put("/camera/{camera_id}")
 def replace_zones(camera_id: str, zones: list[Zone]):
-    """Replace ALL zones for a camera in one shot (used by the UI). Zones are
-    (re)id'd deterministically per camera — '<camera_id>_zone_<n>' — so ids are
-    stable and unambiguous instead of random. This ONLY persists locally; the
-    single consolidated cloud upload happens once, on /finalize (wizard Continue)
-    — so per-camera saves never spawn multiple cloud files."""
     out: list[Zone] = []
     for i, z in enumerate(zones, 1):
         if z.camera_id != camera_id:
@@ -75,9 +61,6 @@ def delete_zone(zone_id: str):
 
 
 def _zones_by_camera() -> dict:
-    """All saved zones grouped by camera_id — {'<camera_id>': [zone, ...], …}:
-    the ONE consolidated shape uploaded as zones.json (a dictionary per
-    camera), so the cloud holds exactly one zones file per patient."""
     grouped: dict[str, list] = {}
     for z in zone_config.get_all():
         grouped.setdefault(z.get("camera_id", ""), []).append(z)
@@ -86,10 +69,6 @@ def _zones_by_camera() -> dict:
 
 @router.post("/finalize")
 def finalize_zones():
-    """Upload the ONE consolidated zones file (all cameras, grouped per camera)
-    to the app server as zones.json — fileCategory ZONING. Called
-    exactly once, when the wizard leaves the zoning step (Continue), so per-camera
-    saves stay local and only a single zones file is ever written to the cloud."""
     from config.account_config import signed_in
     from integration.ceravis_api import (CeravisApiError, is_configured,
                                           delete_patient_zoning_file,
@@ -101,10 +80,6 @@ def finalize_zones():
         return {"uploaded": False,
                 "reason": "app server not configured / account not verified",
                 **summary}
-    # This file replaces the whole zones set — S3 objects can't be edited in
-    # place, so delete the patient's existing cloud zones file FIRST, then write
-    # the fresh one. Best-effort: a delete hiccup must not block the new upload
-    # (a 404 = nothing stored yet is already a success inside the call).
     replaced = None
     try:
         delete_patient_zoning_file()

@@ -1,14 +1,3 @@
-"""
-Recording-trigger precision + ignore-zone masking + proof frames — the layers
-that stop night IR phantoms (a light high-back chair read as a seated person, or
-a person on a TV) flooding the archive and the visitor stream with false events.
-
-Each gate is tested in BOTH directions: it must reject the phantom AND still
-pass a real person, because a recorder that never records looks the same as one
-that works until the night someone actually falls.
-
-Run:  PYTHONPATH=edge python tests/test_recording_precision.py
-"""
 import os
 import sys
 import tempfile
@@ -55,7 +44,7 @@ class _FakeZones:
 
 
 def _controller():
-    c = RecordingController.__new__(RecordingController)   # skip MediaMTX/config init
+    c = RecordingController.__new__(RecordingController)
     c._qual_polls = {}
     c._recording = {}
     c._backbone_ok = None
@@ -65,12 +54,12 @@ def _controller():
 
 print("\n1. size gate (recording): a real-sized person records, a tiny one does not")
 c = _controller()
-big = _result([_det(500, 200, 700, 560)])            # 200x360 = 10% of frame
+big = _result([_det(500, 200, 700, 560)])
 check("a room-sized person qualifies", c._qualifying_person("camA", big))
-tiny = _result([_det(500, 200, 540, 240)])           # 40x40 = 0.17% — a TV/photo person
+tiny = _result([_det(500, 200, 540, 240)])
 check("a tiny distant/on-screen person is rejected",
       not c._qualifying_person("camA", tiny))
-fallen = _result([_det(300, 400, 700, 520)])         # 400x120 wide+short = 6.5%
+fallen = _result([_det(300, 400, 700, 520)])
 check("a FALLEN (wide, short) person still qualifies — area, not height",
       c._qualifying_person("camA", fallen))
 no_dims = _result([_det(500, 200, 540, 240)], fw=0, fh=0)
@@ -83,8 +72,8 @@ tv = {"camera_id": "camA", "zone_name": "TV wall",
       "polygon": [[600, 100], [900, 100], [900, 400], [600, 400]]}
 dr = DetectionRunner.__new__(DetectionRunner)
 dr._zones = ZoneResolver(_FakeZones([tv]))
-res = _result([_det(700, 150, 800, 380),             # ON the TV (foot 750,380 inside)
-               _det(700, 300, 820, 620)])            # IN FRONT (foot 760,620 below)
+res = _result([_det(700, 150, 800, 380),
+               _det(700, 300, 820, 620)])
 out = dr._drop_excluded(res)
 check("the person on the TV is dropped at the source (no track/visitor/clip)",
       len(out.detections) == 1)
@@ -122,7 +111,7 @@ print("\n4. proof frame: an annotated still is written on start, and expires")
 class _FakeFB:
     def __init__(self, frame): self._frame = frame
     def get(self, cam):
-        class _FD:  # minimal FrameData stand-in
+        class _FD:
             pass
         fd = _FD(); fd.frame = self._frame
         return fd
@@ -133,7 +122,7 @@ tmp = Path(tempfile.mkdtemp(prefix="ceravis_proof_"))
 o_root, o_enabled, o_ret = (proofmod._proof_root, settings.record_proof_frames,
                             settings.record_retention_hours)
 try:
-    proofmod._proof_root = lambda: tmp / "recordings_proof"       # redirect off the real data dir
+    proofmod._proof_root = lambda: tmp / "recordings_proof"
     settings.record_proof_frames = True
     frame = np.zeros((FH, FW, 3), dtype=np.uint8)
     pw = ProofWriter(_FakeFB(frame))
@@ -147,7 +136,6 @@ try:
     check("disabled -> no still written",
           len(list((tmp / "recordings_proof").rglob("*.jpg"))) == 1)
 
-    # sweep: age the file past retention and confirm it is pruned
     settings.record_proof_frames = True
     settings.record_retention_hours = 0
     if jpgs:
@@ -164,12 +152,9 @@ finally:
 
 
 print("\n5. the recorder survives a MediaMTX outage and self-heals")
-# Recording used to be gated on a ONE-SHOT boot flag: a MediaMTX that was merely
-# LATE left recording dead until someone restarted the service. It now watches
-# the backbone itself, so an outage pauses recording and its return resumes it.
 import recording.controller as ctrlmod                            # noqa: E402
 c6 = _controller()
-c6._recording = {"camA": True}                                    # we think we are recording
+c6._recording = {"camA": True}
 _orig_is_up = ctrlmod.mediamtx_client.is_up
 try:
     ctrlmod.mediamtx_client.is_up = lambda: False
@@ -178,7 +163,7 @@ try:
     check("and the stale record flags are dropped (MediaMTX reset them too)",
           c6._recording == {}, str(c6._recording))
     ctrlmod.mediamtx_client.is_up = lambda: True
-    c6._backbone_checked = 0.0                                    # bypass the throttle
+    c6._backbone_checked = 0.0
     check("backbone RETURNS -> recording resumes with no service restart",
           c6._backbone_up() is True)
 finally:

@@ -1,56 +1,4 @@
 #!/usr/bin/env python3
-"""
-Manual end-to-end test — fire the posture TRANSITION events NOW, to the SAME
-app server, with the SAME key, account and camera the running ceravis.service
-uses:
-
-    sitting_down        "Sat down in Lounge"
-    standing_up         "Stood up in Lounge"
-    walking_started     "Started walking in Lounge"
-    walking_stopped     "Stopped walking in Lounge"
-    no_transition_snapshot
-                        "No transition for 1 h in Lounge · still sitting"
-
-⚠ NOT an automated test: each one is a REAL saveSnapshot that shows up in the
-app. That is why its name does not start with test_ — no test runner picks it
-up. Run it only on purpose, on a bench device with a test account.
-
-What one event is, exactly as production sends it (CloudAlertPublisher ->
-OutboxSender -> integration.ceravis_api.save_snapshot): ONE saveSnapshot,
-multipart, with
-    patientId    = account.json ceravisUserId
-    text         = alerts.alert_format.describe(event)     (the one wording)
-    cameraNumber = room_to_enum(camera room)                (LOUNGE, KITCHEN …)
-    category     = the event type in capitals               (SITTING_DOWN …)
-    image        = a live still from that camera
-    Idempotency-Key header = a fresh id per event (the outbox's job id)
-No saveAlert: these are snapshot-only types (settings.cloud_snapshot_event_types).
-
-WHY it reads the service's environment: a shell sees only
-edge/infra/env/jetson.env, but the service also loads the files its unit names
-(e.g. /etc/ceravis/server.env, which points the bench at app.ceravishealth.in
-while jetson.env says pilot). An earlier version of this script sent from the
-shell's view and hit the wrong server: every snapshot came back HTTP 400. This
-one loads the unit's Environment= and EnvironmentFile= values first, and
-refuses to send if its server differs from the one the service last called.
-
-The key is what the service uses, never printed (only a short sha256 tag):
-    1. $CERAVIS_API_KEY if you exported one;
-    2. else the root-only credential /etc/ceravis/credstore/ceravis_api_key,
-       read with sudo (it may ask for your password once);
-    3. else — when that file does not exist, or the service's own last start
-       logged that it runs on the built-in key — the built-in key, as the
-       service does.
-
-Run from the repo root, on the device:
-    python3 tests/manual_fire_transitions.py --dry-run         # check, send nothing
-    python3 tests/manual_fire_transitions.py                   # all five, first camera
-    python3 tests/manual_fire_transitions.py LOUNGE            # a specific camera
-    python3 tests/manual_fire_transitions.py --only sitting_down,walking_started
-    python3 tests/manual_fire_transitions.py --posture standing --held-min 75
-
-Exit status: 0 all sent, 1 some failed, 2 aborted before sending.
-"""
 from __future__ import annotations
 
 import argparse
@@ -73,7 +21,6 @@ CRED_KEY = "/etc/ceravis/credstore/ceravis_api_key"
 FALLBACK_ENV_FILES = ("/etc/ceravis/server.env",)
 TAG = "[fire-transitions]"
 
-# The order a real day produces them in; the last one is the long-dwell burst.
 EVENTS = ("sitting_down", "standing_up", "walking_started", "walking_stopped",
           "no_transition_snapshot")
 
@@ -87,10 +34,7 @@ def die(msg: str) -> None:
     raise SystemExit(2)
 
 
-# ---- 1. the service's environment ---------------------------------------
 def _parse_env_file(path: Path) -> dict[str, str]:
-    """KEY=VALUE lines the way systemd's EnvironmentFile= reads them (comments,
-    blank lines, optional quotes, an optional leading `export`)."""
     out: dict[str, str] = {}
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.strip()
@@ -109,8 +53,6 @@ def _parse_env_file(path: Path) -> dict[str, str]:
 
 
 def _systemctl_show() -> tuple[list[str], list[tuple[Path, bool]]]:
-    """(Environment= assignments, [(EnvironmentFile path, optional)]) of the
-    unit, in systemd's order; empty when systemctl or the unit is missing."""
     try:
         out = subprocess.run(
             ["systemctl", "show", SERVICE, "-p", "Environment", "-p", "EnvironmentFiles"],
@@ -130,12 +72,6 @@ def _systemctl_show() -> tuple[list[str], list[tuple[Path, bool]]]:
 
 
 def load_service_env() -> str | None:
-    """Put the unit's environment into this process before settings is
-    imported, so pydantic sees what the service sees. systemd applies
-    Environment= first and the files over it, in order; so does this.
-    The API key is not put in the environment here: it is returned (a value
-    the unit's files set wins over the credential, as in the service) and
-    pick_key decides."""
     assigns, files = _systemctl_show()
     applied: list[str] = []
     if not files:
@@ -167,10 +103,7 @@ def load_service_env() -> str | None:
     return unit_key
 
 
-# ---- 2. the service's API key -------------------------------------------
 def _service_runs_on() -> str | None:
-    """What the service's LAST start logged about its key: 'builtin', 'none',
-    or None (no complaint logged = it has its own key, or the log is gone)."""
     try:
         out = subprocess.run(
             ["journalctl", "-u", SERVICE, "-o", "cat", "--no-pager", "-n", "20000"],
@@ -189,17 +122,15 @@ def _service_runs_on() -> str | None:
 
 
 def pick_key(unit_key: str | None) -> tuple[str | None, str]:
-    """(key, where from). None = leave settings' built-in key, as the service
-    does without its credential file. The key itself is never printed."""
     key = os.environ.get("CERAVIS_API_KEY", "").strip()
     if key:
         return key, "$CERAVIS_API_KEY from your shell"
-    os.environ.pop("CERAVIS_API_KEY", None)        # an empty one would blank it
+    os.environ.pop("CERAVIS_API_KEY", None)
     if unit_key:
         return unit_key, "the service's environment files"
     attempts = [["sudo", "-n", "cat", CRED_KEY]]
     if sys.stdin.isatty():
-        attempts.append(["sudo", "cat", CRED_KEY])  # may ask for the password
+        attempts.append(["sudo", "cat", CRED_KEY])
     reason = "sudo not available"
     for cmd in attempts:
         if cmd == attempts[-1] and len(attempts) > 1:
@@ -223,13 +154,10 @@ def pick_key(unit_key: str | None) -> tuple[str | None, str]:
     die(f"cannot read {CRED_KEY} ({reason}) and cannot tell which key the service "
         "uses. Run it in a terminal (sudo will ask), or first:\n"
         f"    export CERAVIS_API_KEY=$(sudo cat {CRED_KEY})")
-    raise AssertionError  # unreachable
+    raise AssertionError
 
 
-# ---- 3. what the service talks to ---------------------------------------
 def last_service_call(wire: Path) -> dict | None:
-    """The newest wire-log record the SERVICE made (anything but the
-    saveSnapshot calls a manual run like this one writes)."""
     try:
         lines = wire.read_text(encoding="utf-8", errors="replace").splitlines()[-3000:]
     except OSError:
@@ -300,7 +228,6 @@ def main() -> None:
 
     wire = resolve_path(settings.data_dir) / "ceravis_api_wire.jsonl"
 
-    # -- preflight: server, key, account, camera, live still --------------
     if not is_configured():
         die("CERAVIS_API_BASE_URL is empty — the cloud is not configured")
     base = settings.ceravis_api_base_url.rstrip("/")
@@ -370,7 +297,6 @@ def main() -> None:
         say("dry run: nothing sent")
         raise SystemExit(0)
 
-    # -- send, one by one, the way the outbox would -----------------------
     sent = 0
     for i, (category, text) in enumerate(plan):
         if i:

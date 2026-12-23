@@ -1,26 +1,4 @@
 #!/usr/bin/env python3
-"""
-The wording of every event the edge sends: saveAlert messageText, the
-saveSnapshot annotation, the fall clip, the local event store.
-
-The line it replaces, as a carer saw it in the app:
-    No motion 2/15 min · LOUNGE · Care · 8:33 AM, 09 Sep 2026
-— a snapshot counter where a duration belongs, the room in capitals, the care
-recipient's first name ("Care"), and the time crammed onto the same line.
-
-Now, for every trigger:
-  1. exactly two lines — what happened + where, then when
-  2. never a name; the recipient is only ever "the care recipient"
-  3. nothing repeated: no severity prefix, no camera number, a move names its
-     rooms once
-  4. stillness states the real elapsed time, never "n/15"
-  5. places read as names; a mixed-case name is kept as typed
-  6. ONE builder: the cloud publisher and the enricher both use it
-
-Pure string checks — no camera, no network, no engine.
-
-    python tests/test_event_wording.py
-"""
 from __future__ import annotations
 
 import io
@@ -55,7 +33,6 @@ def ev(event_type: str, title: str, *, room="LOUNGE", zone=None, detail=None,
                            duration_secs=held, timestamp=at)
 
 
-# --------------------------------------------------------------------------
 print("\n1. every trigger, exactly as the app will show it")
 CASES = [
     (ev("fall", "Fall detected"),
@@ -90,7 +67,6 @@ for e, want in CASES:
     check(f"{e.event_type:<24} -> {want}", got == f"{want}\n8:33 AM, 9 Sep 2026", got)
 
 
-# --------------------------------------------------------------------------
 print("\n2. rules that hold for EVERY trigger")
 texts = [describe(e) for e, _ in CASES]
 check("exactly two lines, the time alone on the second",
@@ -107,7 +83,6 @@ check("a move names its rooms once",
       describe(CASES[11][0]).count("Lounge") == 1)
 
 
-# --------------------------------------------------------------------------
 print("\n3. the pieces")
 check("durations: minutes", duration(45 * 60) == "45 min")
 check("durations: whole hours", duration(7200) == "2 h")
@@ -131,7 +106,6 @@ check("an un-enriched event still reads (title from the type)",
       describe(ev("fall", None)).startswith("Fall in Lounge"))
 
 
-# --------------------------------------------------------------------------
 print("\n4. ONE builder, every reader")
 pub = io.open(EDGE / "alerts/cloud_alert_publisher.py", encoding="utf-8").read()
 enr = io.open(EDGE / "events/event_enricher.py", encoding="utf-8").read()

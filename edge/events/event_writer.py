@@ -11,27 +11,16 @@ from storage.event_store import EventStore
 
 logger = logging.getLogger("events")
 
-# How often the retention sweep runs. Only the CADENCE lives here — the policy
-# is settings.event_retention_days. Hourly is ample for a window measured in
-# days, and costs one indexed DELETE plus one directory listing.
 _SWEEP_INTERVAL_SECS = 3600.0
 
 
 class EventWriter:
-    """Drains EventBus -> SQLite EventStore in a background thread, and expires
-    the old end of that record on the same thread.
-
-    Writing events and deleting expired ones are one job on one thread on
-    purpose: the store owns both halves of the record (rows + snapshot JPEGs),
-    so there is nothing for a separate sweeper to add except a second thread
-    that could disagree with this one."""
-
     def __init__(self, bus: EventBus, store: EventStore) -> None:
         self._queue = bus.subscribe()
         self._store = store
         self._running = False
         self._thread: threading.Thread | None = None
-        self._swept_at: float | None = None      # None = sweep on first tick
+        self._swept_at: float | None = None
 
     def start(self) -> None:
         if self._running:
@@ -62,10 +51,6 @@ class EventWriter:
                 logger.exception("event save failed")
 
     def _maybe_sweep(self) -> None:
-        """Apply the retention policy, first tick then hourly. Best-effort:
-        housekeeping never takes the event writer down with it, and the
-        timestamp is stamped BEFORE the sweep so a persistently failing one
-        retries hourly rather than on every 0.5s tick."""
         now = time.monotonic()
         if (self._swept_at is not None
                 and now - self._swept_at < _SWEEP_INTERVAL_SECS):

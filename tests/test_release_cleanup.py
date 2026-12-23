@@ -1,18 +1,3 @@
-"""A production device keeps ONE release, and talks to the pilot app server
-(owner, 2026-12-14) — setup/lib.sh, run for real against a stand-in device:
-
-  1. prune_releases: once the release in use is healthy, every other release
-     (a 1.x one with its ReID / face models, an older 2.0) and the leftovers of
-     earlier runs are removed; the release in use is never touched; nothing is
-     removed when /opt/ceravis/current is not the release named;
-  2. release_app_server: a ceravis drop-in that points the app server
-     elsewhere loses that line; one left with no setting is removed; other
-     settings stay;
-  3. install.sh and update.sh call both, and remove older releases only when
-     the new one is healthy; install.sh reuses the engines already on the device.
-
-    python tests/test_release_cleanup.py
-"""
 from __future__ import annotations
 
 import os
@@ -34,7 +19,6 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 def bp(p: Path) -> str:
-    """A path as Git Bash on Windows spells it."""
     t = p.as_posix()
     return f"/{t[0].lower()}{t[2:]}" if os.name == "nt" and t[1:2] == ":" else t
 
@@ -79,8 +63,6 @@ with tempfile.TemporaryDirectory() as t:
     cur = tmp / "opt/current"
 
     def point_current(at: Path) -> bool:
-        """/opt/ceravis/current is a symlink; Windows without developer mode
-        cannot make one (there these checks are skipped; Linux / CI runs them)."""
         if cur.is_symlink():
             cur.unlink()
         try:

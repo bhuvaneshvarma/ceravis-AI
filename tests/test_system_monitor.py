@@ -1,15 +1,3 @@
-"""
-The board monitor's once-a-minute load line (monitoring/system_monitor.py).
-
-  1. A JetPack 6 tegrastats line is read: RAM, every core, GPU, temperatures,
-     board power.
-  2. One journal line every SYSTEM_LOAD_LOG_SECS — never between — with the
-     load and each AI pipeline's inferences a second COUNTED over that span
-     (an idle pipeline reads 0/s, not its last burst's rate).
-  3. SYSTEM_LOAD_LOG_SECS=0 writes no load line.
-
-    python tests/test_system_monitor.py
-"""
 from __future__ import annotations
 
 import logging
@@ -85,7 +73,7 @@ for _ in range(600):
     det.record(0.05)
 for _ in range(300):
     pose.record(0.06)
-NET = {"eth0": (15_000_000, 1_500_000), "wlan0": (60_000_000, 0)}   # a minute of traffic
+NET = {"eth0": (15_000_000, 1_500_000), "wlan0": (60_000_000, 0)}
 Clock.now += 30.0
 mon._parse(LINE)
 check("nothing between two lines", len(lines.lines) == 1)

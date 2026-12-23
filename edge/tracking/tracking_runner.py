@@ -19,17 +19,6 @@ logger = logging.getLogger("tracking")
 
 
 class TrackingRunner:
-    """
-    Per-camera clean-room BoT-SORT on box movement alone, polled from the
-    DetectionBuffer.
-
-    Runs on EVERY camera, always: a fall by anyone, anywhere, needs that person
-    followed from the moment they appear. There is no appearance model — the
-    tracker predicts where each box goes next (Kalman filter) and matches the
-    new boxes to it in two passes (confident boxes first, then weak ones), so
-    a half-hidden person keeps their track.
-    """
-
     def __init__(
         self,
         detection_buffer: DetectionBuffer,
@@ -47,7 +36,6 @@ class TrackingRunner:
     def is_running(self) -> bool:
         return self._running
 
-    # ---- lifecycle ---------------------------------------------------
     def start(self) -> None:
         if self._running:
             return
@@ -65,7 +53,6 @@ class TrackingRunner:
         if self._thread:
             self._thread.join(timeout)
 
-    # ---- internals ---------------------------------------------------
     def _tracker(self, camera_id: str) -> BoTSORT:
         if camera_id not in self._trackers:
             self._trackers[camera_id] = BoTSORT(
@@ -101,9 +88,6 @@ class TrackingRunner:
             persons = [d for d in det_result.detections + det_result.weak
                        if d.class_name == DetectionClass.PERSON]
             if not persons:
-                # Still a tracker step: every track goes LOST and expires on
-                # time, so nobody's id outlives an empty room and is handed to
-                # the next person who appears at the same spot.
                 if camera_id in self._trackers:
                     self._trackers[camera_id].update(
                         np.zeros((0, 4), np.float32), np.zeros(0, np.float32))
@@ -116,8 +100,6 @@ class TrackingRunner:
                 [[(d.bbox.x1 + d.bbox.x2) / 2.0, (d.bbox.y1 + d.bbox.y2) / 2.0,
                   d.bbox.width, d.bbox.height] for d in persons], dtype=np.float32)
             scores = np.array([d.confidence for d in persons], dtype=np.float32)
-            # A box under the camera's person bar (det_result.weak) only
-            # continues someone already tracked here — never starts a track.
             bar = scene_rules.for_camera(camera_id).detection_confidence_threshold
             stracks = self._tracker(camera_id).update(dets_xywh, scores, start_floor=bar)
 

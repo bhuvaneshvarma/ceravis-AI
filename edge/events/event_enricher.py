@@ -16,7 +16,6 @@ from schemas.event import Event
 
 logger = logging.getLogger("rules")
 
-# event_type -> (severity, human title)
 _ALERT_MAP: dict[str, tuple[str, str]] = {
     "fall": ("critical", "Fall detected"),
     "lying_down": ("warning", "Lying down"),
@@ -36,17 +35,6 @@ _ALERT_MAP: dict[str, tuple[str, str]] = {
 
 
 class EventEnricher:
-    """
-    Fills room/area, an annotated snapshot, and operator-facing alert fields
-    (severity/title/message) on each event before it is published/stored.
-
-    Zone-aware fall: a 'fall' whose foot point lands in a rest zone (bed, couch,
-    sofa, recliner) is 'lying_down' (a warning, sent as a snapshot) ONLY when the
-    body lies at furniture height — hips less than rest_lying_max_drop torso
-    lengths below the person's own standing height. On the floor, or when that
-    height is not known, it stays a critical fall: a fall out of bed alerts.
-    """
-
     def __init__(
         self,
         camera_config: CameraConfig | None = None,
@@ -56,7 +44,6 @@ class EventEnricher:
         self._zones = zone_resolver or ZoneResolver()
         self._events_root = event_snapshots.events_root()
 
-    # ---- public ------------------------------------------------------
     def enrich(self, event: Event, ctx: RuleContext) -> Event:
         cam = self._cams.get_by_id(event.camera_id)
         if cam is not None and not event.room_name:
@@ -72,7 +59,6 @@ class EventEnricher:
                 event.camera_id, foot_x, foot_y, event.below_standing))
             event.zone_name = area
 
-        # Zone-aware fall: lying ON a bed / sofa is not a fall; the floor is.
         if rest:
             event.event_type = "lying_down"
 
@@ -82,27 +68,14 @@ class EventEnricher:
         event.title = title
         event.co_present = self._co_present(event, ctx)
         self._name_other_rooms(event)
-        # The ONE wording (alerts.alert_format) — the same text the cloud gets.
         event.message = describe(event)
 
         self._write_snapshot(event, ctx, bbox, area)
         return event
 
     def _co_present(self, event, ctx) -> str | None:
-        """How many OTHER people this camera sees at this instant, as a phrase
-        ("1 other person in view", "2 other people in view") — or None when
-        the subject is alone in view.
-
-        Someone walking past while someone else stands up produces events about
-        ONE frame; counting the others on each says plainly that they were not
-        alone. Never a name or a role: everyone is "a person" (2.0), and "in
-        view" means this camera — another room may hold more.
-
-        Counts fresh tracks only. An idle camera keeps its last TrackResult
-        forever, so an unchecked read would count someone who left an hour ago
-        as standing in the room."""
         if event.track_id is None:
-            return None                       # not about a person (a SYSTEM problem)
+            return None
         tracks = getattr(ctx, "tracks", None)
         if tracks is None:
             return None
@@ -115,17 +88,12 @@ class EventEnricher:
             return None
         others = sum(1 for t in result.tracks if t.track_id != event.track_id
                      and ctx.is_person(event.camera_id, t))
-        # Others the headline already counts ("3 people moving") are not "in
-        # view" a second time: this phrase is for the ones standing still.
         others = max(0, others - ((event.people or 1) - 1))
         if others == 0:
             return None
         return f"{others} other {'person' if others == 1 else 'people'} in view"
 
     def _name_other_rooms(self, event: Event) -> None:
-        """Person moving: the other rooms of the same merged alert, by name
-        ("1 moving in Living Room"). A camera in the SAME room adds to this
-        room's count instead of being listed as somewhere else."""
         counts = event.moving_elsewhere
         if not counts:
             return
@@ -141,7 +109,6 @@ class EventEnricher:
             f"{n} moving in {place(room)}" for room, n in rooms.items()) or None
 
 
-    # ---- helpers -----------------------------------------------------
     def _track_bbox(self, event: Event, ctx: RuleContext):
         if event.track_id is None:
             return None
@@ -154,9 +121,6 @@ class EventEnricher:
         return None
 
     def _write_snapshot(self, event: Event, ctx: RuleContext, bbox, area) -> None:
-        # Save a CLEAN frame (no overlay) — the alert message carries what,
-        # where and when (alerts.alert_format). The app server renders its own
-        # UI; a raw frame is the most useful evidence and the smallest file.
         try:
             fd = ctx.frames.get(event.camera_id)
             if fd is None:
@@ -174,13 +138,9 @@ class EventEnricher:
                                    interpolation=cv2.INTER_AREA)
             cv2.imwrite(str(out), frame,
                         [cv2.IMWRITE_JPEG_QUALITY, int(settings.event_snapshot_quality)])
-            # Store the path RELATIVE to the events root — maps 1:1 to the
-            # future S3 key (<device_id>/<date>/<event_id>.jpg).
             event.snapshot_path = str(rel).replace("\\", "/")
         except Exception:
             logger.exception("snapshot write failed event=%s", event.event_id)
 
-    # Resolve a stored snapshot_path back to an absolute file (for serving) —
-    # delegates to the shared resolver (common.event_snapshots).
     def snapshot_file(self, snapshot_path: str) -> Path | None:
         return event_snapshots.snapshot_file(snapshot_path)

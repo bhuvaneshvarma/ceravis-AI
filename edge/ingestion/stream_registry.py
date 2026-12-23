@@ -8,10 +8,6 @@ if TYPE_CHECKING:
 
 
 class StreamRegistry:
-    """
-    Registry of active RTSP readers.
-    """
-
     def __init__(self) -> None:
 
         self._lock = Lock()

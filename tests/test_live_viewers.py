@@ -1,30 +1,4 @@
 #!/usr/bin/env python3
-"""
-Who watched live video, and the video server's log in plain words.
-
-  1. the plain view (livestream/mediamtx_log_plain): a camera's drop and return
-     is ONE event with its cause; quick drops of one camera for one cause merge;
-     a long outage and one still going (on top, "now"); a viewing from start to
-     end with its network (never an address) and the viewer the edge let in;
-     refusals and attempts on a camera that was not streaming are grouped;
-     recordings; a reader on the device falling behind; routine lines counted,
-     not shown; a line not understood shown as it is; a video server restart
-     ends what was open; the edge_id never appears; how a viewing ended
-  2. the viewer log (livestream/viewers): a viewing let in is followed in
-     MediaMTX's session list and written when it leaves it — when, how long,
-     network, picture, bytes, and how it ended from the video server's log; one
-     that never showed up; MediaMTX gone quiet; the app stopping; a refusal is
-     written at once, the player page marked; what is open now
-  3. MediaMTX's question (api/control_auth.media_decision) writes every answer:
-     the viewer is the token's `sub`, also for a token refused once its seal
-     checked out; none for a token that is not sealed with this device's key
-  4. GET /api/v1/logs/viewers (open viewings first, its version moves with
-     them) and /api/v1/logs/mediamtx?plain=1
-  5. mediamtx.log is kept, not deleted: past 5 MB it rotates to .1 and .2, and
-     MediaMTX (writing in append mode) writes on at the start of the emptied file
-
-    python tests/test_live_viewers.py
-"""
 from __future__ import annotations
 
 import base64
@@ -62,8 +36,8 @@ def check(label: str, ok: bool, detail: str = "") -> None:
         FAILURES.append(label)
 
 
-EDGE = "Q9xY7-example-edge-id-not-real-0123456789AB"      # 43 characters, like a real one
-DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"   # dummy
+EDGE = "Q9xY7-example-edge-id-not-real-0123456789AB"
+DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"
 ME = identity().name
 (_TMP / ceravis_api.EDGE_KEY_FILE).write_text(DEVICE_KEY, encoding="utf-8")
 
@@ -87,36 +61,30 @@ check("where a viewer is, never the address",
 LINES = [
     L("09:00:00", "INF", "MediaMTX v1.9.3"),
     L("09:00:00", "INF", "[RTSP] listener opened on 127.0.0.1:8554 (TCP)"),
-    # a quick drop, then two more of the same cause: one event
     L("09:01:00", "ERR", "[path EDGE/LOUNGE] [RTSP source] buffer length exceeds 64"),
     L("09:01:06", "INF", "[path EDGE/LOUNGE] [RTSP source] ready: 2 tracks (H264, G711)"),
     L("09:05:00", "ERR", "[path EDGE/LOUNGE] [RTSP source] invalid URL (\x01\x02garbage)"),
     L("09:05:04", "INF", "[path EDGE/LOUNGE] [RTSP source] ready: 2 tracks (H264, G711)"),
     L("09:09:00", "ERR", "[path EDGE/LOUNGE] [RTSP source] empty method"),
     L("09:09:09", "INF", "[path EDGE/LOUNGE] [RTSP source] ready: 2 tracks (H264, G711)"),
-    # the living room unreachable for 40 minutes
     L("09:10:00", "ERR", "[path EDGE/LIVING_ROOM] [RTSP source] dial tcp 192.168.0.250:554: connect: no route to host"),
     L("09:10:05", "ERR", "[path EDGE/LIVING_ROOM] [RTSP source] dial tcp 192.168.0.250:554: connect: no route to host"),
     L("09:50:00", "INF", "[path EDGE/LIVING_ROOM] [RTSP source] ready: 2 tracks (H264, G711)"),
-    # a viewing over the internet, slow for a moment
     L("10:00:00", "INF", "[WebRTC] [session aaaa1111] created by 127.0.0.1:40000"),
     L("10:00:01", "INF", "[WebRTC] [session aaaa1111] peer connection established, local candidate: "
                          "srflx/udp/13.0.0.1/5000, remote candidate: srflx/udp/49.37.1.2/6000"),
     L("10:00:01", "INF", "[WebRTC] [session aaaa1111] is reading from path 'EDGE/LOUNGE', 2 tracks (H264, G711)"),
     L("10:01:00", "WAR", "[WebRTC] [session aaaa1111] write queue is full"),
     L("10:03:19", "INF", "[WebRTC] [session aaaa1111] closed: terminated"),
-    # three refused within two minutes: one event
     L("10:10:00", "INF", "[WebRTC] [session bbbb0001] created by 127.0.0.1:40001"),
     L("10:10:00", "INF", "[WebRTC] [session bbbb0001] closed: authentication failed: server replied with code 403"),
     L("10:10:30", "INF", "[WebRTC] [session bbbb0002] created by 127.0.0.1:40001"),
     L("10:10:30", "INF", "[WebRTC] [session bbbb0002] closed: authentication failed: server replied with code 403"),
     L("10:11:00", "INF", "[WebRTC] connection 127.0.0.1:40002 failed to authenticate: authentication failed"),
-    # asked for a camera that was not streaming
     L("10:20:00", "INF", "[WebRTC] [session cccc0001] created by 127.0.0.1:40003"),
     L("10:20:00", "INF", "[WebRTC] [session cccc0001] closed: no one is publishing to path 'EDGE/LOUNGE'"),
     L("10:20:09", "INF", "[WebRTC] [session cccc0002] created by 127.0.0.1:40003"),
     L("10:20:09", "INF", "[WebRTC] [session cccc0002] closed: no one is publishing to path 'EDGE/LOUNGE'"),
-    # a recording, a reader on the device falling behind, routine lines
     L("10:30:00", "INF", "[path LOUNGE-aac] [recorder] recording 2 tracks (H264, MPEG-4 Audio)"),
     L("10:30:33", "INF", "[path LOUNGE-aac] [recorder] recording stopped"),
     L("10:31:00", "INF", "[RTSP] [session dddd0001] is reading from path 'EDGE/LOUNGE', with TCP, 2 tracks"),
@@ -128,9 +96,7 @@ LINES = [
     "[h264 @ 0xaaaad1ca0c10] SEI type 764 size 272 truncated at 256",
     "    Last message repeated 2 times",
     L("10:31:06", "ERR", "[API] path not found"),
-    # a line nobody taught the reader
     L("10:40:00", "ERR", "[path EDGE/LOUNGE] something new went wrong"),
-    # a viewer on the hotspot, still watching; the lounge away, still trying
     L("10:50:00", "INF", "[WebRTC] [session eeee0001] created by 127.0.0.1:40005"),
     L("10:50:01", "INF", "[WebRTC] [session eeee0001] peer connection established, local candidate: "
                          "host/udp/10.42.0.1/5000, remote candidate: host/udp/10.42.0.23/6000"),
@@ -248,8 +214,8 @@ def wait(cond, secs: float = 3.0) -> bool:
 
 sid = "0f1e2d3c-1111-4222-8333-944455556666"
 rev = v.revision
-SESSIONS[sid] = {"id": sid, "peerConnectionEstablished": False}     # MediaMTX lists it before it asks
-vmod.POLL_SECS = 0.5                    # the follower's first read comes well after the check below
+SESSIONS[sid] = {"id": sid, "peerConnectionEstablished": False}
+vmod.POLL_SECS = 0.5
 v.started(sid, "LOUNGE", {"sub": "u-17"}, "header")
 vmod.POLL_SECS = 0.02
 check("a viewing let in is open, but 'watching' only once MediaMTX's list confirms it",
@@ -305,7 +271,7 @@ check("by session: the log's lines and the open viewings, for the plain view",
       v.by_session()["1234abcd"]["reason"] == ca.REPEATED and v.by_session()["0f1e2d3c"]["viewer"] == "u-17")
 
 print("\n3. MediaMTX's question writes every answer")
-vmod.viewers = lr.viewers = v          # the one instance, for media_decision and the endpoint
+vmod.viewers = lr.viewers = v
 SESSIONS = {"77aa88bb-0000-4000-8000-000000000000": {"peerConnectionEstablished": False}}
 
 
@@ -368,7 +334,7 @@ check("...and as plain events (plain=1), its viewers named from the viewer log",
 print("\n5. mediamtx.log is kept, not deleted")
 big = _TMP / "rot" / "mediamtx.log"
 big.parent.mkdir()
-writer = open(big, "ab")                       # MediaMTX's output, as the supervisor opens it
+writer = open(big, "ab")
 writer.write(b"A" * (5 * 1024 * 1024))
 writer.flush()
 check("under 5 MB nothing happens", not mediamtx_supervisor.rotate_log(big.with_name("none.log")))

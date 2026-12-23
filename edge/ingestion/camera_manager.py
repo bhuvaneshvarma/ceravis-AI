@@ -20,23 +20,6 @@ logger = logging.getLogger("ingestion")
 
 
 class CameraManager:
-    """
-    Central orchestration service for all cameras.
-
-    Responsibilities:
-    - Start all configured cameras
-    - Stop all cameras
-    - Restart individual cameras
-    - Expose camera status
-    - Expose latest frames
-
-    This is the single entrypoint into the ingestion subsystem.
-
-    `via_mediamtx=True` makes every reader pull the MediaMTX localhost
-    restream instead of the camera directly (the camera then has exactly one
-    consumer: MediaMTX).
-    """
-
     def __init__(self, via_mediamtx: bool = False) -> None:
 
         self._camera_config = CameraConfig()
@@ -47,10 +30,6 @@ class CameraManager:
 
         self._via_mediamtx = via_mediamtx
 
-    # =====================================================
-    # Properties
-    # =====================================================
-
     @property
     def frame_buffer(self) -> FrameBuffer:
         return self._frame_buffer
@@ -59,15 +38,7 @@ class CameraManager:
     def stream_registry(self) -> StreamRegistry:
         return self._stream_registry
 
-    # =====================================================
-    # Lifecycle
-    # =====================================================
-
     def start_all(self) -> None:
-        """
-        Start all enabled cameras.
-        """
-
         cameras = self._camera_config.get_enabled()
 
         started_count = 0
@@ -84,10 +55,6 @@ class CameraManager:
         )
 
     def stop_all(self) -> None:
-        """
-        Gracefully stop all cameras.
-        """
-
         readers = self._stream_registry.get_all()
 
         for reader in readers.values():
@@ -102,18 +69,10 @@ class CameraManager:
             "All camera streams stopped"
         )
 
-    # =====================================================
-    # Individual Camera Control
-    # =====================================================
-
     def start_camera(
         self,
         camera_id: str,
     ) -> bool:
-        """
-        Start a single camera.
-        """
-
         existing_reader = (
             self._stream_registry.get(camera_id)
         )
@@ -144,9 +103,6 @@ class CameraManager:
 
         source_url = None
         if self._via_mediamtx:
-            # The AI's own loopback path. Identical to the live path on almost
-            # every camera; a separate '<cam>-ai' only where the biggest stream
-            # is unplayable in a browser and viewers had to take a smaller one.
             from livestream.mediamtx_client import ai_local_rtsp_url
             source_url = ai_local_rtsp_url(camera)
 
@@ -165,10 +121,6 @@ class CameraManager:
         self,
         camera_id: str,
     ) -> bool:
-        """
-        Stop a single camera.
-        """
-
         reader = (
             self._stream_registry.get(
                 camera_id
@@ -201,27 +153,15 @@ class CameraManager:
         self,
         camera_id: str,
     ) -> bool:
-        """
-        Restart a camera.
-        """
-
         self.stop_camera(camera_id)
 
         return self.start_camera(
             camera_id
         )
 
-    # =====================================================
-    # Status
-    # =====================================================
-
     def get_status(
         self,
     ) -> dict[str, CameraStatus]:
-        """
-        Return status of all configured cameras.
-        """
-
         status: dict[str, CameraStatus] = {}
 
         cameras = (
@@ -253,8 +193,6 @@ class CameraManager:
 
                 continue
 
-            # Resolution is read off the newest decoded frame, so it reports
-            # what the pipeline is REALLY working with.
             latest = self._frame_buffer.get(camera.camera_id)
 
             status[
@@ -276,18 +214,10 @@ class CameraManager:
 
         return status
 
-    # =====================================================
-    # Frame Access
-    # =====================================================
-
     def get_frame(
         self,
         camera_id: str,
     ) -> FrameData | None:
-        """
-        Get latest frame for a camera.
-        """
-
         return self._frame_buffer.get(
             camera_id
         )

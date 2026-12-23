@@ -19,12 +19,6 @@ class PostureRecord:
 
 
 class PostureBuffer:
-    """
-    Per-track latest posture. camera_id -> { track_id -> PostureRecord }.
-
-    Read by rules engine (FallRule, posture-based events) and the UI.
-    """
-
     __slots__ = ("_lock", "_records")
 
     def __init__(self) -> None:

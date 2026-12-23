@@ -1,50 +1,4 @@
 #!/usr/bin/env python3
-"""
-Prove event uploads leave at once on a healthy link, and survive a dead one.
-
-A fake app server that can hang a call, go offline, reject or overload, driven
-through the REAL OutboxSender (live workers + the drainer, real threads) and the
-real OutboxStore on a scratch SQLite file.
-
-Covered:
-  Live       — on a healthy link an alert, its photo and its clip go out at once
-               with NOTHING written to disk; the photo (saveSnapshot) and the
-               clip (saveSnapshotVideo) carry the alert's id.
-  Side by side — a fall is not stuck behind a hanging photo or a slow alert, and
-               a photo waits only for its OWN alert.
-  Kept       — a failed send is kept on the SSD under its own id (the same
-               Idempotency-Key on retry); a still is referenced, a clip spooled
-               once; its photos are kept behind it; it survives a restart.
-  Path clear — ANY answered app-server call (a recordingEvent) sends what was
-               kept at once, falls first, in order, with the alert links intact;
-               a down server is probed one upload per pause, not flooded; while
-               uploads are REFUSED an answered small call releases nothing and
-               the first accepted upload releases everything.
-  Load       — an overload answer pauses: ambient photos raised meanwhile are
-               kept without being fired at the server, an alarm is still tried.
-  Lanes      — a refusal holds back only its lane (alert, still, clip): with
-               every clip refused (413) alerts, stills and posture photos go on
-               live, the clips are probed one per pause and are not sent again
-               by heartbeats or by an accepted fall; one upload refused for
-               itself (a 403) holds back nothing and keeps its own backoff; a
-               2.0.0 outbox like client2's (18 refused clips, 485 photos never
-               tried) delivers every photo once after the update.
-  Never lost — a rejection retries and is stepped around; 400/401 raise
-               attention; a server refusing everything is probed one upload per
-               pause, not flooded; a clip the server cannot take yet (no
-               saveSnapshotVideo: 404) is kept until it can; a vanished file
-               retries; shutdown keeps what was not sent; a clip an older build
-               kept as a saveSnapshot goes by saveSnapshotVideo.
-  Window     — the store's caps shed ambient first, never an alert something
-               depends on; the age window; spool/orphan/history reclaim.
-  Fall clip  — the publisher waits until the footage 15 s after the fall is on
-               disk, builds the clip around the fall and sends it by saveSnapshotVideo with the alert's id; no
-               footage sends nothing and says why.
-
-Pure python + sqlite; no network. Runs on the dev box:
-
-    python tests/test_outbox.py
-"""
 from __future__ import annotations
 
 import json
@@ -59,7 +13,6 @@ from pathlib import Path
 EDGE = Path(__file__).resolve().parents[1] / "edge"
 sys.path.insert(0, str(EDGE))
 
-# A scratch data dir BEFORE settings is read (the spool lives under it).
 _TMP = Path(tempfile.mkdtemp(prefix="ceravis-outbox-"))
 os.environ["DATA_DIR"] = str(_TMP)
 
@@ -72,7 +25,6 @@ from storage.outbox_store import (PRIORITY_ALERT, PRIORITY_AMBIENT,  # noqa: E40
                                   PRIORITY_FALL, OutboxStore)
 from storage.sqlite_store import SqliteStore                     # noqa: E402
 
-# Real threads, fast clocks: backoffs and pauses in tens of milliseconds.
 settings.outbox_backoff_base_secs = 0.05
 settings.outbox_backoff_max_secs = 0.2
 settings.outbox_overload_pause_max_urgent_secs = 0.2
@@ -101,17 +53,15 @@ def until(cond, timeout: float = 5.0) -> bool:
 
 
 class FakeServer:
-    """A stand-in app server, called from several threads at once."""
-
     def __init__(self) -> None:
         self.online = True
-        self.reject: dict[str, int] = {}           # text -> HTTP status
-        self.overload: dict[str, tuple] = {}       # text -> (status, retry_after)
-        self.hold: set[str] = set()                # texts that hang until released
+        self.reject: dict[str, int] = {}
+        self.overload: dict[str, tuple] = {}
+        self.hold: set[str] = set()
         self.gate = threading.Event()
-        self.received: list[tuple] = []            # (kind, text, alert_id)
-        self.media: dict[tuple, bytes] = {}        # (kind, text) -> the file it carried
-        self.attempts: list[tuple] = []            # (text, key, monotonic)
+        self.received: list[tuple] = []
+        self.media: dict[tuple, bytes] = {}
+        self.attempts: list[tuple] = []
         self.alert_ids: dict[str, int] = {}
         self._lock = threading.Lock()
         self._next_id = 100
@@ -167,7 +117,6 @@ class FakeServer:
 
 
 def build(server: FakeServer, db: Path):
-    """The real store + sender, the API calls patched at the sender's module."""
     outbox_sender.save_alert = server.save_alert
     outbox_sender.save_snapshot = server.save_snapshot
     outbox_sender.save_snapshot_video = server.save_snapshot_video
@@ -182,7 +131,6 @@ def rows(outbox: OutboxStore) -> int:
 
 
 def answered() -> None:
-    """What any app-server call answered with a 2xx does (e.g. recordingEvent)."""
     ceravis_api._wire("recordingEvent", "POST", "http://test", {}, status=200)
 
 
@@ -192,7 +140,6 @@ EVENTS.mkdir()
 STILL = EVENTS / "fall.jpg"
 STILL.write_bytes(b"jpeg-of-the-fall")
 CLIP = b"mp4-incident-clip"
-# A retry time no test reaches (2100-01-01): an upload "deep in its backoff".
 FAR_FUTURE = 4102444800.0
 
 server = FakeServer()
@@ -200,7 +147,6 @@ DB = _TMP / "ceravis.db"
 store, outbox, sender = build(server, DB)
 sender.start()
 
-# --------------------------------------------------------------------------
 print("\n1. a healthy link: sent at once, nothing written to disk")
 a = sender.queue_alert("FALL", "fell · Kitchen", priority=PRIORITY_FALL)
 sender.queue_snapshot("fell · Kitchen", "KITCHEN", image_path=STILL,
@@ -208,7 +154,6 @@ sender.queue_snapshot("fell · Kitchen", "KITCHEN", image_path=STILL,
 sender.queue_snapshot_video("fell · Kitchen", "KITCHEN", CLIP,
                             depends_on=a, category="FALL", priority=PRIORITY_FALL)
 check("alert, photo and clip all delivered", until(lambda: len(server.received) == 3))
-# The photo and the clip both wait only on the alert, so they go side by side.
 check("the alert first, then its photo by saveSnapshot and its clip by saveSnapshotVideo",
       server.received[0][0] == "saveAlert"
       and sorted(r[0] for r in server.received[1:]) == ["saveSnapshot", "saveSnapshotVideo"])
@@ -220,7 +165,6 @@ check("not one row was written on the way", rows(outbox) == 0)
 check("nothing spooled", list(SPOOL.glob("*")) == [])
 check("nothing left in flight", until(lambda: not sender._live, 1.0))
 
-# --------------------------------------------------------------------------
 print("\n2. a fall is not stuck behind hanging uploads")
 server.clear()
 server.gate.clear()
@@ -240,7 +184,6 @@ check("the hanging ones complete once the server answers",
       until(lambda: len(server.received) == 4))
 server.hold = set()
 
-# --------------------------------------------------------------------------
 print("\n3. a photo waits only for its OWN alert")
 server.clear()
 server.gate.clear()
@@ -261,7 +204,6 @@ check("then goes the moment its alert lands, with its id",
       == [server.alert_ids["alert A"]])
 server.hold = set()
 
-# --------------------------------------------------------------------------
 print("\n4. the link is down: a failed send is kept on the SSD")
 server.clear()
 server.online = False
@@ -286,7 +228,7 @@ check("the still is referenced in place, not copied",
 check("the clip is spooled once, kept as a saveSnapshotVideo",
       outbox.blob(outbox.job(fc)) == CLIP and outbox.job(fc)["kind"] == "saveSnapshotVideo")
 with server._lock:
-    seen = len(server.attempts)            # the live tries are behind us
+    seen = len(server.attempts)
 time.sleep(0.6)
 with server._lock:
     probes = sorted(m for _t, _k, m in server.attempts[seen:])
@@ -299,7 +241,6 @@ lines = [json.loads(ln) for ln in
 check("the console shows each kept upload as QUEUED",
       sum(c.get("state") == "queued" for c in lines) >= 4)
 
-# --------------------------------------------------------------------------
 print("\n5. the device restarts mid-outage — what was kept is still there")
 sender.stop()
 sender.join(timeout=2)
@@ -309,17 +250,16 @@ check("all four survived the restart", outbox.stats()["pending"] == 4)
 check("the fall alert is still first in line", outbox.head()["job_id"] == fa)
 check("the spooled clip survived too", outbox.blob(outbox.job(fc)) == CLIP)
 
-# --------------------------------------------------------------------------
 print("\n6. any answered call clears the path: what was kept goes at once")
 settings.outbox_backoff_base_secs = settings.outbox_backoff_max_secs = 60.0
 settings.outbox_overload_pause_max_urgent_secs = 60.0
 tried = outbox.job(fa)["attempts"]
 sender.start()
-until(lambda: outbox.job(fa)["attempts"] > tried, 3.0)  # it probed, failed, paused
+until(lambda: outbox.job(fa)["attempts"] > tried, 3.0)
 server.online = True
 time.sleep(0.5)
 check("while paused nothing is fired at the server", server.received == [])
-answered()                               # a recordingEvent got its 2xx
+answered()
 check("an answered recordingEvent sends everything kept",
       until(lambda: outbox.stats()["pending"] == 0, 3.0))
 check("in the order it happened, the fall before the lesser alert",
@@ -333,7 +273,6 @@ check("the still was not deleted (it belongs to the event)", still2.exists())
 settings.outbox_backoff_base_secs, settings.outbox_backoff_max_secs = 0.05, 0.2
 settings.outbox_overload_pause_max_urgent_secs = 0.2
 
-# --------------------------------------------------------------------------
 print("\n7. an overloaded server: pause, keep ambient, still try alarms")
 server.clear()
 server.overload = {"busy photo": (503, None)}
@@ -353,7 +292,6 @@ retries = [k for _t, k, _m in server.attempts if _t == "busy photo"]
 check("the retry reused the live attempt's Idempotency-Key",
       len(retries) >= 2 and len(set(retries)) == 1)
 
-# --------------------------------------------------------------------------
 print("\n8. a rejection is never dropped; attention is raised and cleared")
 server.clear()
 server.reject = {"still rejecting": 400, "bad key": 401}
@@ -373,7 +311,6 @@ check("once accepted, both land and the note clears",
       until(lambda: outbox.stats()["pending"] == 0, 3.0)
       and outbox.stats().get("attention") is None)
 
-# --------------------------------------------------------------------------
 print("\n8b. a server refusing every upload is probed, not flooded")
 server.clear()
 settings.outbox_rejected_backoff_max_secs = 5.0
@@ -386,14 +323,13 @@ check("all 8 refused photos are kept",
       until(lambda: outbox.stats()["pending"] == len(REFUSED), 2.0))
 time.sleep(2.0)
 calls = sum(server.tries(t) for t in REFUSED)
-# Retried on the 0.2 s backoff of a dead link, 8 uploads would draw ~80 calls.
 check(f"refused uploads are probed one per pause, not resent back to back "
       f"({calls} calls in ~2 s)", calls <= 20)
 check("the refusal raised the needs-attention note",
       (outbox.stats().get("attention") or {}).get("code") == 400)
 before = sum(server.tries(t) for t in REFUSED)
 for _ in range(5):
-    answered()                           # the heartbeat is answered meanwhile
+    answered()
     time.sleep(0.1)
 after = sum(server.tries(t) for t in REFUSED)
 check(f"a small call answered does not release a refused backlog "
@@ -411,13 +347,12 @@ check("the first accepted upload releases everything kept",
 settings.outbox_rejected_backoff_max_secs = 0.2
 settings.outbox_rejected_pause_max_secs = 0.2
 
-# --------------------------------------------------------------------------
 print("\n8b2. a refused lane holds back only itself")
 server.clear()
 settings.outbox_rejected_backoff_max_secs = 5.0
 settings.outbox_rejected_pause_max_secs = 0.4
 CLIPS = [f"fall {i} clip" for i in range(3)]
-server.reject = {text: 413 for text in CLIPS}     # the proxy's 1 MB limit (client2)
+server.reject = {text: 413 for text in CLIPS}
 for i, text in enumerate(CLIPS):
     al = sender.queue_alert("FALL", f"fall {i}", priority=PRIORITY_FALL)
     sender.queue_snapshot(f"fall {i} still", "KITCHEN", image=b"j", depends_on=al,
@@ -451,7 +386,7 @@ check(f"refused clips are probed one per pause, not resent back to back "
       f"({clip_calls} calls in 2 s)", clip_calls <= 8)
 before = sum(server.tries(t) for t in CLIPS)
 for _ in range(5):
-    answered()                               # heartbeats answered meanwhile
+    answered()
     time.sleep(0.02)
 sender.queue_alert("FALL", "fall 3", priority=PRIORITY_FALL)
 until(lambda: "fall 3" in server.texts(), 2.0)
@@ -469,7 +404,6 @@ check("once the server takes clips, every kept clip goes with its own fall's ale
 check("...and no lane is held, the note is cleared",
       not sender._refusals and outbox.stats().get("attention") is None)
 
-# --------------------------------------------------------------------------
 print("\n8b3. one upload refused for itself (a firewall 403) holds back nothing")
 server.clear()
 server.reject = {"waf photo": 403}
@@ -483,7 +417,7 @@ check("the 10 photos after it are delivered live, each tried once",
       and all(server.tries(f"after waf {i}") == 1 for i in range(10)))
 check("one refused upload never marks its lane refused", not sender._is_refusing("still"))
 outbox._store.execute("UPDATE outbox SET next_attempt=? WHERE job_id=?",
-                      (FAR_FUTURE, waf))              # deep in its own backoff
+                      (FAR_FUTURE, waf))
 answered()
 check("an answered heartbeat leaves its own backoff alone",
       outbox.job(waf)["next_attempt"] == FAR_FUTURE)
@@ -495,7 +429,6 @@ check("when its turn comes and the server takes it, it is delivered",
 settings.outbox_rejected_backoff_max_secs = 0.2
 settings.outbox_rejected_pause_max_secs = 0.2
 
-# --------------------------------------------------------------------------
 print("\n8c. a clip the server cannot take yet (no saveSnapshotVideo) is kept, never lost")
 server.clear()
 server.reject = {"clip, no call yet": 404}
@@ -517,7 +450,6 @@ check("once the server takes it, the clip goes by saveSnapshotVideo with its ale
       == [("saveSnapshotVideo", server.alert_ids["fall with a clip"])]
       and server.media[("saveSnapshotVideo", "clip, no call yet")] == CLIP)
 
-# --------------------------------------------------------------------------
 print("\n9. a kept still whose file vanished retries, never drops")
 server.online = False
 gone = EVENTS / "gone.jpg"
@@ -535,7 +467,6 @@ answered()
 check("delivered once the file is readable again",
       until(lambda: outbox.job(g)["state"] == "done", 3.0))
 
-# --------------------------------------------------------------------------
 print("\n10. too many photos waiting: the overflow goes to the SSD, not RAM")
 server.clear()
 server.gate.clear()
@@ -550,7 +481,6 @@ check("and all twelve are delivered",
       until(lambda: len([t for t in server.texts() if t.startswith("queue")]) == 12))
 server.hold = set()
 
-# --------------------------------------------------------------------------
 print("\n11. shutdown keeps what was not sent")
 server.clear()
 server.gate.clear()
@@ -564,14 +494,13 @@ sender.join(timeout=0.3)
 check("the alert in flight is kept, under its own id",
       outbox.job(fl) is not None and outbox.job(fl)["state"] == "pending")
 check("its photo is kept behind it", outbox.job(ch)["depends_on"] == fl)
-server.gate.set()                        # the hung request finishes in the end
+server.gate.set()
 server.hold = set()
 time.sleep(0.2)
 store.close()
 
-# --------------------------------------------------------------------------
 print("\n12. the store's window: ambient goes first, never a needed alert")
-store, outbox, sender = build(server, _TMP / "window.db")    # not started
+store, outbox, sender = build(server, _TMP / "window.db")
 settings.outbox_max_items = 5
 keep = [outbox.enqueue_alert("FALL", f"fall {i}") for i in range(3)]
 toss = [outbox.enqueue_snapshot(f"posture {i}", "LOUNGE", image=b"j",
@@ -606,7 +535,6 @@ check("a dropped upload is reported on the console",
       any(json.loads(ln).get("state") == "dropped" for ln in
           (_TMP / "cloud_calls.jsonl").read_text(encoding="utf-8").splitlines()))
 
-# --------------------------------------------------------------------------
 print("\n13. reclaim: orphaned spool files and old receipts")
 orphan = SPOOL / "orphan-from-a-crash.jpg"
 orphan.write_bytes(b"x" * 4096)
@@ -626,7 +554,6 @@ check("finished rows are capped by count", rows(outbox) <= 10 + outbox.stats()["
 outbox_store._HISTORY_MAX_ROWS = 500
 store.close()
 
-# --------------------------------------------------------------------------
 print("\n14. a table from before zero-copy migrates and still delivers")
 legacy = SqliteStore(str(_TMP / "legacy.db"))
 legacy.execute("""CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -665,7 +592,6 @@ check("an older build's kept clip (a saveSnapshot with a video part) goes by "
       and server.media[("saveSnapshotVideo", "old clip")] == CLIP
       and until(lambda: not (SPOOL / "legacyclip.mp4").exists(), 1.0))
 
-# --------------------------------------------------------------------------
 print("\n14b. the publisher: a fall's clip goes by saveSnapshotVideo once recorded")
 from alerts import cloud_alert_publisher as publisher_mod           # noqa: E402
 from events.event_bus import EventBus                               # noqa: E402
@@ -696,7 +622,6 @@ check("no footage: nothing sent, the console says why under saveSnapshotVideo",
       and last.get("ok") is False and "no footage" in (last.get("error") or ""))
 publisher_mod.wait_for_footage, publisher_mod.build_incident_clip = real_wait, real_build
 
-# --------------------------------------------------------------------------
 print("\n15. idle: nothing kept means an answered call costs nothing")
 check("the drainer notices nothing is kept", until(lambda: not sender._kept, 2.0))
 writes = []
@@ -708,12 +633,7 @@ sender.stop()
 sender.join(timeout=2)
 store.close()
 
-# --------------------------------------------------------------------------
 print("\n16. client2 replayed: a 2.0.0 outbox after the update, the proxy still refusing clips")
-# Its outbox on 2026-12-21 06:00: 18 fall clips refused with 413 (kept by 2.0.0
-# as saveSnapshot rows with a video part, deep in their backoff) and 485
-# posture/room photos never tried. The real timings, but no pacing of the
-# backlog (outbox_bulk_min_interval_secs), so the test takes seconds.
 for name, value in (("outbox_backoff_base_secs", 2.0), ("outbox_backoff_max_secs", 30.0),
                     ("outbox_rejected_backoff_max_secs", 1800.0),
                     ("outbox_rejected_pause_max_secs", 600.0)):
@@ -747,7 +667,7 @@ check(f"the refused clips drew {clip_calls} calls meanwhile, not one per photo",
 check("the clip lane is held, the still lane is not",
       sender._is_refusing("clip") and not sender._is_refusing("still"))
 check("the 18 clips are still kept, never dropped nor taken as delivered",
-      until(lambda: outbox.stats()["pending"] == len(OLD_CLIPS), 2.0)   # last receipt written
+      until(lambda: outbox.stats()["pending"] == len(OLD_CLIPS), 2.0)
       and not any(r[0] == "saveSnapshotVideo" for r in server.received))
 new = sender.queue_snapshot("Sat down live", "KITCHEN", image=b"j", category="SITTING_DOWN")
 check("a new posture photo goes out live at once",
@@ -756,7 +676,6 @@ sender.stop()
 sender.join(timeout=2)
 store.close()
 
-# --------------------------------------------------------------------------
 shutil.rmtree(_TMP, ignore_errors=True)
 print()
 if FAILURES:

@@ -20,34 +20,16 @@ logger = logging.getLogger("detection")
 
 
 class YOLODetector:
-    """
-    YOLO TensorRT detector (person-only), format- and layout-robust.
-
-    - Letterbox preprocessing (aspect-preserving) so detection scores don't
-      collapse on non-square camera frames.
-    - Auto-detects the engine output layout on first inference:
-        end-to-end (YOLO26 default): (1, 300, 6) -> just confidence-filter
-        raw head:                    (1, 4+nc, 8400) -> argmax + NMS
-      and which of the last two columns is the score vs the class id.
-    - Logs the real shape + a sample row once, so the format is never a guess.
-    """
-
     PERSON_CLASS_ID = 0
 
     def __init__(self, max_batch: int | None = None) -> None:
         self._size = settings.detection_input_size
-        # The lower of the day and night bars: each camera's own bar for its
-        # current scene is applied by DetectionRunner (config/scene_rules.py),
-        # which hands the boxes under it to the tracker alone (weak) — so the
-        # detector returns down to tracker_low_thresh when that is on.
         self._thr = min(settings.detection_confidence_threshold,
                         settings.night_detection_confidence_threshold,
                         *([settings.tracker_low_thresh] if settings.tracker_continue_low else []))
         self._engine = TensorRTEngine(
             settings.detection_model_path,
             max_batch=settings.detection_max_batch if max_batch is None else max_batch)
-        # The engine was built for one input size — square, or rectangular
-        # (width, height) — and it, not the setting, decides.
         bh, bw = (int(d) for d in self._engine.input_shape[-2:])
         if (bw, bh) != (self._size, self._size):
             logger.warning("detection engine is built for %dx%d px, DETECTION_INPUT_SIZE "
@@ -61,17 +43,12 @@ class YOLODetector:
 
     @property
     def max_batch(self) -> int:
-        """Frames one call can take — 1 for a one-frame engine."""
         return self._engine.max_batch
 
-    # ---- public ------------------------------------------------------
     def detect(self, frame, camera_id, frame_id, timestamp) -> DetectionResult:
         return self.detect_batch([(frame, camera_id, frame_id, timestamp)])[0]
 
     def detect_batch(self, items) -> list[DetectionResult]:
-        """Detect on several frames in one GPU call. `items` is a list of
-        (frame, camera_id, frame_id, timestamp), at most `max_batch` long;
-        returns one DetectionResult per item, in the same order."""
         prepared = [letterbox(frame, self._size) for frame, *_ in items]
         blob = np.concatenate([to_blob(canvas) for canvas, *_ in prepared], axis=0)
         outputs = self._engine.infer(blob)
@@ -86,7 +63,6 @@ class YOLODetector:
                                            frame_w=int(fw), frame_h=int(fh)))
         return results
 
-    # ---- postprocess -------------------------------------------------
     def _postprocess(self, outputs, camera_id, frame_id, timestamp,
                      r, dw, dh) -> list[Detection]:
         if not outputs:
@@ -96,9 +72,6 @@ class YOLODetector:
             return []
 
         if self._layout is None:
-            # End-to-end rows: [x1,y1,x2,y2, score, class] — and a POSE model's
-            # rows carry its 17 keypoints after them (57 columns), so the pose
-            # engine can serve as the detector (one model for both, plan 1G-a).
             self._layout = "e2e" if min(preds.shape) in (6, 6 + 17 * 3) else "raw"
             logger.info("detector output shape=%s -> layout=%s",
                         tuple(np.shape(outputs[0])), self._layout)
@@ -112,19 +85,16 @@ class YOLODetector:
     def _unlb(self, x, y, r, dw, dh):
         return (x - dw) / r, (y - dh) / r
 
-    # ---- end-to-end: [x1,y1,x2,y2, {score,class}] --------------------
     def _parse_e2e(self, rows, r, dw, dh, camera_id, frame_id, timestamp):
         if rows.shape[1] < 6:
             return []
-        # Decide once which column is the score: the class column holds
-        # integer ids (a person is class 0); the score column is in [0,1].
         if self._score_col is None:
             c4max, c5max = float(rows[:, 4].max()), float(rows[:, 5].max())
             if c4max <= 1.0001 and c5max > 1.0001:
                 self._score_col = 4
             elif c5max <= 1.0001 and c4max > 1.0001:
                 self._score_col = 5
-            else:                       # person-only / empty -> score varies, class=0
+            else:
                 self._score_col = 4 if c4max >= c5max else 5
             logger.info("detector score column = %d (class = %d)",
                         self._score_col, 9 - self._score_col)
@@ -148,7 +118,6 @@ class YOLODetector:
                                 camera_id, frame_id, timestamp))
         return out
 
-    # ---- raw head: [cx,cy,w,h, class scores...] ----------------------
     def _parse_raw(self, rows, r, dw, dh, camera_id, frame_id, timestamp):
         if rows.shape[1] < 5:
             return []

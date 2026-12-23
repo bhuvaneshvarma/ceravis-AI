@@ -1,30 +1,4 @@
 #!/usr/bin/env bash
-# =============================================================
-# CERAVIS — patch a few files of an INSTALLED release (production layout,
-# /opt/ceravis/current) to the versions of a newer commit, over SSH, without a
-# new release. For a small fix that cannot wait for the next one.
-#
-#   curl -fsSL https://raw.githubusercontent.com/bhuvaneshvarma/ceravis-AI/<TO>/setup/patch_device.sh \
-#     | bash -s -- <FROM> <TO> <file> [<file> …]
-#
-#   FROM  the commit the device runs now (the release it was installed from)
-#   TO    the commit with the fix (on the production branch)
-#   file  paths in the repo, e.g. edge/api/recipient_routes.py
-#
-# Safe by construction:
-#   * every file is fetched at BOTH commits first; each file on the device
-#     must equal the FROM version (or already the TO version) — anything else
-#     stops it before a single file is changed
-#   * the old files are kept in /var/backups/ceravis-patch-<time>/ (with
-#     ROLLBACK.sh); owner, group and mode of each file are kept
-#   * the service is restarted and must answer /health again
-#
-# Undo:  sudo bash /var/backups/ceravis-patch-<time>/ROLLBACK.sh
-#
-# The commits are pinned hashes, so what is fetched can never change under
-# you. A file the patch would ADD (not in the release) is refused: that is a
-# new release (setup/update.sh), not a patch.
-# =============================================================
 set -euo pipefail
 
 REPO_RAW="${CERAVIS_RAW:-https://raw.githubusercontent.com/bhuvaneshvarma/ceravis-AI}"
@@ -35,9 +9,6 @@ HEALTH="${CERAVIS_HEALTH:-http://127.0.0.1:8000/health}"
 HEALTH_SECS="${CERAVIS_HEALTH_SECS:-120}"
 
 say() { echo "== $*"; }
-# Same content, line endings aside: a release built on Windows may carry a
-# text file with other line endings than the repository has (setup.html came
-# out of the 1.3.0 build with \r\r\n), and that is still the same version.
 same() { cmp -s <(tr -d '\r' < "$1") <(sudo cat "$2" | tr -d '\r'); }
 die() { echo "STOP: $*" >&2; exit 1; }
 
@@ -51,7 +22,7 @@ for f in "$@"; do
 done
 [ -d "$APP" ] || die "$APP not found — this is not a production install"
 
-sudo true                                   # ask the password once, up front
+sudo true
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 key() { echo "${1//\//__}"; }
@@ -96,8 +67,6 @@ done
 printf 'systemctl restart %q\necho "rolled back"\n' "$SERVICE" | sudo tee -a "$BK/ROLLBACK.sh" >/dev/null
 printf '%s -> %s\n%s\n' "$FROM" "$TO" "${TODO[*]}" | sudo tee "$BK/PATCH" >/dev/null
 
-# Each file: written beside the old one with the old one's owner and mode, then
-# renamed over it — a reader sees the old file or the new one, never half.
 for f in "${TODO[@]}"; do
     k="$(key "$f")"
     tmp="$APP/$f.patch-new"

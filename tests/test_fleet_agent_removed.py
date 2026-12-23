@@ -1,24 +1,4 @@
 #!/usr/bin/env python3
-"""
-Our fleet agent (enroll + heartbeat) is removed from CERAVIS — and stays removed.
-
-Checked:
-  1. nothing in the code, setup or tests runs or installs it: no edge/fleet, no
-     install_fleet_agent.sh, no ceravis-fleet-agent unit, no FLEET_AGENT_ENABLED;
-  2. every path that sets up or updates a device removes a leftover one
-     (setup.sh, upgrade.sh, install.sh, update.sh, seal.sh), and update.sh's
-     unit list no longer carries it, so a rollback does not bring it back;
-  3. lib.sh remove_fleet_agent, run for real (stand-ins for sudo / systemctl):
-     removes the unit, its sudoers rule and the FMS enrollment key, KEEPS the
-     identity the edge_id came from, says so once, and is silent and harmless
-     on a second run or on a device that never had it;
-  4. the edge_id hand-over stays (sync_edge_id.sh and its units, set up by
-     lib.sh setup_edge_id);
-  5. the central server's agent may change the edge_id at any time (owner,
-     2026-12-14), run for real: the agent's identity always wins, the units stay on.
-
-    python tests/test_fleet_agent_removed.py
-"""
 from __future__ import annotations
 
 import os
@@ -90,15 +70,12 @@ else:
             (sysroot / rel).parent.mkdir(parents=True, exist_ok=True)
             (sysroot / rel).write_text(text)
         stubs.mkdir()
-        # sudo runs the command (so rm really removes inside the scratch root);
-        # systemctl only records what it was asked.
         (stubs / "sudo").write_bytes(b'#!/bin/sh\n"$@"\n')
         (stubs / "systemctl").write_bytes(f'#!/bin/sh\necho "systemctl $*" >> "{log.as_posix()}"\n'.encode())
         for s in stubs.iterdir():
             s.chmod(0o755)
 
         def bash_path(p: pathlib.Path) -> str:
-            """A path bash can put in PATH: C:/x is /c/x under Git Bash."""
             s = p.as_posix()
             return f"/{s[0].lower()}{s[2:]}" if os.name == "nt" and s[1:2] == ":" else s
 
@@ -160,10 +137,8 @@ else:
             s = p.as_posix()
             return f"/{s[0].lower()}{s[2:]}" if os.name == "nt" and s[1:2] == ":" else s
 
-        # Root, its lock and root-owned files are the device's; here: stand-ins.
         stub = {"sudo": '"$@"\n', "id": "echo 0\n", "flock": "exit 0\n",
                 "systemctl": f'echo "systemctl $*" >> "{log.as_posix()}"\n',
-                # only `install -d` is used: folders, without owner or mode
                 "install": ('while [ $# -gt 0 ]; do case "$1" in -o|-g|-m) shift 2 ;; -d) shift ;; '
                             '*) mkdir -p "$1"; shift ;; esac; done\n')}
         for name, body in stub.items():
@@ -183,7 +158,6 @@ else:
                                 + " ".join(args)], capture_output=True, text=True, timeout=60)
             return r, (log.read_text() if log.exists() else "")
 
-        # File times only order the steps: fixed stamps, never the clock.
         T0 = 1_800_000_000
 
         def identity(eid: str, at: int):
@@ -194,16 +168,16 @@ else:
             f = cred / "edge_id"
             return f.read_text() if f.exists() else ""
 
-        identity("oldFleetId1", T0 - 3600)                 # an older agent's identity
+        identity("oldFleetId1", T0 - 3600)
         r, did = sync("--migrate")
         check("an identity is handed over; the hand-over units are never switched off",
               stored() == "oldFleetId1" and "disable" not in did, r.stdout + r.stderr + did)
-        identity("centralEdge42", T0)                       # the central agent writes its own
+        identity("centralEdge42", T0)
         r, did = sync()
         check("the central agent's identity replaces it, ceravis restarted to use it",
               stored() == "centralEdge42" and "disable" not in did
               and "try-restart ceravis" in did and not settled.exists(), r.stdout + r.stderr + did)
-        identity("anotherEdge77", T0 + 60)                  # the agent changes it later
+        identity("anotherEdge77", T0 + 60)
         r, did = sync("--migrate")
         check("a later change by the agent is taken too, every time",
               stored() == "anotherEdge77" and "try-restart ceravis" in did and r.returncode == 0,
@@ -212,7 +186,7 @@ else:
         check("...the same identity again: nothing changes, nothing restarts",
               stored() == "anotherEdge77" and "try-restart" not in did, r.stdout + r.stderr + did)
         settled.parent.mkdir(parents=True, exist_ok=True)
-        settled.write_text("2026-12-11 settled\n")            # left by 2.0.0
+        settled.write_text("2026-12-11 settled\n")
         started.touch()
         log.unlink(missing_ok=True)
         r = subprocess.run([BASH, "-c", env + f'. "{(ROOT / "setup/lib.sh").as_posix()}"; edge_id_watch'],

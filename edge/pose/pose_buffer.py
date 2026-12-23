@@ -6,8 +6,6 @@ from pose.pose_schema import PoseResult
 
 
 class PoseBuffer:
-    """Thread-safe latest pose-result store per camera."""
-
     __slots__ = ("_lock", "_poses")
 
     def __init__(self) -> None:

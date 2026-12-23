@@ -1,25 +1,3 @@
-"""
-setup/tune_swap.sh — swap in two tiers, run for real in bash against a stand-in
-system (fstab, /proc/swaps, /sys/block, /proc/sys/vm in a temporary folder;
-swapon, mkswap, fallocate, systemctl and the disk tools stubbed). Nothing on
-the machine running the test is touched.
-
-1. a device on an NVMe: NVIDIA's zram kept, a file made at priority 1 (zram's
-   is 5: zram first), its fstab line written once, fstab kept whole and backed
-   up, vm.page-cluster 0 set now and at every boot
-2. run again: nothing made or changed a second time
-3. never on an SD card / eMMC or a spinning disk, never beside another swap,
-   never over a file it did not make, never on a full disk or a non-ext4 file
-   system — zram alone then
-4. a run cut short (fstab line written, no file) is finished next time; a file
-   the kernel refuses is written out in full; zram switched off or missing
-5. --dry-run changes nothing and needs no root; apply without root is refused
-6. --undo puts fstab and the kernel back; SWAP_FILE_MB=0 removes the file;
-   --wipe writes the file over with zeros for a master image
-7. tune_os.sh runs it (step 8), seal.sh empties it, check_jetson.sh reports it
-
-Needs bash (Git Bash on Windows). Run:  python tests/test_tune_swap.py
-"""
 from __future__ import annotations
 
 import os
@@ -43,7 +21,6 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 def posix(p: Path) -> str:
-    """A path bash on this OS understands (Git Bash: /c/Users/...)."""
     s = str(p).replace("\\", "/")
     m = re.match(r"^([A-Za-z]):/(.*)", s)
     return f"/{m.group(1).lower()}/{m.group(2)}" if m and os.name == "nt" else s
@@ -56,11 +33,8 @@ if not BASH:
 ZRAM = ("Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
         "/dev/zram0                              partition\t649164\t\t113940\t\t5\n"
         "/dev/zram1                              partition\t649164\t\t114552\t\t5\n")
-FSTAB0 = "UUID=abc / ext4 defaults 0 1"          # no newline at the end, on purpose
+FSTAB0 = "UUID=abc / ext4 defaults 0 1"
 
-# The stand-in system: every command the script changes the system with is a
-# function that writes what it was asked into calls.log (and updates the
-# stand-in /proc/swaps the way the kernel would).
 STUBS = r'''
 id() { echo "${UID_IS:-0}"; }
 systemctl() {
@@ -93,8 +67,6 @@ sysctl() { echo "sysctl $*" >> "$LOG"; local a="$*"; case "$a" in *page-cluster=
 
 
 class Box:
-    """One stand-in device: its files, and runs of the script against them."""
-
     def __init__(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="ceravis-swap-"))
         (self.dir / "swaps").write_text(ZRAM, newline="\n")
@@ -131,7 +103,6 @@ class Box:
         (self.dir / "calls.log").write_text("")
 
     def size(self) -> int:
-        """The stand-in swap file's size, as the stubs recorded it."""
         f = self.dir / "swapfile.size"
         return int(f.read_text()) if f.exists() else -1
 
@@ -176,7 +147,6 @@ try:
     check("fstab's own line is kept whole (it had no newline at its end)",
           fstab.startswith(FSTAB0 + "\n# CERAVIS"), repr(fstab[:80]))
     check("fstab is backed up once, as it was", b.text("fstab.before-ceravis") == FSTAB0)
-    # Windows has no file modes to read back: the script's own line is checked.
     check("the file is root-only (mode 600)", 'chmod 600 "$SWAP_FILE"' in SCRIPT.read_text(encoding="utf-8"))
     check("vm.page-cluster 0: set now and kept at every boot",
           "sysctl -q -w vm.page-cluster=0" in calls
@@ -227,7 +197,6 @@ try:
     r = b.run(AVAIL_KB=1000)
     check("not enough room left for recordings: not made",
           "not made: 0 GB free" in r.stdout and not b.swapfile.exists(), r.stdout[-300:])
-    # The owner's size (2026-12-14): 16 GB, smaller on a short disk, never under 10 GB.
     gb = 1024 * 1024
     size = {"SWAP_FILE_MB": 16384, "SWAP_MIN_MB": 10240, "KEEP_FREE_GB": 20}
     b = box()

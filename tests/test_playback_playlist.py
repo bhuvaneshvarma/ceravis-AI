@@ -1,28 +1,4 @@
 #!/usr/bin/env python3
-"""
-Sanity check for the playback playlist (recording/index) — the self-updating
-HLS timeline the app plays back.
-
-It builds a throw-away recordings directory of fake segment FILES (the real
-names + a real mtime — the two things the index reads), then asserts the
-manifest the edge would serve:
-
-  * two runs with a gap between them -> EXT-X-DISCONTINUITY + a re-anchored
-    EXT-X-PROGRAM-DATE-TIME on the second run
-  * the segment still being written is NOT advertised, and appears in the very
-    next build once its writing stops
-  * NO EXT-X-ENDLIST, ever — that is what makes every player keep reloading the
-    URL and pick up newer clips with no second call
-  * a segment ageing off the front advances EXT-X-MEDIA-SEQUENCE by exactly one
-    (and EXT-X-DISCONTINUITY-SEQUENCE by the discontinuities that went with it),
-    so a player re-identifies what it already holds across a reload
-  * a run that ended early is measured to its real length, not a full segment
-
-Pure filesystem + string assertions: no camera, no MediaMTX, no network — runs
-on the dev box as well as on the device.
-
-    python tests/test_playback_playlist.py
-"""
 from __future__ import annotations
 
 import os
@@ -39,17 +15,13 @@ from recording import index                   # noqa: E402
 from common import clock                       # noqa: E402
 
 
-SEG = int(settings.record_segment_secs)       # nominal segment length
+SEG = int(settings.record_segment_secs)
 
 
 def write_segment(folder: Path, start: datetime, *, length: float | None = None,
                   open_now: bool = False) -> Path:
-    """One fake segment file. The index reads two things off it: the start time
-    in the NAME, and the last-write time — which is when the recorder closed it,
-    i.e. `start + length`. `open_now` leaves that write time at this instant,
-    which is exactly how a segment still being written looks on disk."""
     f = folder / (start.strftime("%Y-%m-%d_%H-%M-%S-") + f"{start.microsecond:06d}.ts")
-    f.write_bytes(b"\x47" + b"\0" * 187)      # one TS packet — content is irrelevant
+    f.write_bytes(b"\x47" + b"\0" * 187)
     closed = (clock.now().timestamp() if open_now
               else start.timestamp() + (SEG if length is None else length))
     os.utime(f, (closed, closed))
@@ -80,14 +52,11 @@ def check(cond: bool, what: str) -> None:
 
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="ceravis-playlist-"))
-    settings.record_dir = str(root)            # point the index at the fake tree
+    settings.record_dir = str(root)
     folder = root / "cam_test-aac"
     folder.mkdir(parents=True)
 
     now = clock.now().replace(microsecond=0)
-    # Run A (~10 min ago): 2 full segments + a third the recorder closed early
-    # when the person left. Run B (now): 2 full segments + one still being
-    # written this second.
     a0 = now - timedelta(minutes=10) - timedelta(seconds=3 * SEG)
     for i in range(2):
         write_segment(folder, a0 + timedelta(seconds=i * SEG))
@@ -110,7 +79,6 @@ def main() -> int:
           and tag(body, "#EXT-X-DISCONTINUITY-SEQUENCE") == "0",
           "sequence tags present, discontinuity-sequence starts at 0")
     msn0 = int(tag(body, "#EXT-X-MEDIA-SEQUENCE"))
-    # run A's early-ended segment is measured to its real length, not padded
     durs = [float(l.split(":")[1].rstrip(",")) for l in body.splitlines()
             if l.startswith("#EXTINF")]
     check(abs(durs[2] - SEG * 0.4) < 0.5,
@@ -148,11 +116,8 @@ def main() -> int:
     print("\n5. a stalled camera's open file is not handed out truncated")
     for f in folder.glob("*.ts"):
         f.unlink()
-    # Started 4 s ago and its writes went quiet 4 s ago: the source stalled, but
-    # MediaMTX has NOT rolled the file over yet — it is still open.
     stalled = write_segment(folder, now - timedelta(seconds=4), length=0)
     check(build(folder) == "", "a segment younger than one segment length is held back")
-    # Once its whole nominal length has passed, MediaMTX has closed it for sure.
     stalled.unlink()
     write_segment(folder, now - timedelta(seconds=SEG + 5), length=SEG)
     check(build(folder) != "", "and released once its length has certainly elapsed")

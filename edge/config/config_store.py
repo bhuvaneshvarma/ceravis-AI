@@ -33,8 +33,4 @@ class ConfigStore:
         data
     ):
 
-        # ATOMIC: opening the real file with "w" truncates it first, so a power
-        # cut or a kill mid-write (the nightly reboot, a hard power-off) left
-        # cameras.json / account.json empty or half-written — a device that
-        # boots with no cameras and no account.
         write_json_atomic(self.base_path / filename, data, indent=4)

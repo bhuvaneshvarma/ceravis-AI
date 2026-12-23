@@ -1,32 +1,21 @@
-/* =====================================================================
-   CERAVIS design system — light premium theme, matched 1:1 to the Ceravis
-   Health web app (app.ceravishealth.in).
-   Brand tokens taken verbatim from the app: orange #ff6600, teal #35989d,
-   navy #0f172a, on an Inter + Patrick Hand type system. Every class name is
-   preserved so all pages restyle with no markup change.
-   ===================================================================== */
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Patrick+Hand&display=swap');
 
 :root {
-  /* surfaces */
   --bg:        #f4f7fb;
   --bg-soft:   #f8fafc;
   --panel:     #ffffff;
   --panel-2:   #f5f8fc;
   --line:      #e6ecf3;
   --line-soft: #eef2f8;
-  /* ink (app: text-primary #0f172a, text-secondary #475569, muted #94a3b8) */
   --text:      #1e293b;
   --navy:      #0f172a;
   --muted:     #475569;
   --faint:     #94a3b8;
-  /* brand (app: --color-primary #ff6600, --color-secondary #35989d) */
   --orange:     #ff6600;
   --orange-dim: #e65c00;
   --teal:       #35989d;
   --teal-dim:   #2c7f83;
   --blue:       #3080ff;
-  /* status */
   --ok:        #00b551;
   --warn:      #d98a24;
   --bad:       #fb2c36;
@@ -35,14 +24,6 @@
   --shadow-lg: 0 2px 4px rgba(15,23,42,.05), 0 24px 48px -12px rgba(15,23,42,.18);
   --ring:      0 0 0 4px rgba(53,152,157,.13);
   --radius:    16px;
-  /* ===== ONE KNOB for spacing across EVERY page/screen =====
-     Bump these if things feel too tight, drop them for even less.
-     --pad-card  : padding INSIDE every .card, the page-head box, and the
-                   setup stepper box               (vertical  horizontal).
-     --gap-stack : vertical space BETWEEN stacked containers.
-     --pad-page  : OUTER page gutter — the gap from the sidebar / browser
-                   edges to the containers         (top  sides  bottom).
-                   Smaller side value = closer to the borders.           */
   --pad-card:  13px 16px;
   --gap-stack: 14px;
   --pad-page:  14px 18px 28px;
@@ -65,12 +46,7 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* ---- app shell: teal sidebar + slim white header ------------------
-   Mirrors the Ceravis app (teal sidebar bg-secondary #35989d, white active
-   pill with teal text + orange icon, logo on a white header strip). */
 body.has-sidebar { padding-left: 252px; }
-/* pre-reserve the sidebar width before paint (set on <html> by fleet-prefix.js)
-   so page-to-page navigation doesn't jump; the collapsed rule wins when set. */
 html.cv-shell body { padding-left: 252px; }
 html.cv-shell-collapsed body { padding-left: 78px; }
 @media (max-width: 900px) {
@@ -134,9 +110,6 @@ html.cv-shell-collapsed body { padding-left: 78px; }
   position: sticky; top: 0; z-index: 40; height: 64px;
   display: flex; align-items: center; gap: 14px; padding: 0 22px;
   background: rgba(255,255,255,.95); backdrop-filter: blur(10px);
-  /* Divider as a box-shadow (painted OUTSIDE the 64px box, at y=64) so it lands
-     on the same line as the sidebar top strip's shadow — a border-bottom sits
-     1px inside the box and left a visible seam against the sidebar. */
   box-shadow: 0 1px 0 var(--line);
 }
 .app-eyebrow {
@@ -166,7 +139,6 @@ html.cv-shell-collapsed body { padding-left: 78px; }
 }
 .side-toggle svg { width: 20px; height: 20px; }
 
-/* Desktop collapsed rail (icon-only), toggled by the ← in the logo strip. */
 .sidebar { transition: width .22s ease; }
 body.sidebar-collapsed.has-sidebar { padding-left: 78px; }
 body.sidebar-collapsed .sidebar { width: 78px; }
@@ -177,7 +149,6 @@ body.sidebar-collapsed .side-item { justify-content: center; padding: 12px; }
 body.sidebar-collapsed .side-item span { display: none; }
 body.sidebar-collapsed .side-foot { display: none; }
 
-/* mobile off-canvas backdrop (created by renderNav; hidden on desktop) */
 .sidebar-scrim { position: fixed; inset: 0; z-index: 55; background: rgba(15,23,42,.42);
   backdrop-filter: blur(2px); opacity: 0; visibility: hidden; transition: opacity .2s ease; }
 .sidebar-scrim.show { opacity: 1; visibility: visible; }
@@ -190,20 +161,16 @@ body.sidebar-collapsed .side-foot { display: none; }
   }
   .sidebar.open { transform: none; }
   .side-toggle { display: inline-flex; }
-  /* On the mobile overlay the sidebar is always full — ignore collapse. */
   body.sidebar-collapsed .side-brand { display: inline-flex; }
   body.sidebar-collapsed .side-item { justify-content: flex-start; padding: 12px 15px; }
   body.sidebar-collapsed .side-item span { display: inline; }
   body.sidebar-collapsed .side-collapse { display: none; }
 }
 
-/* ---- shared empty state (tables / lists) ------------------------- */
 .empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   text-align: center; gap: 10px; padding: 34px 20px; color: var(--faint);
 }
-/* the flex above beats the UA [hidden]{display:none} (equal specificity), so an
-   empty state given `hidden` wouldn't actually hide — force it. */
 .empty[hidden] { display: none !important; }
 .empty .empty-ic {
   width: 48px; height: 48px; border-radius: 14px; display: flex; align-items: center;
@@ -213,23 +180,18 @@ body.sidebar-collapsed .side-foot { display: none; }
 .empty .empty-title { font-size: 14px; font-weight: 600; color: var(--muted); }
 .empty .empty-sub { font-size: 12.5px; color: var(--faint); max-width: 320px; }
 
-/* ---- layout (tight, app-matched rhythm) -------------------------- */
 .page { max-width: none; margin: 0; padding: var(--pad-page); }
 .page-head { margin: 0 0 var(--gap-stack); }
 .page-head h1 { margin: 0; font-size: 20px; font-weight: 800; color: var(--navy);
                 letter-spacing: -.3px; }
 .page-head .sub { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
-/* a page's own action at the header's right end (setup: remove the care recipient) */
 .page-head .ph-actions { margin-left: auto; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
-/* premium header: a white container box holding a gradient icon badge + the
-   title/subtitle (the icon + box are added by renderNav) — on every page. */
 .page-head.ph-flex {
   display: flex; align-items: center; gap: 14px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 13px;
   padding: var(--pad-card); box-shadow: var(--shadow-sm);
 }
 .page-head.ph-flex h1 { font-size: 19px; }
-/* stacked container around the stepper (setup) — matches the header box */
 .stepper-card { padding: var(--pad-card); margin-bottom: var(--gap-stack); }
 .stepper-card .stepper { margin: 0; }
 .ph-icon {
@@ -240,7 +202,6 @@ body.sidebar-collapsed .side-foot { display: none; }
 }
 .ph-icon svg { width: 23px; height: 23px; stroke: currentColor; }
 
-/* ---- cards ------------------------------------------------------- */
 .card {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -254,7 +215,6 @@ body.sidebar-collapsed .side-foot { display: none; }
 }
 .card .hint { color: var(--faint); font-size: 12px; }
 
-/* ---- forms ------------------------------------------------------- */
 label.f { display: block; font-size: 11.5px; color: var(--muted); margin: 12px 0 6px;
           text-transform: uppercase; letter-spacing: .8px; font-weight: 600; }
 input[type=text], input[type=tel], input[type=email], input[type=number],
@@ -271,7 +231,6 @@ input:focus, select:focus, textarea:focus {
   box-shadow: var(--ring), 0 2px 10px -2px rgba(53,152,157,.16);
 }
 textarea { resize: vertical; min-height: 64px; }
-/* Keep browser autofill on-theme instead of the default blue/yellow box. */
 input:-webkit-autofill, input:-webkit-autofill:hover,
 input:-webkit-autofill:focus, input:-webkit-autofill:active {
   -webkit-text-fill-color: var(--text);
@@ -279,7 +238,6 @@ input:-webkit-autofill:focus, input:-webkit-autofill:active {
   caret-color: var(--text); transition: background-color 9999s ease-in-out 0s;
 }
 
-/* ---- buttons ----------------------------------------------------- */
 .btn {
   display: inline-flex; align-items: center; gap: 7px;
   padding: 10px 17px; border-radius: 12px; border: 0; cursor: pointer;
@@ -308,7 +266,6 @@ input:-webkit-autofill:focus, input:-webkit-autofill:active {
 .btn:disabled { opacity: .4; cursor: not-allowed; box-shadow: none; transform: none; }
 .btn-sm { padding: 6px 12px; font-size: 12px; border-radius: 9px; }
 
-/* ---- badges / pills ---------------------------------------------- */
 .pill {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 3px 11px; border-radius: 99px;
@@ -322,7 +279,6 @@ input:-webkit-autofill:focus, input:-webkit-autofill:active {
 .pill-info { color: var(--blue); background: rgba(48,128,255,.11); }
 .pill-mute { color: var(--faint); background: rgba(15,23,42,.06); }
 
-/* ---- stepper ------------------------------------------------------ */
 .stepper { display: flex; align-items: center; margin: 2px 0 18px; }
 .step { display: flex; align-items: center; gap: 10px; }
 .step .dot {
@@ -339,8 +295,6 @@ input:-webkit-autofill:focus, input:-webkit-autofill:active {
 .step.done .dot { background: rgba(53,152,157,.14); border-color: var(--teal);
                   color: var(--teal-dim); }
 .step.done .lbl { color: var(--muted); }
-/* the connector fills left→right when its step completes — a smooth progress
-   sweep (the stepper is updated in place, not rebuilt, so the transition fires). */
 .step-line { position: relative; flex: 1; height: 3px; background: var(--line);
              margin: 0 16px; min-width: 30px; border-radius: 2px; overflow: hidden; }
 .step-line::after { content: ""; position: absolute; inset: 0; width: 0;
@@ -348,7 +302,6 @@ input:-webkit-autofill:focus, input:-webkit-autofill:active {
              transition: width .6s cubic-bezier(.4, 0, .2, 1); }
 .step-line.done::after { width: 100%; }
 
-/* ---- surveillance grid ------------------------------------------- */
 .cam-grid {
   display: grid; gap: 14px;
   grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
@@ -388,7 +341,6 @@ input:-webkit-autofill:focus, input:-webkit-autofill:active {
            animation: blink 1.4s infinite; margin-left: auto; }
 @keyframes blink { 0%,100% {opacity:1} 50% {opacity:.25} }
 
-/* ---- tables ------------------------------------------------------- */
 table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl th { text-align: left; padding: 9px 10px; color: var(--faint);
           font-size: 10.5px; text-transform: uppercase; letter-spacing: 1.1px;
@@ -398,7 +350,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl code { background: var(--panel-2); padding: 2px 7px; border-radius: 6px;
             font-size: 12px; }
 
-/* ---- activity log -------------------------------------------------- */
 .log { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
 .log-entry {
   display: flex; gap: 10px; align-items: baseline;
@@ -414,7 +365,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 @keyframes slideIn { from { opacity: 0; transform: translateY(-4px); }
                      to { opacity: 1; transform: none; } }
 
-/* ---- misc ---------------------------------------------------------- */
 .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .mt { margin-top: 16px; } .mb { margin-bottom: 16px; }
@@ -434,9 +384,6 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
 .toast.err { border-color: rgba(251,44,54,.42); }
 .toast.warn { border-color: rgba(247,144,9,.5); }
 
-/* ---- premium micro-details -------------------------------------- */
-/* active nav item: an orange accent bar inside the white pill (mirrors the
-   orange active icon) — the app's active-state indicator. */
 .side-item { position: relative; }
 .side-item.active::before {
   content: ""; position: absolute; left: 6px; top: 50%; transform: translateY(-50%);
@@ -444,18 +391,15 @@ hr.sep { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
 }
 body.sidebar-collapsed .side-item.active::before { display: none; }
 
-/* cards read as gently raised; interactive surfaces lift on hover */
 .card { transition: box-shadow .2s ease, border-color .2s ease; }
 .cam-tile { transition: box-shadow .2s ease, border-color .2s ease; }
 .cam-tile:hover { border-color: var(--teal-dim); box-shadow: var(--shadow-lg); }
 
-/* app-wide keyboard focus ring (inputs already show their own teal ring) */
 a:focus-visible, button:focus-visible, .btn:focus-visible,
 .side-item:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--teal); outline-offset: 2px; border-radius: 10px;
 }
 
-/* opt-in status accents for cards (a left status line or a top gradient rule) */
 .card.accent-left::before {
   content: ""; position: absolute; left: 0; top: 18px; bottom: 18px; width: 3px;
   border-radius: 0 3px 3px 0; background: var(--teal);
@@ -464,9 +408,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .card.accent-teal::before { background: var(--teal); }
 .card.accent-orange::before { background: var(--orange); }
 
-/* ---- shared panels: cameras + zones (setup wizard + dedicated pages) ----
-   One implementation each lives in cameras-panel.js / zones-panel.js; these
-   styles are shared so the wizard step and the standalone page look identical. */
 .split { display: grid; grid-template-columns: 400px 1fr; gap: 16px; align-items: start; }
 @media (max-width: 1100px) { .split { grid-template-columns: 1fr; } }
 .cam-panel .split { grid-template-columns: 1fr 1fr; }
@@ -475,8 +416,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
   gap: 10px; max-height: 560px; overflow-y: auto; padding-right: 2px; }
 .cam-panel #c-grid:empty { display: none; }
 .cam-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-/* discovery list: ONE selector per row — empty (selectable) → black (selected);
-   already-added cameras show a fixed green dot and can't be re-selected. */
 .d-cam-row { display: flex; gap: 9px; align-items: center; padding: 7px 6px;
   font-size: 13px; cursor: pointer; border-radius: 9px; }
 .d-cam-row:hover { background: var(--panel-2); }
@@ -488,17 +427,13 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .d-cam-row input[type=radio]:hover { border-color: var(--muted); }
 .d-cam-row input[type=radio]:checked { background: var(--blue); border-color: var(--blue);
   box-shadow: inset 0 0 0 3px #fff; }
-/* registered camera: the SAME ring-with-dot shape as a selected radio, in green
-   (the white inset carves the gap) — reads as "locked in", matching the blue. */
 .d-cam-dot { width: 16px; height: 16px; border-radius: 50%; flex: 0 0 auto;
   background: var(--ok); border: 2px solid var(--ok); box-shadow: inset 0 0 0 3px #fff; }
-/* connected, not added yet: the same green dot, pickable; picked, it lights up */
 .d-cam-row.is-ready input[type=radio] { background: var(--ok); border-color: var(--ok);
   box-shadow: inset 0 0 0 3px #fff; }
 .d-cam-row.is-ready input[type=radio]:checked { box-shadow: inset 0 0 0 3px #fff,
   0 0 0 4px rgba(22,163,74,.22); }
 .d-cam-row.is-ready:has(input:checked) { background: rgba(22,163,74,.07); }
-/* found but not connected (not ours, not answering, off the hotspot) */
 .d-cam-row.is-off { cursor: default; opacity: .75; }
 .d-cam-row.is-off:hover { background: transparent; }
 .d-cam-dot.off { background: var(--faint); border-color: var(--faint); }
@@ -527,8 +462,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
   font-size: 12px; line-height: 1.45; }
 .zone-role:empty { display: none; }
 .zone-role .pill, .zone-legend-row .pill { flex: 0 0 auto; }
-/* "Ignore this zone" — the installer's choice for each zone
-   (common/zone_roles.py), with the shared on/off switch below. */
 .zone-ignore { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
   background: #fff; transition: border-color .15s, background .15s; }
@@ -541,9 +474,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .zone-ign-sw { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
   font-size: 11.5px; font-weight: 600; color: var(--muted); cursor: pointer; }
 
-/* The on/off switch (orange when on) — the zones page's "Ignore this zone". A
-   native checkbox underneath, so a keyboard and a screen reader work it like
-   any other; only the track and the knob are drawn. */
 .cv-switch { position: relative; display: inline-flex; flex: 0 0 auto; width: 44px; height: 26px; }
 .cv-switch input { position: absolute; inset: 0; z-index: 1; margin: 0; opacity: 0; cursor: pointer; }
 .cv-switch-track { position: relative; width: 100%; height: 100%; border-radius: 999px;
@@ -565,13 +495,11 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .zone-legend-row { display: flex; gap: 9px; align-items: flex-start; margin-top: 9px;
   line-height: 1.45; }
 
-/* inline info dot with a native tooltip (e.g. PTZ hint on the cameras table) */
 .info-i { display: inline-flex; align-items: center; justify-content: center;
   width: 16px; height: 16px; border-radius: 50%; font-size: 11px; font-weight: 800;
   font-style: normal; cursor: help; color: var(--teal-dim);
   background: rgba(53,152,157,.12); border: 1px solid rgba(53,152,157,.3); }
 
-/* one-time code boxes (cvOtpBoxes): sign-in and removing the care recipient */
 .otp-boxes { display: flex; justify-content: space-between; gap: 11px; }
 .otp-boxes input { width: 56px; height: 56px; text-align: center; font-size: 19px;
                    font-weight: 700; color: var(--navy); border-radius: 13px; padding: 0;
@@ -584,7 +512,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .otp-boxes input.filled { border-color: var(--teal); color: var(--teal-dim);
                           box-shadow: 0 3px 10px rgba(53,152,157,.15); }
 
-/* ---- in-app confirm dialog (cvConfirm) — replaces the browser confirm() ---- */
 .cv-dialog-scrim { position: fixed; inset: 0; z-index: 500; display: flex;
   align-items: center; justify-content: center; padding: 20px;
   background: rgba(15,23,42,.45); backdrop-filter: blur(3px);
@@ -597,7 +524,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .cv-dialog-msg { font-size: 13.5px; color: var(--muted); line-height: 1.55; margin-top: 8px; }
 .cv-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 .cv-dialog-actions .btn:disabled { opacity: .45; cursor: not-allowed; }
-/* cvBusy: a full-page wait while the device restarts */
 .cv-busy .cv-dialog { text-align: center; }
 .cv-busy-spin { width: 34px; height: 34px; margin: 4px auto 12px; border-radius: 50%;
   border: 3px solid var(--line); border-top-color: var(--teal-dim);
@@ -607,7 +533,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 @keyframes cv-dialog-pop { from { opacity: 0; transform: translateY(10px) scale(.97); }
                            to   { opacity: 1; transform: none; } }
 
-/* ---- top-right save/status toast (cvNotify) — green ok / red error ---- */
 .cv-notify { position: fixed; top: 20px; right: 20px; z-index: 400;
   display: flex; align-items: center; gap: 9px; max-width: 340px;
   padding: 12px 16px; border-radius: 12px; font-size: 13.5px; font-weight: 700;
@@ -619,7 +544,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 @keyframes cv-notify-in { from { opacity: 0; transform: translateY(-8px); }
                           to   { opacity: 1; transform: none; } }
 
-/* ---- fullscreen live viewer (cameras panel: click a tile) + PTZ box ---- */
 .cam-fs { position: fixed; inset: 0; z-index: 300; background: #05070b;
   display: flex; flex-direction: column; animation: cv-fs-in .2s ease both; }
 @keyframes cv-fs-in { from { opacity: 0; } to { opacity: 1; } }
@@ -686,10 +610,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
   color: #dbe4ee; font-size: 15px; font-weight: 800; }
 .ptz-zoom button:hover { background: var(--teal); border-color: var(--teal); color: #fff; }
 
-/* ---- talk-back button on a camera tile (see static/talk.js) --------------
-   Press-and-hold, so the states a carer must be able to read at a glance are
-   "armed", "connecting" and "ON AIR". The live ring is driven by the real
-   microphone peak (--talk-level), never by an animation: silence looks silent. */
 .talk-btn {
   position: absolute; right: 12px; bottom: 40px; z-index: 3;
   display: flex; align-items: center; gap: 7px;
@@ -698,23 +618,18 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
   background: rgba(15,23,42,.62); border: 1px solid rgba(255,255,255,.22);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   transition: background .14s, border-color .14s, box-shadow .14s, transform .1s;
-  touch-action: none;            /* hold-to-talk must not scroll the page */
+  touch-action: none;
   user-select: none; -webkit-user-select: none;
 }
 .talk-btn svg { width: 15px; height: 15px; flex: none; }
 .talk-btn:hover { background: rgba(15,23,42,.8); border-color: rgba(255,255,255,.4); }
 .talk-btn[data-talk="setup"] { border-style: dashed; color: #dbe4ee; }
-/* Another carer holds this camera's floor. Readable, not alarming: pressing
-   still works, and says who is talking. */
 .talk-btn[data-talk="busy"] { border-color: var(--warn, #b8791b); color: #fde7c2; }
 .talk-btn[data-talk="connecting"] { background: var(--teal); border-color: var(--teal); }
 .talk-btn[data-talk="live"] {
   background: var(--orange); border-color: var(--orange); transform: scale(1.03);
   box-shadow: 0 0 0 calc(3px + 9px * var(--talk-level, 0)) rgba(255,102,0,.28);
 }
-/* The channel dropped and is being rebuilt. Amber, not red: nothing has
-   failed yet, and the carer's last words are still queued to land when it
-   returns. It pulses so it cannot be mistaken for a settled state. */
 .talk-btn[data-talk="reconnecting"] {
   background: var(--warn, #b8791b); border-color: var(--warn, #b8791b);
   animation: cv-talk-rejoin 1.1s ease-in-out infinite;
@@ -728,10 +643,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .cam-tile.maximized .talk-btn svg { width: 18px; height: 18px; }
 @media (max-width: 640px) { .talk-btn .talk-label { display: none; } }
 
-/* ---- listen (the camera's own microphone) --------------------------------
-   Sits beside the talk button and shares its shape, because they are two
-   halves of one thing. It stays on while the carer talks (full duplex): echo is
-   cancelled at both ends rather than by muting the room. */
 .listen-btn {
   position: absolute; left: 12px; bottom: 40px; z-index: 3;
   display: flex; align-items: center; gap: 7px;
@@ -744,27 +655,16 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 }
 .listen-btn svg { width: 15px; height: 15px; flex: none; }
 .listen-btn:hover { background: rgba(15,23,42,.8); border-color: rgba(255,255,255,.4); }
-/* Listening: the ring is the room's real received level (--listen-level), and
-   it keeps moving while the carer talks — both directions at once. */
 .listen-btn[data-listen="on"] { background: var(--teal); border-color: var(--teal);
   box-shadow: 0 0 0 calc(2px + 8px * var(--listen-level, 0)) rgba(53,152,157,.35); }
-/* Asked for, but the stream has not produced an audio track yet — armed, not
-   listening. It becomes "on" by itself the moment sound arrives. */
 .listen-btn[data-listen="waiting"] { border-style: dashed;
   border-color: rgba(53,152,157,.6); color: #dbe4ee; }
 .cam-tile.maximized .listen-btn { left: 24px; bottom: 56px; padding: 11px 18px; font-size: 14px; }
 .cam-tile.maximized .listen-btn svg { width: 18px; height: 18px; }
-/* The label is the only unambiguous "this room is off" on a small screen —
-   colour alone is not a state a carer should have to interpret. So the pill
-   collapses to its icon when idle, and speaks the moment it is doing anything. */
 @media (max-width: 640px) {
   .listen-btn[data-listen="off"] .talk-label { display: none; }
 }
 
-
-/* ---- talk-back readiness, one row per camera ------------------------------
-   The device's own silent check, shown where the password is entered and in
-   the setup dialog. Colour is the state; the words always say it too. */
 .talk-verdicts { display: flex; flex-direction: column; gap: 6px; }
 .talk-verdict { font-size: 13px; padding: 7px 10px; border-radius: 8px;
   border-left: 3px solid var(--line); background: rgba(15,23,42,.04); }
@@ -774,18 +674,13 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .talk-verdict[data-state="unreachable"],
 .talk-verdict[data-state="unknown"]        { border-left-color: var(--warn); }
 .talk-verdict[data-state="unsupported"]    { border-left-color: var(--line); opacity: .7; }
-/* `hidden` must win inside the dialog: .btn and .talk-verdicts set their own
-   display, which would otherwise override the attribute and show controls that
-   have nothing to act on yet. */
 .cv-dialog [hidden] { display: none !important; }
 
-/* Setup -> Cameras -> Talk-back: one row per camera, with its own actions. */
 .talk-cam { display: flex; align-items: center; justify-content: space-between;
   gap: 12px; flex-wrap: wrap; }
 .talk-cam .talk-src { font-size: 12px; margin-top: 2px; }
 .talk-acts { display: flex; gap: 6px; flex-wrap: wrap; }
 
-/* Remove the care recipient: the code that confirms it (header menu and Setup) */
 .rm-dialog { max-width: 400px; text-align: center; }
 .rm-ic { width: 46px; height: 46px; margin: 2px auto 12px; border-radius: 14px;
          display: flex; align-items: center; justify-content: center; color: var(--bad);
@@ -808,7 +703,6 @@ a:focus-visible, button:focus-visible, .btn:focus-visible,
 .rm-resend b { color: var(--navy); font-variant-numeric: tabular-nums; }
 .rm-resend a { color: var(--teal-dim); font-weight: 700; cursor: pointer; }
 
-/* The header's profile: the care recipient's initials, and its menu */
 .cv-profile { position: relative; }
 .cv-profile[hidden] { display: none; }
 .cv-avatar-btn { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 3px 8px 3px 3px;

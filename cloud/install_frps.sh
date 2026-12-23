@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Install the frp SERVER on the AWS EC2 box. Run from the cloud/ folder:
-#   cd ~/ceravis-cloud && bash install_frps.sh
-# Assumes frps.toml (with your edited auth.token) sits next to this script.
 set -euo pipefail
 
-FRP_VERSION="${FRP_VERSION:-0.61.1}"     # bump if this tag 404s
+FRP_VERSION="${FRP_VERSION:-0.61.1}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "$(uname -m)" in

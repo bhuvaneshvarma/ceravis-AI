@@ -1,50 +1,4 @@
 #!/usr/bin/env python3
-"""
-Manual end-to-end test — one FAKE fall, sent to the real app server the way the
-pipeline sends a real one.
-
-⚠ NOT an automated test: it raises a REAL fall alert that reaches the carers'
-phones. That is why its name does not start with test_ — no test runner picks
-it up. Run it only on purpose, on a bench device signed in with a test account.
-
-The three calls of a fall, in production's order and with production's code
-(integration/ceravis_api — the functions the outbox sends with):
-
-    saveAlert          FALL + the annotation              -> alertId
-    saveSnapshot       the still + annotation, alertId     at once
-    saveSnapshotVideo  the clip + annotation, alertId      once the footage
-                                                           after the fall is
-                                                           recorded
-
-The annotation comes from production's one wording builder (alerts/
-alert_format.describe); the clip is production's merge of the recorded segments
-around the fall (recording/incident_clip, as alerts/cloud_alert_publisher), and
-it is sent at production's moment: as soon as the footage up to 15 s after
-the fall is on disk. The clip goes ONLY by saveSnapshotVideo — the still and
-the alert do not travel again. Every call is signed with this device's key and written to
-the wire log and the sync console (marked TEST). Nothing here touches the
-running service.
-
-Before it runs (on the device):
-  • a care recipient signed in on the device (account.json) — the device key
-    (<data>/edge_api.key) signs every call, so run it as the service's user;
-  • at least one enabled camera;
-  • for the clip: footage around the fall. Recordings follow people, so with
-    nobody in front of the camera now, point the fall at footage that exists:
-    --at latest (the newest recorded stretch) or --at <ISO time> — or, on a
-    device with no recordings at all, send an MP4 of your own: --clip FILE
-    (the same calls at the same moments; only the merge is skipped).
-
-From the repository root, on the device:
-    python3 tests/manual_fire_fall_alert.py                  # first camera, now
-    python3 tests/manual_fire_fall_alert.py Lounge           # a room / label
-    python3 tests/manual_fire_fall_alert.py Lounge --at latest
-    python3 tests/manual_fire_fall_alert.py Lounge --at 2026-12-14T21:05:30+05:30
-    python3 tests/manual_fire_fall_alert.py Lounge --clip /tmp/lounge.mp4
-    python3 tests/manual_fire_fall_alert.py Lounge --no-clip # alert + still only
-
-Exit status 0 only when every call it made was accepted.
-"""
 from __future__ import annotations
 
 import argparse
@@ -54,7 +8,6 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-# The edge package, wherever this is launched from.
 EDGE = Path(__file__).resolve().parents[1] / "edge"
 sys.path.insert(0, str(EDGE))
 
@@ -101,8 +54,6 @@ def _camera(label: str | None):
 
 
 def _fall_instant(cam, at: str | None) -> datetime:
-    """The fall's instant: now, the given ISO time, or (`latest`) a moment in
-    the newest recorded stretch with the post-roll recorded after it."""
     if not at:
         return clock.now()
     if at == "latest":
@@ -115,16 +66,14 @@ def _fall_instant(cam, at: str | None) -> datetime:
         when = datetime.fromisoformat(at)
     except ValueError:
         _die(f"--at {at!r}: not an ISO time (2026-12-14T21:05:30+05:30) or 'latest'")
-    return when if when.tzinfo else when.astimezone()       # naive -> device-local
+    return when if when.tzinfo else when.astimezone()
 
 
 def _still(cam, at: datetime, now: bool) -> bytes | None:
-    """The fall's still: the live picture for a fall now, the recorded frame at
-    the instant for a past one."""
     try:
         if not now:
             return archive_snapshot(cam, at).jpeg
-        try:                                 # the backbone's copy, else the camera
+        try:
             return live_snapshot(cam, None, mediamtx_active=True).jpeg
         except SnapshotError:
             return live_snapshot(cam, None, mediamtx_active=False).jpeg
@@ -134,10 +83,6 @@ def _still(cam, at: datetime, now: bool) -> bytes | None:
 
 
 def _call(step: str, send):
-    """One call, made as the outbox makes it: `send(key)` with one
-    Idempotency-Key, and once more with the SAME key when no answer came (a
-    timeout, the network) — so the server never takes it twice. A refusal is
-    not retried."""
     key = uuid.uuid4().hex
     try:
         return send(key)
@@ -149,8 +94,6 @@ def _call(step: str, send):
 
 
 def _brief(reply) -> str:
-    """The reply in a line: its ids, and the names of its other fields (links
-    are named, not printed)."""
     if not isinstance(reply, dict):
         return repr(reply)
     ids = {k: v for k, v in reply.items() if k.lower().endswith("id") and v is not None}
@@ -175,7 +118,7 @@ def main() -> int:
         _die("CERAVIS_API_BASE_URL is not set — the app server is not configured")
     if not signed_in():
         _die("no care recipient is signed in on this device — sign in first (Setup step 1)")
-    call_log.SOURCE = "test"                 # a TEST chip on the sync console
+    call_log.SOURCE = "test"
 
     cam = _camera(args.label)
     at = _fall_instant(cam, args.at)
@@ -190,7 +133,6 @@ def main() -> int:
     print(f"{TAG} annotation: {text!r}")
     ok = True
 
-    # 1. the alert — the still and the clip are linked to its id.
     try:
         alert_id = alert_id_of(_call("saveAlert", lambda key: save_alert(
             "FALL", text, idempotency_key=key)))
@@ -200,7 +142,6 @@ def main() -> int:
         _die("saveAlert accepted but returned no alertId — nothing to link the media to")
     _say("saveAlert", "OK", f"alertId={alert_id}")
 
-    # 2. the still, at once.
     jpeg = _still(cam, at, is_now)
     if jpeg:
         try:
@@ -214,12 +155,9 @@ def main() -> int:
     else:
         ok = False
 
-    # 3. the clip, by its own call, once the footage after the fall is recorded.
     if args.no_clip:
         _say("saveSnapshotVideo", "SKIP", "--no-clip")
         return 0 if ok else 1
-    # Production's moment, also for --clip: as soon as the footage up to
-    # 15 s after the fall is recorded.
     _say("saveSnapshotVideo", "…", f"waiting for the footage up to "
                                    f"{settings.fall_clip_post_secs:.0f} s after the fall")
     if args.clip:

@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# =============================================================
-# CERAVIS developer update — pull the code, restart only what changed
-# =============================================================
-# For a DEVELOPMENT CLONE (the bench, ~/ceravis, on bench_ceravis2.0 — the only
-# branch it updates) when you only want to try new code. It never touches the edge_id
-# hand-over, keys, systemd units, sudoers, apt/pip or AI engine builds — the
-# edge_id cannot change.
-#
-#   bash setup/dev_update.sh            pull, then restart what the change needs
-#   bash setup/dev_update.sh --dry-run  say what it would do, change nothing
-#
-# What a change needs, by the files it touches:
-#   edge/static/**          nothing — pages are served from disk: reload the page
-#   other edge/ code        restart ceravis (the app; ~30 s of no live view)
-#   units, setup/, deps,    NOT applied here — named, and left for the full
-#   models, env files       `bash setup/upgrade.sh`
-# An installed RELEASE (client1, prodtest) is updated with setup/update.sh or a
-# patch (setup/patch_device.sh), never with this.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,7 +8,6 @@ DRY=0
 [ -d "$REPO/.git" ] || { echo "Not a development clone ($REPO): use setup/update.sh on a release." >&2; exit 2; }
 cd "$REPO"
 
-# The bench runs bench_ceravis2.0 and nothing else (CLAUDE.md, "Branches").
 BRANCH=bench_ceravis2.0
 ON="$(git rev-parse --abbrev-ref HEAD)"
 if [ "$ON" != "$BRANCH" ]; then
@@ -48,7 +29,6 @@ CHANGED="$(git diff --name-only "$FROM" "$TO")"
 echo "== $BRANCH: $(git rev-parse --short "$FROM") -> $(git rev-parse --short "$TO") =="
 git log --oneline "$FROM..$TO" | sed 's/^/   /'
 
-# Sort the changed files by what they need.
 RESTART_APP=0; PAGES=0; FULL=()
 while IFS= read -r f; do
     case "$f" in
@@ -77,7 +57,7 @@ find edge -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 echo
 if [ "$RESTART_APP" = 1 ]; then
     echo "Restarting the app (ceravis)..."
-    sudo systemctl restart ceravis.service    # the bench's sudoers rule allows exactly this
+    sudo systemctl restart ceravis.service
     HEALTH=""
     for _ in $(seq 1 90); do
         HEALTH="$(curl -fsS -m 2 http://127.0.0.1:8000/health 2>/dev/null || true)"

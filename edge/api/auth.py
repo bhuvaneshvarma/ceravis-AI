@@ -1,51 +1,3 @@
-"""
-Who may call this device's API and open its pages — enforced on the SERVER, for
-every request.
-
-Before this, the email + one-time-code sign-in existed only in the browser (a
-note in localStorage), and the API answered anyone who could reach it: on the
-home Wi-Fi, on the camera hotspot, or through the tunnel with the edge_id in
-the URL. Now one gate in front of every /api route decides, closed by default:
-
-  * a SIGNED-IN browser  — the session cookie this module issues the moment the
-                           sign-in endpoint answers verified: true;
-  * this device ITSELF   — loopback callers that did not come through the
-                           tunnel (tools.status, scripts, a local agent);
-  * the CLOUD routes     — the endpoints the app server and the carers' app call
-                           (PTZ, camera control, recordings, talk-back), which
-                           authenticate in their own handler: the edge_id match
-                           and the access token (api/control_auth.authorize);
-  * the MEDIA hook       — MediaMTX asking whether a viewer may watch
-                           (api/control_auth.media_auth): from this device
-                           itself only, never through the tunnel or the LAN;
-  * the PUBLIC routes    — the sign-in endpoints themselves, the health check,
-                           the session check and the first-run setup status.
-
-Everything else gets 401. A new route is protected without anyone remembering
-to protect it. No device opens anything more than this — not the bench either
-(owner, 2026-12-14: what only a bench needs never lives in the code).
-
-The PAGES under /ui are gated the same way: a page (.html, or a folder) opens
-only for a signed-in browser — the sign-in page and the first-run status screen
-(_PUBLIC_PAGES) excepted; any other page answers with a redirect to the sign-in
-page. Scripts, styles and pictures stay public (the sign-in page needs them;
-they hold no data). Pages are sent no-store, so the Back button after a
-sign-out asks the server again instead of showing a copy.
-
-The sign-in flow itself is untouched: the session is attached to the verify
-endpoint's own answer, so how the edge_id is fetched, saved and applied does not
-change at all.
-
-Sessions: a random 256-bit token in an HttpOnly, SameSite=Strict cookie, stored
-only as its SHA-256 (data/ui_sessions.json, 0600), surviving a service restart.
-ONE sign-in at a time: a new sign-in ends every other browser's session (that
-browser is told why). A session ends after UI_SESSION_MAX_HOURS whatever
-happens, and after UI_SESSION_IDLE_MINUTES without an action on the page (a
-click, key, touch, scroll or mouse move — polling and a playing video are not
-actions): the page asks "Are you still watching?" for PROMPT_SECS; no answer
-signs the browser out (0 = never asks). Every device: 15 minutes idle, 12 hours
-at most; the bench alone sets 12 hours idle in its own systemd drop-in.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -69,26 +21,19 @@ from config.settings import settings
 logger = logging.getLogger("auth")
 
 COOKIE = "ceravis_session"
-_SAVE_EVERY_SECS = 60.0             # activity bumps are written at most this often
-# The idle limit as the page and this server share it: the page asks for
-# PROMPT_SECS once the limit is reached, and reports actions at most every
-# REPORT_SECS — so the server itself refuses a session only after the limit
-# plus both, never underneath an open question.
+_SAVE_EVERY_SECS = 60.0
 PROMPT_SECS = 15
 REPORT_SECS = 30
 
 
 def _idle_secs() -> float:
-    """No action for this long = the page asks; 0 = never."""
     return max(0.0, float(settings.ui_session_idle_minutes) * 60.0)
 
 
 def _max_age_secs() -> int:
-    """The hard ceiling on any session, idle limit or not."""
     return max(60, int(float(settings.ui_session_max_hours) * 3600))
 
 
-# What a browser that was signed out by ANOTHER sign-in is told, for an hour.
 REPLACED = "Signed out: this console was signed in on another browser."
 _REPLACED_KEEP_SECS = 3600.0
 
@@ -96,39 +41,27 @@ _PUBLIC = [
     ("GET", r"/api/v1/session"), ("POST", r"/api/v1/session/activity"),
     ("DELETE", r"/api/v1/session"),
     ("POST", r"/api/v1/account/(request-otp|verify)"),
-    ("GET", r"/api/v1/account"),            # reduced answer unless signed in
-    ("GET", r"/api/v1/setup/state"),        # first-run status; reduced once set up
-    ("POST", r"/api/v1/media/token"),       # a signed-in console only: 403 otherwise
-    ("POST", r"/api/v1/media/whep/.+"),     # own network only; MediaMTX judges the token
+    ("GET", r"/api/v1/account"),
+    ("GET", r"/api/v1/setup/state"),
+    ("POST", r"/api/v1/media/token"),
+    ("POST", r"/api/v1/media/whep/.+"),
 ]
-# Authenticated inside each handler: the edge_id match and the access token
-# (api/control_auth.authorize).
 _CLOUD = [
     ("POST", r"/api/v1/cameras/(ptz|control)"),
     ("GET", r"/api/v1/recordings/(status|timeline)"),
     ("GET", r"/api/v1/recordings/[^/]+/(timeline|playback\.m3u8|snapshot)"),
-    # A playback session's own key opens these (recording.playback_sessions).
     ("GET", r"/api/v1/recordings/[^/]+/session/[^/]+/(playback\.m3u8|segment/[^/]+)"),
     ("GET", r"/api/v1/talkback"),
     ("*", r"/api/v1/talkback/(cameras|log|health|credential|check)"),
     ("*", r"/api/v1/talkback/[^/]+/(credential|test|stream)"),
 ]
-# What a loopback caller WITHOUT the local key may still read: the health
-# surface (for a device agent) and the pipeline's own metrics
-# (an operator measuring on the device) — read-only, nothing else.
 _LOCAL_READ = [("GET", r"/api/v1/system/(status|health)")]
 _PUBLIC_RE = [(m, re.compile(p + r"/?")) for m, p in _PUBLIC]
 _LOCAL_READ_RE = [(m, re.compile(p + r"/?")) for m, p in _LOCAL_READ]
 _CLOUD_RE = [(m, re.compile(p + r"/?")) for m, p in _CLOUD]
-# MediaMTX's question "may this viewer watch?" (authHTTPAddress) — it comes from
-# this device itself; _loopback already refuses a tunnel or LAN caller.
 _MEDIA_HOOK_RE = [("POST", re.compile(r"/api/v1/media/auth/?"))]
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
-# Pages anyone may open: the sign-in page and the first-run status screen
-# (welcome.html reads only GET /setup/state, reduced once the device is set up).
 _PUBLIC_PAGES = {"/ui/login.html", "/ui/welcome.html"}
-# What under /ui is not a page: public, it holds no data.
-# A page the sign-in page may return to: a plain relative name on this device.
 _NEXT_RE = re.compile(r"(?:[a-z0-9-]+/)?[a-z0-9-]+\.html")
 _ASSET_RE = re.compile(r".+\.(js|css|png|svg|ico|jpg|jpeg|webp|woff2?)", re.IGNORECASE)
 _SUBNETS_TTL_SECS = 60.0
@@ -144,14 +77,9 @@ def _digest(token: str) -> str:
 
 
 class SessionStore:
-    """Signed-in browsers, by token digest. Thread-safe; persisted so a service
-    restart does not sign everyone out."""
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._sessions: dict[str, dict] = {}
-        # Digests ended by a newer sign-in -> when (memory only, an hour): what
-        # that browser is told when it next asks.
         self._replaced: dict[str, float] = {}
         self._loaded = False
         self._dirty_since = 0.0
@@ -185,7 +113,6 @@ class SessionStore:
                 or (idle > 0 and now - s["active"] > idle + PROMPT_SECS + REPORT_SECS))
 
     def issue(self, email: str = "") -> str:
-        """A new sign-in — the ONLY one: every other browser's session ends."""
         token = secrets.token_urlsafe(32)
         now = time.time()
         with self._lock:
@@ -204,7 +131,6 @@ class SessionStore:
         return token
 
     def replaced(self, token: str | None) -> bool:
-        """Was this browser signed out by a newer sign-in (within the hour)?"""
         if not token:
             return False
         with self._lock:
@@ -212,7 +138,6 @@ class SessionStore:
         return t is not None and time.time() - t < _REPLACED_KEEP_SECS
 
     def check(self, token: str | None) -> dict | None:
-        """The live session for this token, or None. Reading never extends it."""
         if not token:
             return None
         now = time.time()
@@ -228,7 +153,6 @@ class SessionStore:
             return dict(s)
 
     def touch(self, token: str | None) -> dict | None:
-        """A user action (click, key, page open) — restart the idle clock."""
         if not token:
             return None
         now = time.time()
@@ -252,7 +176,6 @@ class SessionStore:
                 self._save()
 
     def revoke_all(self) -> int:
-        """End every sign-in (the care recipient left the device); the number ended."""
         with self._lock:
             self._load()
             ended = len(self._sessions)
@@ -266,14 +189,12 @@ sessions = SessionStore()
 
 
 def remaining_secs(s: dict) -> int | None:
-    """Seconds until the page asks "still watching?" (None = no limit)."""
     idle = _idle_secs()
     if idle <= 0:
         return None
     return max(0, int(s["active"] + idle - time.time()))
 
 
-# ---- request helpers --------------------------------------------------
 def _cookie(scope: dict) -> str | None:
     for name, value in scope.get("headers") or []:
         if name == b"cookie":
@@ -292,17 +213,12 @@ def _header(scope: dict, key: bytes) -> bytes | None:
 
 
 def _loopback(scope: dict) -> bool:
-    """A request from this device itself — never one that came in through the
-    tunnel (frpc also connects from loopback, but tunnel requests carry the
-    /<edge_id> prefix and the cloud proxy's X-Forwarded-For)."""
     client = (scope.get("client") or ("", 0))[0]
     return (client in _LOOPBACK and FLEET_EDGE_KEY not in scope
             and _header(scope, b"x-forwarded-for") is None)
 
 
 def _device_subnets() -> list:
-    """The IPv4 networks this device is ON (its LAN, its hotspot) — read from
-    the interfaces, refreshed every minute; none where they cannot be read."""
     global _subnets
     now = time.monotonic()
     if now - _subnets[0] < _SUBNETS_TTL_SECS:
@@ -324,9 +240,6 @@ def _device_subnets() -> list:
 
 
 def on_device_network(scope: dict) -> bool:
-    """The caller is DIRECTLY on one of this device's own networks: judged by
-    the connection itself, never a header, and never a tunnel request (those
-    carry the fleet prefix or the cloud proxy's X-Forwarded-For)."""
     if FLEET_EDGE_KEY in scope or _header(scope, b"x-forwarded-for") is not None:
         return False
     try:
@@ -337,11 +250,6 @@ def on_device_network(scope: dict) -> bool:
 
 
 def is_local(scope: dict) -> bool:
-    """This device calling itself WITH the device's local key (common/
-    local_key) — our own tools and scripts. Reaching 127.0.0.1 alone proves
-    nothing (any process on the box can, and so can a browser opened on the
-    device), so without the key a loopback caller signs in like anyone else;
-    only the read-only health surface (_LOCAL_READ) is open to it."""
     return _loopback(scope) and local_key.matches(
         _header(scope, LOCAL_KEY_HEADER.lower().encode("latin-1")))
 
@@ -355,30 +263,22 @@ def signed_in(request: Request) -> bool:
 
 
 def _cookie_header(scope: dict, token: str, max_age: int) -> bytes:
-    """Path-scoped: through the tunnel every home shares one domain, so the
-    cookie is bound to THIS home's /<edge_id>/ path (the edge_id as it stands
-    AFTER sign-in, so a care-recipient switch keeps the browser signed in)."""
     fleet = FLEET_EDGE_KEY in scope
     path = "/"
     if fleet:
         from config.account_config import effective_edge_id
         path = f"/{effective_edge_id() or scope[FLEET_EDGE_KEY]}/"
-    # Secure wherever the page itself is: the tunnel (the fleet domain's HTTPS)
-    # and the LAN listener's HTTPS (serve.py) — never sent over plain HTTP then.
     secure = fleet or scope.get("scheme") in ("https", "wss")
     parts = [f"{COOKIE}={token}", f"Path={path}", f"Max-Age={max_age}",
              "HttpOnly", "SameSite=Strict"] + (["Secure"] if secure else [])
     return "; ".join(parts).encode("latin-1")
 
 
-# ---- the gate (pure ASGI, inside the fleet-prefix strip) ---------------
 def _page(path: str) -> bool:
-    """A request under /ui for a PAGE (or a folder) rather than an asset."""
     return (path == "/ui" or path.startswith("/ui/")) and not _ASSET_RE.fullmatch(path)
 
 
 def _no_store(send):
-    """Send a page with Cache-Control: no-store."""
     async def wrapped(message):
         if message["type"] == "http.response.start":
             headers = [(k, v) for k, v in message.get("headers") or []
@@ -426,9 +326,6 @@ class SessionGate:
         return await self.app(scope, receive, send)
 
     async def _page(self, scope, receive, send, path):
-        """A page opens for a signed-in browser (or the device itself); anyone
-        else is sent to the sign-in page — the same /<edge_id> prefix through
-        the tunnel. The public pages open for everyone."""
         if (path.casefold() in _PUBLIC_PAGES or is_local(scope)
                 or sessions.check(_cookie(scope)) is not None):
             return await self.app(scope, receive, _no_store(send))
@@ -437,7 +334,7 @@ class SessionGate:
         eid = scope.get(FLEET_EDGE_KEY)
         dest = f"/{eid}/ui/login.html" if eid else "/ui/login.html"
         page = path[len("/ui/"):]
-        if _NEXT_RE.fullmatch(page):             # back to this page after sign-in
+        if _NEXT_RE.fullmatch(page):
             dest += "?next=" + page
         await send({"type": "http.response.start", "status": 302,
                     "headers": [(b"location", dest.encode("latin-1")),
@@ -446,8 +343,6 @@ class SessionGate:
         await send({"type": "http.response.body", "body": b""})
 
     async def _verify(self, scope, receive, send):
-        """Pass the sign-in through unchanged; if it answers verified: true,
-        attach a fresh session cookie to that same answer."""
         start: dict | None = None
         chunks: list[bytes] = []
 
@@ -482,7 +377,6 @@ class SessionGate:
         await self.app(scope, receive, capture)
 
 
-# ---- endpoints ----------------------------------------------------------
 router = APIRouter(prefix="/api/v1/session", tags=["session"])
 
 
@@ -504,8 +398,6 @@ def session_state(request: Request) -> dict:
 
 @router.post("/activity")
 def session_activity(request: Request) -> dict:
-    """The page saw an action, or "still watching?" was answered — the idle
-    clock starts over."""
     return _state(request, sessions.touch(_cookie(request.scope)))
 
 

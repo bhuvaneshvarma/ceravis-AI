@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-"""
-How a frame goes into the detector — the options the model grid compares
-(plan 1G-a / 1G-b), with today's behaviour unchanged by default.
-
-  1. letterbox: square (today) and rectangular (640x384) inputs, the padding
-     and the way back to frame coordinates;
-  2. the resize method: "linear" by default, "area" when asked — and only when
-     shrinking (enlarging a small crop stays linear);
-  3. the detector takes its input size from the engine, square or rectangular;
-  4. the POSE engine can serve as the detector: its 57-column end-to-end rows
-     (box, score, class, 17 keypoints) are read as boxes.
-
-Pure python + numpy + OpenCV; no TensorRT. Runs on the dev box:
-
-    python tests/test_model_input.py
-"""
 from __future__ import annotations
 
 import sys
@@ -42,7 +26,7 @@ def check(label: str, cond: bool, detail: str = "") -> None:
 
 
 frame = np.zeros((1440, 2560, 3), np.uint8)
-frame[700:740, 1260:1300] = 255                    # a white square at the centre
+frame[700:740, 1260:1300] = 255
 
 print("\n1. square and rectangular letterbox")
 canvas, r, dw, dh = lb.letterbox(frame, 640)
@@ -77,7 +61,6 @@ lb.cv2 = cv2
 
 
 class FakeEngine:
-    """A TensorRT engine of a given input shape returning given rows."""
     rows = np.zeros((1, 300, 6), np.float32)
 
     def __init__(self, path, max_batch=1):
@@ -106,10 +89,9 @@ check("a square engine, as today", FakeEngine.last_blob == (1, 3, 640, 640))
 
 print("\n4. the pose engine as the detector")
 rows = np.zeros((1, 300, 57), np.float32)
-# one person at the frame centre in model space: x 300..340, y 280..360
 rows[0, 0, :6] = [300, 280, 340, 360, 0.9, 0]
-rows[0, 0, 6:] = 1.0                                # its keypoints, ignored here
-rows[0, 1, :6] = [10, 10, 20, 20, 0.05, 0]          # below the detector's floor (tracker_low_thresh)
+rows[0, 0, 6:] = 1.0
+rows[0, 1, :6] = [10, 10, 20, 20, 0.05, 0]
 FakeEngine.rows = rows
 det = yolo_detector.YOLODetector()
 res = det.detect(frame, "LOUNGE", 1, NOW)
@@ -150,8 +132,6 @@ replay.subprocess.run = _no_ffprobe
 check("no ffprobe: the declared rate stands", replay._real_rate(Path("x.ts"), 25.0, 1500) == (25.0, 60.0))
 check("no ffprobe: no frame times (the file's rate is used)", replay._frame_times(Path("x.mp4")) is None)
 
-# A file joined from recordings: 2 s of infrared at 20 a second, then 2 s of day at
-# 25 — listed by ffprobe in packet order (not always the order shown), from 100 s.
 joined = [100 + i / 20 for i in range(40)] + [102 + i / 25 for i in range(50)]
 listed = joined[:]
 listed[3], listed[4] = listed[4], listed[3]
@@ -199,7 +179,7 @@ replay.time = _NS(monotonic=lambda: MONO[0])
 ann = replay.Annotator(tmp, labels, None)
 cam = _NS(camera_id="LIVING_ROOM", position=12.0, path=Path("x.ts"))
 ann._emit(cam, np.zeros((720, 1280, 3), np.uint8), "1 person")
-MONO[0] += 0.35                                               # the loop fell behind
+MONO[0] += 0.35
 ann._emit(cam, np.zeros((720, 1280, 3), np.uint8), "1 person")
 check("a late frame is repeated to keep real speed (10 a second)", len(written) == 4, str(len(written)))
 check("the bars sit outside the picture (720 + 40 + 130 rows)", written[0][:2] == (890, 1280), str(written[0]))

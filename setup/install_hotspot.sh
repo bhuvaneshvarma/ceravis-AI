@@ -1,33 +1,9 @@
 #!/usr/bin/env bash
-# Grant the CERAVIS service user NetworkManager rights so the hotspot screen
-# (Settings -> Hotspot) can create/start/stop the WiFi AP without sudo.
-#
-# The "hotspot" is not a server: it puts the Jetson's own WiFi radio into
-# ACCESS POINT mode via NetworkManager, so the household cameras join the
-# Jetson directly instead of the house router. NM also runs DHCP and NAT for
-# them (ipv4.method shared), which is why the app needs these rights at all.
-#
-# polkit ships in two mutually exclusive flavours and this script targets
-# whichever is actually present:
-#   * >= 0.106 (Ubuntu 22.10+ / newer JetPack): JavaScript rules in
-#       /etc/polkit-1/rules.d/*.rules
-#   * <= 0.105 (Ubuntu 22.04 / JetPack 6 default): the older .pkla format in
-#       /etc/polkit-1/localauthority/50-local.d/*.pkla
-# An 0.105 polkit SILENTLY IGNORES a .rules file, so writing the wrong one is
-# the worst kind of bug — it looks installed and never grants anything. This
-# script writes the right one, deletes the other so a re-run never leaves a
-# stale grant behind, and then proves the grant is live by asking NM directly.
-#
-# Run once:  bash setup/install_hotspot.sh
 set -euo pipefail
 
-# SUDO_USER first: run under `sudo`, a bare $USER is root, and the rule would
-# then grant root — leaving the UNPRIVILEGED service user (the one that
-# actually runs the API) still unable to drive NetworkManager. The hotspot page
-# then fails silently, which is the worst way for a permission bug to present.
 # shellcheck source=setup/lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
-SVC_USER="$CERAVIS_USER"          # the account ceravis.service runs as (setup/lib.sh)
+SVC_USER="$CERAVIS_USER"
 JS_RULE=/etc/polkit-1/rules.d/50-ceravis-network.rules
 PKLA_RULE=/etc/polkit-1/localauthority/50-local.d/50-ceravis-network.pkla
 
@@ -38,19 +14,15 @@ if [ "$SVC_USER" = "root" ]; then
     exit 1
 fi
 
-# Which polkit backend is on this box? Versions <= 0.105 have no JavaScript
-# engine and silently ignore rules.d, so those must use a .pkla file instead.
-# When the version can't be read, the older .pkla is the safe default: it is
-# also honoured by newer polkit, whereas a .rules file on old polkit is not.
 PK_VER="$(pkaction --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)?' | head -1 || true)"
 use_pkla=0
 case "$PK_VER" in
-    0.0*|0.10[0-5]) use_pkla=1 ;;   # 0.100 .. 0.105 -> legacy pkla
-    "")             use_pkla=1 ;;   # unknown        -> pkla is the safe default
+    0.0*|0.10[0-5]) use_pkla=1 ;;
+    "")             use_pkla=1 ;;
 esac
 
 if [ "$use_pkla" -eq 1 ]; then
-    sudo rm -f "$JS_RULE"                       # never leave the other backend behind
+    sudo rm -f "$JS_RULE"
     sudo mkdir -p "$(dirname "$PKLA_RULE")"
     sudo tee "$PKLA_RULE" >/dev/null <<EOF
 [Let the CERAVIS service user ($SVC_USER) manage NetworkManager]
@@ -63,7 +35,7 @@ EOF
     RULE="$PKLA_RULE"
     echo "polkit ${PK_VER:-unknown}: using legacy .pkla backend"
 else
-    sudo rm -f "$PKLA_RULE"                     # never leave the other backend behind
+    sudo rm -f "$PKLA_RULE"
     sudo mkdir -p "$(dirname "$JS_RULE")"
     sudo tee "$JS_RULE" >/dev/null <<EOF
 // Allow the CERAVIS service user ($SVC_USER) to manage NetworkManager
@@ -81,10 +53,6 @@ fi
 
 sudo systemctl restart polkit 2>/dev/null || true
 
-# Prove the grant actually took. `nmcli general permissions` is the real test:
-# it asks NetworkManager what THIS user is authorised to do, so a mis-targeted
-# rule (wrong user, wrong backend) shows up as a plain "no"/"auth" here rather
-# than "yes". A polkit file with the wrong user parses fine and never matches.
 if command -v nmcli >/dev/null 2>&1; then
     PERMS="$(sudo -u "$SVC_USER" nmcli -t -f PERMISSION,VALUE general permissions 2>/dev/null || true)"
     if echo "$PERMS" | grep -q "settings.modify.system:yes"; then
@@ -107,13 +75,6 @@ else
     echo "Polkit rule installed: $RULE (nmcli absent — cannot verify here)."
 fi
 
-# The WiFi radio is the cameras' access point and nothing else:
-#  * Bluetooth OFF. The chip's Bluetooth half shares the antenna and the
-#    2.4 GHz air with the hotspot, taking turns with it. CERAVIS never uses
-#    Bluetooth. rfkill turns the radio itself off (systemd keeps that across
-#    reboots); masking the service stops anything from starting it again.
-#  * Power saving OFF on an existing hotspot profile (new ones are created
-#    that way). It applies at the hotspot's next start or the next reboot.
 if command -v rfkill >/dev/null 2>&1 && rfkill list bluetooth 2>/dev/null | grep -q .; then
     sudo systemctl disable --now bluetooth.service 2>/dev/null || true
     sudo systemctl mask bluetooth.service >/dev/null 2>&1 || true

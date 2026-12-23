@@ -6,12 +6,6 @@ from threading import Lock
 
 
 class PipelineMetrics:
-    """
-    Lightweight rolling FPS + latency tracker.
-
-    Each runner calls record(latency_secs) after every inference.
-    """
-
     WINDOW = 50
 
     __slots__ = ("_name", "_latencies", "_timestamps", "_lock", "_total")
@@ -21,7 +15,7 @@ class PipelineMetrics:
         self._latencies: deque[float] = deque(maxlen=self.WINDOW)
         self._timestamps: deque[float] = deque(maxlen=self.WINDOW)
         self._lock = Lock()
-        self._total = 0          # every inference since start (rates over any span)
+        self._total = 0
 
     def record(self, latency_secs: float) -> None:
         with self._lock:
@@ -55,8 +49,6 @@ class PipelineMetrics:
 
 
 class MetricsRegistry:
-    """Holds metrics for every pipeline."""
-
     def __init__(self) -> None:
         self._metrics: dict[str, PipelineMetrics] = {}
 

@@ -1,28 +1,5 @@
 from __future__ import annotations
 
-"""
-ONVIF capability DUMP — a read-only interrogation of one camera.
-
-Tries every ONVIF `Get*` operation this codebase knows about against a camera and
-writes the full result of each into ONE reviewable text file, so you can see
-exactly what a given model (e.g. a Tapo) exposes and what is readable/tunable —
-then decide what CERAVIS should actually use.
-
-READ-ONLY BY DESIGN: it issues only `Get*` (and the unauthenticated
-GetSystemDateAndTime); it NEVER calls a `Set*`/`Add*`/`Remove*`, so it cannot
-change a single camera setting. It is a diagnostic, entirely separate from the
-runtime — nothing else imports it.
-
-Run from the edge/ directory:
-    # by registered camera (uses the ONVIF creds in cameras.json):
-    python -m tools.onvif_dump KITCHEN
-    # or explicitly:
-    python -m tools.onvif_dump --xaddr http://192.168.0.250:2020/onvif/device_service \
-                               --user admin --pass 'secret'
-
-Output: camerainfo/<host>.txt at the repo root.
-"""
-
 import argparse
 import sys
 import xml.dom.minidom as minidom
@@ -34,7 +11,6 @@ from common import clock
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# ONVIF service namespaces (the wsdl targetNamespace each op lives under).
 NS = {
     "device": "http://www.onvif.org/ver10/device/wsdl",
     "media": "http://www.onvif.org/ver10/media/wsdl",
@@ -45,8 +21,6 @@ NS = {
     "deviceio": "http://www.onvif.org/ver10/deviceIO/wsdl",
 }
 
-# No-argument Get* operations, grouped by service. Each is best-effort — a camera
-# that doesn't implement one just yields a SOAP fault we record and move past.
 NOARG_OPS: dict[str, list[str]] = {
     "device": [
         "GetDeviceInformation", "GetSystemDateAndTime", "GetCapabilities",
@@ -81,7 +55,6 @@ class _Dumper:
         self._urls: dict[str, str] = {}
         self.lines: list[str] = []
 
-    # ---- transport ---------------------------------------------------
     def _call(self, service: str, op: str, inner: str = "") -> ElementTree.Element:
         url = self._urls.get(service, self.xaddr)
         body = f'<{op} xmlns="{NS[service]}">{inner}</{op}>' if inner \
@@ -92,7 +65,6 @@ class _Dumper:
         self.lines += ["", "=" * 78, title, "=" * 78]
 
     def _record(self, service: str, op: str, inner: str = "") -> ElementTree.Element | None:
-        """Run one Get op; append its pretty XML (or the fault) to the report."""
         try:
             el = self._call(service, op, inner)
             self.lines += [f"\n----- {service}.{op} {inner or ''}".rstrip() + " -----",
@@ -102,11 +74,7 @@ class _Dumper:
             self.lines.append(f"\n----- {service}.{op} -----  (not available: {exc})")
             return None
 
-    # ---- service discovery -------------------------------------------
     def resolve_services(self) -> None:
-        """Map each service namespace to its XAddr via GetServices, defaulting any
-        unresolved service to the device endpoint (many cheap cameras answer every
-        service on the one URL)."""
         try:
             body = call(self.xaddr,
                         f'<GetServices xmlns="{NS["device"]}">'
@@ -127,7 +95,6 @@ class _Dumper:
         for key in NS:
             self.lines.append(f"  {key:10s} -> {self._urls[key]}")
 
-    # ---- the dump ----------------------------------------------------
     def run(self) -> None:
         self._section(f"ONVIF DUMP  {self.xaddr}  ({clock.now_iso()})")
         self.resolve_services()
@@ -137,7 +104,6 @@ class _Dumper:
             for op in ops:
                 self._record(service, op)
 
-        # ---- token-parameterized ops (need profiles / sources first) ----
         profiles = self._tokens("media", "GetProfiles", ".//Profiles")
         vsrc = self._tokens("media", "GetVideoSources", ".//VideoSources")
         encoders = self._encoder_tokens()
@@ -171,7 +137,6 @@ class _Dumper:
             self._record("ptz", "GetStatus", f"<ProfileToken>{tok}</ProfileToken>")
             self._record("ptz", "GetPresets", f"<ProfileToken>{tok}</ProfileToken>")
 
-    # ---- helpers -----------------------------------------------------
     def _tokens(self, service: str, op: str, path: str) -> list[str]:
         el = self._record(service, op)
         if el is None:
@@ -202,7 +167,6 @@ def _pretty(elem: ElementTree.Element) -> str:
 
 
 def _camera_creds(label: str) -> tuple[str, str, str]:
-    """Resolve xaddr + ONVIF user/pass from cameras.json for a registered label."""
     from config.camera_config import CameraConfig
     cam = CameraConfig().get_by_label(label)
     if cam is None:

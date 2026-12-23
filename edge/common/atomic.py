@@ -1,12 +1,3 @@
-"""
-Write a file so that a power cut, a kill or the nightly reboot can never leave it
-empty or half-written — the one way the edge saves state files.
-
-The data goes to a temporary sibling (created with its final permissions, so a
-secret is never readable by others even for a moment), is flushed to the disk,
-then renamed over the real file. A rename is all-or-nothing: a reader sees the
-old file or the new one, never a mix.
-"""
 from __future__ import annotations
 
 import json
@@ -26,9 +17,9 @@ def write_atomic(path: str | Path, data: bytes | str, mode: int = 0o644) -> None
             fh.flush()
             os.fsync(fh.fileno())
         try:
-            os.chmod(tmp, mode)          # in case the file pre-existed (umask, owner)
+            os.chmod(tmp, mode)
         except OSError:
-            pass                         # non-POSIX dev box
+            pass
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)

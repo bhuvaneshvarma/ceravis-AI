@@ -1,18 +1,3 @@
-"""
-The camera hotspot — the Jetson's own Wi-Fi network that the household cameras
-(and, during setup, the installer's phone) join. One module drives it, through
-NetworkManager (AP mode + ipv4 shared, so NM runs DHCP/NAT): the web route
-(api/network_routes) and first boot (`python3 -m common.hotspot ensure`) both
-call it. The device itself is always 10.42.0.1 on this network.
-
-The name and password in force are kept in data/hotspot.json (0600) so the
-first-run setup screen can show them before anyone has signed in. A fleet-wide
-password (HOTSPOT_PASSWORD in the install's secrets file) is used by every
-device instead of a random one — fleet_password().
-
-The service user needs NetworkManager rights — setup/install_hotspot.sh
-installs the polkit rule that grants them.
-"""
 from __future__ import annotations
 
 import json
@@ -28,9 +13,8 @@ from config.settings import settings
 
 logger = logging.getLogger("network")
 
-ADDRESS = "10.42.0.1"        # NetworkManager's fixed address on its own shared network
+ADDRESS = "10.42.0.1"
 CON = settings.hotspot_connection_name
-# Wi-Fi passwords a person can read off a label and type: no 0/O, 1/l/I.
 _PW_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 
@@ -41,7 +25,6 @@ class HotspotError(RuntimeError):
 
 
 def _run(args: list[str], timeout: float = 15.0) -> tuple[int, str]:
-    """Run one command; (returncode, stdout+stderr). Never raises."""
     try:
         p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
         return p.returncode, (p.stdout or "") + (p.stderr or "")
@@ -51,13 +34,10 @@ def _run(args: list[str], timeout: float = 15.0) -> tuple[int, str]:
         return 124, "timed out"
 
 
-_wifi_device: str | None = None      # found once: the board's radio never changes name
+_wifi_device: str | None = None
 
 
 def wifi_device() -> str | None:
-    """The AP-capable Wi-Fi interface (override via HOTSPOT_INTERFACE). Asked of
-    NetworkManager once, then remembered: the health report reads it every
-    minute. Not finding one is not remembered — the next call asks again."""
     global _wifi_device
     if settings.hotspot_interface.strip():
         return settings.hotspot_interface.strip()
@@ -75,13 +55,8 @@ def wifi_device() -> str | None:
 
 
 def _ensure_wifi_up(device: str) -> None:
-    """A hotspot needs the Wi-Fi radio ON. On Ethernet-uplink installs the radio
-    is often soft-blocked (rfkill) or switched off, which makes `connection up`
-    fail with a misleading "no suitable device found". Turn it on and wait for
-    the device to leave the "unavailable" state. Best-effort — if this can't
-    help, the up step still surfaces the real error."""
     _run(["nmcli", "radio", "wifi", "on"])
-    for _ in range(10):                        # up to ~5s: unavailable -> ready
+    for _ in range(10):
         code, out = _run(["nmcli", "-t", "-f", "DEVICE,STATE", "device"], timeout=5)
         if code == 0 and any(
             (p := line.split(":"))[0] == device and len(p) >= 2 and p[1] != "unavailable"
@@ -101,9 +76,6 @@ def configured_ssid() -> str:
     return out.strip() if code == 0 else ""
 
 
-# `iw station dump` line -> the name it is reported under. Signal is what the
-# device hears from that station (dBm: -50 strong, -70 fair, -80 weak); retries
-# and failures are frames the radio had to resend or gave up on.
 _STATION_FIELDS = {
     "signal": "signal_dbm", "signal avg": "signal_avg_dbm",
     "tx retries": "tx_retries", "tx failed": "tx_failed",
@@ -120,7 +92,6 @@ def _number(text: str):
 
 
 def _stations(device: str) -> dict[str, dict]:
-    """{mac: radio facts} for every device associated with the hotspot."""
     code, out = _run(["iw", "dev", device, "station", "dump"], timeout=5)
     stations: dict[str, dict] = {}
     current: dict | None = None
@@ -137,8 +108,6 @@ def _stations(device: str) -> dict[str, dict]:
 
 
 def _addresses(device: str) -> dict[str, dict]:
-    """{mac: {ip, hostname}} from NetworkManager's DHCP leases, with the kernel's
-    neighbour table (/proc/net/arp) as the fallback for the IP."""
     found: dict[str, dict] = {}
     try:
         for line in Path("/proc/net/arp").read_text().splitlines()[1:]:
@@ -159,8 +128,6 @@ def _addresses(device: str) -> dict[str, dict]:
 
 
 def clients(device: str) -> list[dict]:
-    """Devices currently on the hotspot: each MAC the radio hears (`iw station
-    dump`) with its signal and link quality, and its IP and hostname."""
     addresses = _addresses(device)
     return [{"mac": mac, "ip": addresses.get(mac, {}).get("ip", ""),
              "hostname": addresses.get(mac, {}).get("hostname", ""), **radio}
@@ -168,8 +135,6 @@ def clients(device: str) -> list[dict]:
 
 
 def radio(device: str) -> dict:
-    """The hotspot radio's own settings: name on air, channel, width, power and
-    whether power saving is on (it must be off: it delays every camera frame)."""
     out: dict = {}
     code, text = _run(["iw", "dev", device, "info"], timeout=5)
     if code == 0:
@@ -186,8 +151,6 @@ def radio(device: str) -> dict:
 
 
 def health() -> dict:
-    """Everything about the hotspot in one read: on or off, its radio, and every
-    device on it. Used by /api/v1/system/health (the fleet heartbeat and logs)."""
     device = wifi_device()
     if device is None:
         return {"supported": False, "on": False, "devices": []}
@@ -197,11 +160,6 @@ def health() -> dict:
 
 
 def _own_the_radio() -> None:
-    """The radio is the cameras' from now on. The hotspot comes up first at
-    every boot (top autoconnect priority), and any other Wi-Fi network saved
-    on this device — the one used during the install, say — stops connecting
-    by itself, so it can never take the radio back. Such a profile is kept: it
-    can still be brought up by hand. Best-effort; each change is logged."""
     _run(["nmcli", "connection", "modify", CON, "connection.autoconnect-priority", "100"])
     code, own = _run(["nmcli", "-g", "connection.uuid", "connection", "show", CON])
     own = own.strip() if code == 0 else ""
@@ -237,9 +195,6 @@ def new_password(length: int = 12) -> str:
 
 
 def fleet_password() -> str:
-    """The fleet's own hotspot password — HOTSPOT_PASSWORD in the install's
-    secrets file, kept by the installer in the root-only credential store (so a
-    copy of a sealed master gets it at first boot too); "" when none is set."""
     from config.settings import layout_value
     store = Path(layout_value("CERAVIS_CREDSTORE", "/etc/ceravis/credstore"))
     try:
@@ -254,8 +209,6 @@ def _current_password() -> str:
 
 
 def start(ssid: str, password: str) -> dict:
-    """Create (or rebuild) the hotspot with this name and password and bring it
-    up. Raises HotspotError with an HTTP-style status and a hint."""
     ssid = ssid.strip()
     if not ssid:
         raise HotspotError(400, "SSID is required")
@@ -266,12 +219,10 @@ def start(ssid: str, password: str) -> dict:
         raise HotspotError(400, "no WiFi adapter found on this device")
 
     _ensure_wifi_up(device)
-    _run(["nmcli", "connection", "delete", CON])          # rebuild from scratch
+    _run(["nmcli", "connection", "delete", CON])
     steps = [
         ["nmcli", "connection", "add", "type", "wifi", "ifname", device,
          "con-name", CON, "autoconnect", "yes", "ssid", ssid],
-        # powersave 2 = OFF: an access point that dozes between beacons holds
-        # back every camera packet (200-1900 ms pings, streams stalling).
         ["nmcli", "connection", "modify", CON,
          "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
          "802-11-wireless.powersave", "2",
@@ -311,10 +262,6 @@ def stop() -> None:
 
 
 def ensure_default() -> dict:
-    """First boot and every install: this device's own hotspot — CERAVIS-<code>
-    with the fleet's password (fleet_password), else a new random one. One
-    already set up keeps its name (cameras may be paired to it); only the
-    fleet's password, when set, replaces a different one."""
     from common.device_identity import identity
     fixed = fleet_password()
     ssid = configured_ssid()
@@ -330,7 +277,7 @@ def ensure_default() -> dict:
     return {**result, "created": True}
 
 
-if __name__ == "__main__":           # python3 -m common.hotspot ensure
+if __name__ == "__main__":
     import sys
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if sys.argv[1:] == ["ensure"]:

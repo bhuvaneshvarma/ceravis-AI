@@ -34,8 +34,6 @@ def _mgr(request: Request) -> CameraManager:
 
 
 def _mtx_sync(request: Request, camera: Camera) -> None:
-    """Mirror a camera create/update into its MediaMTX path (best-effort:
-    a media-backbone hiccup must not fail the camera save)."""
     if not getattr(request.app.state, "mediamtx_active", False):
         return
     try:
@@ -54,15 +52,8 @@ def _mtx_remove(request: Request, camera_id: str) -> None:
         logger.warning("MediaMTX path remove failed for %s: %s", camera_id, exc)
 
 
-# =====================================================================
-# STATIC PATHS FIRST (required so they don't collide with /{camera_id})
-# =====================================================================
-
 @router.get("")
 def list_cameras():
-    """Every camera's record for the screens — never its login: the stream
-    addresses come without user:password and the ONVIF login is left out (the
-    gate lets only a signed-in browser, or this device itself, this far)."""
     return [cam.model_copy(update={
                 "rtsp_url": without_login(cam.rtsp_url),
                 "ai_rtsp_url": without_login(cam.ai_rtsp_url),
@@ -71,17 +62,11 @@ def list_cameras():
 
 
 def _normalize_urls(camera: Camera) -> None:
-    """Credential-encode the camera's RTSP URLs before they're stored or handed to
-    MediaMTX, so a password with '@' (or an operator who un-encoded %40 by hand)
-    can't produce a URL that FFmpeg mis-parses. Idempotent."""
     camera.rtsp_url = normalize_rtsp_url(camera.rtsp_url)
     if camera.ai_rtsp_url:
         camera.ai_rtsp_url = normalize_rtsp_url(camera.ai_rtsp_url)
 
 
-# The identity fields ONE GetDeviceInformation call fills. All five arrive in
-# that single response, so capturing every one costs nothing beyond the call we
-# already make — and a field left blank is what keeps the call coming back.
 _DEVICE_FIELDS = {
     "manufacturer": "manufacturer",
     "model": "model",
@@ -92,19 +77,6 @@ _DEVICE_FIELDS = {
 
 
 def _enrich_device_info(camera: Camera) -> None:
-    """Best-effort: fill the camera's hardware descriptors from its ONVIF
-    GetDeviceInformation when blank and ONVIF creds exist — so the record carries
-    the real make/model/serial/firmware without the operator typing them.
-
-    Runs ONLY while something is still missing, so a fully-enriched camera makes
-    no SOAP call on re-save; a device upgraded in the field fills its new fields
-    on the next save and then goes quiet again. NEVER fails the save: a manual
-    camera (no ONVIF) or one unreachable right now just keeps the blank fields.
-
-    Cloud mapping (see account_routes._cloud_camera): model <- model,
-    supplier <- serial. `device` is NOT from here — it is the device_label
-    CameraConfig allocates, because the ONVIF manufacturer repeats across every
-    camera of the same make and cannot identify one."""
     if not camera.onvif_xaddr:
         return
     if all(getattr(camera, field) for field in _DEVICE_FIELDS):
@@ -120,16 +92,12 @@ def _enrich_device_info(camera: Camera) -> None:
                     "firmware=%r", camera.camera_id, camera.device_label or "-",
                     camera.manufacturer, camera.model, camera.serial,
                     camera.firmware)
-    except Exception as exc:                      # noqa: BLE001 — never fail a save
+    except Exception as exc:                      # noqa: BLE001
         logger.info("device-info enrich skipped for %s: %s",
                     camera.camera_id, exc)
 
 
 def _set_links(request: Request, camera: Camera) -> None:
-    """Compute + store the camera's public live link so cameras.json holds ONE
-    canonical value (it stays on the device). webrtc_url points at the MediaMTX
-    WebRTC player page under the fleet domain: <base>/<edge_id>/<ROOM>/. hls_url
-    is reserved (left empty for now)."""
     base = mediamtx_client.stream_base(request.headers.get("host") or "localhost")
     camera.webrtc_url = mediamtx_client.webrtc_url(camera.camera_id, base)
     camera.hls_url = camera.hls_url or ""
@@ -156,26 +124,14 @@ def all_camera_status(request: Request):
     }
 
 
-# =====================================================================
-# CLOUD PTZ — label-based control from the ceravishealth backend.
-# Flow: frontend -> backend REST -> frp tunnel -> THIS endpoint -> ONVIF camera.
-# Two actions, and no third: a move STOPS ITSELF (api/ptz_control arms the
-# auto-stop), and `revert` puts the camera back where it was framing before the
-# override. Zoom is not accepted — it's client-side digital zoom in the player.
-# =====================================================================
-
 _PTZ_ACTIONS = ("move", "revert")
 
 
 def _camera_by_label(label: str) -> Camera | None:
-    """Resolve a CameraName label (KITCHEN, LIVING_ROOM, …) to a camera by its
-    name, room, or id — the shared resolver in CameraConfig (recording playback
-    resolves through the same one)."""
     return camera_config.get_by_label(label)
 
 
 def _ptz_camera(label: str) -> Camera:
-    """The camera this request is for, or the right 4xx explaining why not."""
     cam = _camera_by_label(label)
     if cam is None:
         ptz_control.log(False, label, "rejected: no camera for label", 404)
@@ -187,8 +143,6 @@ def _ptz_camera(label: str) -> Camera:
 
 
 def _velocity(body: dict, key: str) -> float:
-    """A pan/tilt velocity, clamped to the ONVIF -1..1 range a camera accepts.
-    A non-numeric value is the caller's bug, so say so instead of 500-ing."""
     try:
         return max(-1.0, min(1.0, float(field(body, key, default=0) or 0)))
     except (TypeError, ValueError):
@@ -196,8 +150,6 @@ def _velocity(body: dict, key: str) -> float:
 
 
 def _duration_ms(body: dict) -> int:
-    """How long to move. 0/absent = the ptz_max_move_ms ceiling, which is also
-    the clamp — ptz_control owns both."""
     try:
         return int(float(field(body, "durationMs", "duration_ms", default=0) or 0))
     except (TypeError, ValueError):
@@ -206,25 +158,6 @@ def _duration_ms(body: dict) -> int:
 
 @router.post("/ptz")
 def ptz_by_label(body: dict, request: Request):
-    """
-    Pan/tilt ONE camera by its CameraName label — the cloud control call.
-
-        { "edgeId":"<edge_id>", "cameraLabel":"KITCHEN",
-          "action":"move", "pan":-0.4, "tilt":0, "durationMs":300 }
-        { "edgeId":"<edge_id>", "cameraLabel":"KITCHEN", "action":"revert" }
-
-    action (camelCase or snake_case everywhere):
-      move   (default) — start pan/tilt at these velocities (-1..1). The EDGE
-                         stops it after durationMs, clamped to ptz_max_move_ms,
-                         so there is no stop to send and none to lose.
-      revert           — drive back to the framing the camera held before the
-                         first move of this override, and forget it. Idempotent:
-                         a camera already home answers "unchanged".
-
-    zoom is not accepted (client-side digital zoom). Auth = api/control_auth
-    authorize: THIS device's edge_id, and a `ptz` token for this camera —
-    always, whatever ACCESS_TOKENS says (or the device's own console sign-in).
-    """
     body = body or {}
     req_id = str(field(body, "edgeId", "edge_id", default="")).strip()
     label = str(field(body, "cameraLabel", "camera_label", "cameraNumber",
@@ -238,7 +171,7 @@ def ptz_by_label(body: dict, request: Request):
     action = str(field(body, "action", default="move") or "move").strip().lower()
     if action not in _PTZ_ACTIONS:
         detail = "action must be 'move' or 'revert'"
-        if action == "stop":                  # the removed action, named explicitly
+        if action == "stop":
             detail += " — a move stops itself, so there is no stop to send"
         ptz_control.log(False, label, f"rejected: {detail}", 400)
         raise HTTPException(400, detail)
@@ -264,7 +197,7 @@ def ptz_by_label(body: dict, request: Request):
         if not (pan or tilt):
             raise HTTPException(400, "a move needs a non-zero pan or tilt")
         duration_ms = _duration_ms(body)
-    except HTTPException as exc:              # a malformed body is worth seeing
+    except HTTPException as exc:
         ptz_control.log(False, label, f"rejected: {exc.detail}", 400)
         raise
     try:
@@ -278,26 +211,18 @@ def ptz_by_label(body: dict, request: Request):
             "pan": pan, "tilt": tilt, "auto_stop_ms": used_ms}
 
 
-# =====================================================================
-# PATH-PARAM ROUTES AFTER
-# =====================================================================
-
 @router.delete("/{camera_id}")
 def delete_camera(camera_id: str, request: Request):
-    cam = camera_config.get_by_id(camera_id)   # read the room BEFORE removing it
+    cam = camera_config.get_by_id(camera_id)
     if not camera_config.delete(camera_id):
         raise HTTPException(404, "Camera not found")
     _mtx_remove(request, camera_id)
-    ptz_control.forget_home(camera_id)        # no stale framing to drive back to
-    _cloud_forget_camera(cam)                  # mirror the removal on the account
+    ptz_control.forget_home(camera_id)
+    _cloud_forget_camera(cam)
     return {"status": "deleted", "camera_id": camera_id}
 
 
 def _cloud_forget_camera(cam) -> None:
-    """Best-effort: tell the app server to drop this camera from the account too
-    (PUT /v1/ai/cameras/delete, by room), so a local delete also clears the DB —
-    the delete twin of saveCamera. A cloud hiccup must never fail the local
-    delete, so every error here is swallowed."""
     if not cam:
         return
     try:
@@ -308,15 +233,12 @@ def _cloud_forget_camera(cam) -> None:
         if not is_configured() or not signed_in():
             return
         cloud_delete(room_to_enum(cam.room_name))
-    except Exception as exc:                    # noqa: BLE001 — never fail delete
+    except Exception as exc:                    # noqa: BLE001
         logging.getLogger("cameras").warning(
             "cloud camera delete failed (local delete kept): %s", exc)
 
 
 def _mtx_safe(fn, backbone: bool, what: str) -> None:
-    """Run a MediaMTX path op best-effort: skipped when the backbone is down (a
-    dev box with no MediaMTX), and a MediaMTX error is logged but never fails the
-    camera action — the AI-reader step still runs, so control degrades cleanly."""
     if not backbone:
         return
     try:
@@ -326,18 +248,6 @@ def _mtx_safe(fn, backbone: bool, what: str) -> None:
 
 
 def _apply_camera_action(request: Request, cam, action: str) -> bool:
-    """Apply start/stop/restart to the camera's LIVE feed — the MediaMTX main
-    stream (what the browser live view AND the AI reader consume) plus the AI
-    reader — so a viewer's control acts on the real camera, not the AI only.
-    Only the LIVE main path is touched: the independent, person-triggered
-    RECORDING (RecordingController + MediaMTX's own path resilience) keeps running
-    untouched. MediaMTX steps are best-effort; the returned bool is the reader.
-
-      start   : bring up the live path, then start the reader
-      stop    : stop the reader, then drop the live path (the live view stops)
-      restart : force MediaMTX to RE-PULL the camera (recovers a dead live feed),
-                then bounce the reader onto the fresh stream
-    """
     backbone = mediamtx_client.is_up()
     mgr = _mgr(request)
     if action == "start":
@@ -350,29 +260,18 @@ def _apply_camera_action(request: Request, cam, action: str) -> bool:
                   f"remove {cam.camera_id}")
         return ok
 
-    def _repull() -> None:                      # restart: reconnect from scratch
+    def _repull() -> None:
         mediamtx_client.remove_live_path(cam.camera_id)
         mediamtx_client.sync_live_path(cam)
     _mtx_safe(_repull, backbone, f"re-pull {cam.camera_id}")
     return mgr.restart_camera(cam.camera_id)
 
 
-# action -> past-tense status word for the response.
 _CAMERA_ACTIONS = {"start": "started", "stop": "stopped", "restart": "restarted"}
 
 
 @router.post("/control")
 def camera_control(body: dict, request: Request):
-    """
-    Start / stop / restart one camera's ingestion by its CameraName label — the
-    cloud-driven twin of PTZ and recording playback (the three old per-id
-    endpoints folded into one). Body (camelCase or snake_case):
-        { "edgeId": "<edge_id>", "cameraLabel": "KITCHEN", "action": "restart" }
-    action ∈ start | stop | restart. Auth = api/control_auth authorize: THIS
-    device's edge_id and a `control` token for this camera — always, used once
-    (or the device's own console sign-in). Every hit (and rejection) lands on
-    the sync console.
-    """
     body = body or {}
     req_id = str(field(body, "edgeId", "edge_id", default="")).strip()
     action = str(field(body, "action", default="")).strip().lower()
@@ -402,7 +301,6 @@ def camera_control(body: dict, request: Request):
 
 @router.get("/{camera_id}/snapshot")
 def latest_snapshot(camera_id: str, request: Request, quality: int = 80):
-    """JPEG snapshot of the most recent frame — used by the zone labeler."""
     frame = _mgr(request).get_frame(camera_id)
     if frame is None:
         raise HTTPException(404, "No frame available")
@@ -416,17 +314,6 @@ def latest_snapshot(camera_id: str, request: Request, quality: int = 80):
 
 @router.post("/{camera_id}/ptz")
 def ptz(camera_id: str, body: dict):
-    """
-    The INSTALLER pad (ui/cameras.html): pan/tilt/zoom one camera by its raw
-    camera_id, move on button-press and stop on release.
-
-    Two deliberate differences from the cloud endpoint above. It keeps a stop
-    (the browser holds the button, so a held move must not time out), and it
-    honours optical `zoom` — this is the tool used while aiming a camera during
-    setup, from the console pages (behind the app's email login). It shares the same core, so a
-    later cloud `revert` also undoes an installer's nudge.
-    Body: { "pan": -1..1, "tilt": -1..1, "zoom": -1..1 } or { "action": "stop" }.
-    """
     cam = camera_config.get_by_id(camera_id)
     if cam is None:
         raise HTTPException(404, "Camera not found")
@@ -442,7 +329,7 @@ def ptz(camera_id: str, body: dict):
     try:
         if halt:
             ptz_control.stop(cam)
-        else:                                 # duration None: the browser stops it
+        else:
             ptz_control.move(cam, pan, tilt, zoom, duration_ms=None)
     except OnvifError as exc:
         raise HTTPException(502, f"PTZ failed: {exc}")
@@ -451,17 +338,6 @@ def ptz(camera_id: str, body: dict):
 
 @router.post("/probe")
 def probe_rtsp(body: dict):
-    """
-    Lightweight check: try to open an RTSP URL and grab one frame.
-    Used by the 'Add camera' UI to confirm a URL works before saving.
-
-    Forces interleaved TCP (like the AI ingest does): a 4K / H.265 main stream
-    loses large fragmented packets over the default UDP transport and never
-    yields a frame, while a smaller H.264 sub-stream would — the classic "the
-    sub works but the main doesn't". The URL is credential-normalized first so a
-    password containing '@' (encoded as %40) is handled correctly. Returns the
-    normalized `url` so the UI can adopt the exact working string.
-    """
     url = normalize_rtsp_url((body or {}).get("rtsp_url", ""))
     if not url:
         raise HTTPException(400, "rtsp_url required")
@@ -472,10 +348,7 @@ def probe_rtsp(body: dict):
         return {"ok": False, "url": url,
                 "reason": "could not open stream — check the URL, credentials, "
                           "and that the camera is reachable"}
-    # H.265 must reach a keyframe before the first frame decodes; give it a
-    # short window rather than failing on the first empty read.
     frame = None
-    # monotonic: a wall-clock deadline breaks if NTP steps the clock
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline:
         ok, f = cap.read()

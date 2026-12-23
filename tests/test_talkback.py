@@ -1,37 +1,4 @@
 #!/usr/bin/env python3
-"""
-Sanity check for talk-back — the bytes and the rules nothing else can catch.
-
-The camera gives NO feedback on a malformed stream. A wrong A-law byte, a bad
-PSI checksum, a stream type it does not recognise or a PTS that stops moving all
-produce exactly the same result as a working session: silence. So everything
-that has to be right by construction is asserted here, offline, before anything
-is ever pointed at a real room.
-
-Checked:
-  * A-law encoding matches an independently written reference over ALL 65536
-    samples, and the table-driven bulk path matches the per-sample one
-  * the muxed transport stream is structurally valid — 188-byte alignment, sync
-    bytes, correct MPEG CRC32 on both PSI sections — and the PMT declares
-    TP-Link's private stream_type 0x90, which is the whole reason this muxer
-    exists (ffmpeg cannot emit it)
-  * the continuity counter and the PTS advance frame to frame
-  * the Digest response matches a hand-computed RFC 7616 vector, and the
-    firmware-dependent hash choice (MD5 / SHA256 / the fixed-account case)
-    picks the right one
-  * a stored credential contains no trace of the plaintext password, and an
-    empty password can never replace a working one
-  * a camera hanging up ends its session without freezing the process
-  * the edge keeps its own talk LINE to every camera open, re-opens it when the
-    camera ends it, records how long each connection lasted, never retries a
-    refused password in a loop, and opens lines on demand when told to
-  * the FLOOR: one voice per camera (two cameras at once is fine), no time
-    limit while the button is held, a short hold after release, released when
-    speech stops, silence never claims a room, kept across a reconnect, idle
-    sockets closed, priority only upward — and every talk and refusal logged
-
-Run:  python tests/test_talkback.py
-"""
 
 from __future__ import annotations
 
@@ -68,15 +35,10 @@ def check(label: str, cond: bool) -> None:
         FAILURES.append(label)
 
 
-# ---------------------------------------------------------------------------
-# G.711 A-law
-# ---------------------------------------------------------------------------
 print("\nG.711 A-law")
 
 
 def reference_alaw(sample: int) -> int:
-    """The classic g711.c linear2alaw, written out independently of the code
-    under test so a shared mistake cannot pass."""
     seg_ends = [0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF]
     pcm = sample >> 3
     if pcm >= 0:
@@ -102,9 +64,6 @@ check("a chunk split mid-sample drops the half sample, never reads past it",
       len(pcm16_to_alaw(b"\x00\x10\x00")) == 1)
 
 
-# ---------------------------------------------------------------------------
-# MPEG-TS
-# ---------------------------------------------------------------------------
 print("\nMPEG-TS framing")
 
 
@@ -145,7 +104,7 @@ for _ in range(4):
     if _p[0] != TS_SYNC or pid_of(_p) != 0x0100 or not _p[1] & 0x40:
         _shape = False
     _counters.append(_p[3] & 0x0F)
-    _body = _p[5 + _p[4]:]                       # skip the adaptation stuffing
+    _body = _p[5 + _p[4]:]
     if _body[:4] != b"\x00\x00\x01\xc0":
         _shape = False
     _pts.append(_body[9:14])
@@ -157,9 +116,6 @@ check("a chunk larger than one packet spans packets instead of truncating",
       len(packets(AudioMuxer().frame(b"\x55" * 800))) > 1)
 
 
-# ---------------------------------------------------------------------------
-# Digest auth
-# ---------------------------------------------------------------------------
 print("\nDigest authentication")
 
 CHALLENGE = 'Digest realm="AXIS", nonce="abc123", qop="auth"'
@@ -188,15 +144,10 @@ check("the fixed-account firmware uses neither of our hashes",
       _user == "none" and _pw not in ("MD5VALUE", "SHAVALUE"))
 
 
-# ---------------------------------------------------------------------------
-# Credential storage
-# ---------------------------------------------------------------------------
 print("\nCredential storage")
 
 store._DATA = _TMP
 store._FILE = _TMP / "talkback.json"
-# The lock-out guard keeps its own small file next to the credentials. Point it
-# at the scratch directory too, or these checks would write into edge/data.
 from talkback import guard as guard_mod                             # noqa: E402
 guard_mod._DATA = _TMP
 guard_mod._FILE = _TMP / "talkback_guard.json"
@@ -214,9 +165,6 @@ check("the stored credential answers a challenge correctly",
       == hashlib.md5(SECRET.encode()).hexdigest().upper())
 check("the camera reports as configured", store.configured() == {"cam_1"})
 
-# summary() backs the inventory endpoint, so it must carry the FACT of a
-# credential and none of the material — a hash in an API response is a hash
-# someone can take away and grind offline.
 _summary = store.summary()
 check("summary names the commissioned camera", set(_summary) == {"cam_1"})
 check("summary carries when it was set", bool(_summary["cam_1"]["updated_at"]))
@@ -240,15 +188,10 @@ check("forgetting removes it", store.forget("cam_1") and store.get("cam_1") is N
 check("forgetting again is a no-op, not an error", store.forget("cam_1") is False)
 
 
-# ---------------------------------------------------------------------------
-# Backpressure: late speech is dropped, a dead camera is reported
-# ---------------------------------------------------------------------------
 print("\nBackpressure")
 
 
 class _FakeTransport:
-    """A socket whose write buffer we control."""
-
     def __init__(self, queued=0):
         self.queued = queued
         self.written = 0
@@ -269,24 +212,20 @@ class _FakeWriter:
 async def _backpressure():
     sess = proto.TapoTalkSession("10.0.0.9", object())
     sess.session_id = "s1"
-    frame = bytes(160)                               # 20 ms of A-law
+    frame = bytes(160)
 
-    # An empty socket: the frame goes straight out, no waiting on drain().
     sess._writer = _FakeWriter(0)
     await sess.send(frame)
     check("an idle socket takes the frame immediately",
           len(sess._writer.chunks) == 1 and sess.frames_sent == 1)
     per_frame = len(sess._writer.chunks[0])
 
-    # Past the stale budget: the frame is dropped rather than deepening a
-    # backlog of speech the room has already fallen behind.
     sess._writer = _FakeWriter(int(per_frame * proto._QUEUE_STALE_MS / 20) + per_frame)
     await sess.send(frame)
     check("speech queued past the stale budget is DROPPED, not queued deeper",
           sess._writer.chunks == [] and sess.frames_dropped == 1)
     check("a dropped frame is not counted as sent", sess.frames_sent == 1)
 
-    # A camera that stopped reading altogether is an error, not a deeper queue.
     sess._writer = _FakeWriter(int(per_frame * proto._QUEUE_DEAD_MS / 20) + per_frame)
     stalled = None
     try:
@@ -306,11 +245,8 @@ asyncio.run(_backpressure())
 
 
 async def _camera_hangs_up():
-    """At end of stream read() returns b"" at once without yielding. The drain
-    loop used to spin on it and starve the whole process — the edge API froze.
-    A camera hanging up must end the session and leave everything else running."""
     async def serve(r, w):
-        w.close()                                  # the camera hangs up
+        w.close()
     srv = await asyncio.start_server(serve, "127.0.0.1", 0)
     port = srv.sockets[0].getsockname()[1]
     sess = proto.TapoTalkSession("127.0.0.1", object())
@@ -349,9 +285,6 @@ async def _camera_hangs_up():
 asyncio.run(_camera_hangs_up())
 
 
-# ---------------------------------------------------------------------------
-# One password for the whole home
-# ---------------------------------------------------------------------------
 print("\nOne TP-Link password for the whole home")
 
 store._FILE.unlink(missing_ok=True)
@@ -388,9 +321,6 @@ check("configured() never lists the home entry as a camera",
 store._FILE.unlink(missing_ok=True)
 
 
-# ---------------------------------------------------------------------------
-# The lock-out guard: our own retries must never lock a camera out
-# ---------------------------------------------------------------------------
 print("\nLock-out guard")
 
 import time as _time                                                # noqa: E402
@@ -437,11 +367,6 @@ store._FILE.unlink(missing_ok=True)
 guard_mod._FILE.unlink(missing_ok=True)
 
 
-
-
-# ---------------------------------------------------------------------------
-# Camera lines: the edge keeps its own talk line to every camera open
-# ---------------------------------------------------------------------------
 print("\nCamera lines")
 
 from talkback import lines as lines_mod                            # noqa: E402
@@ -452,7 +377,6 @@ _settings = lines_mod.settings
 
 
 async def _until(cond, timeout=2.0):
-    """Wait for a condition the supervisors reach on their own schedule."""
     loop = asyncio.get_running_loop()
     end = loop.time() + timeout
     while loop.time() < end:
@@ -489,7 +413,6 @@ class _Cams:
 
 
 class _LineSession:
-    """A camera's talk port, scripted. OUTCOME decides what the next open does."""
     OUTCOME = "ok"
     opened: list = []
 
@@ -528,7 +451,6 @@ class _LineSession:
 
 
 def _hangs_up(L, cid, after=60.0):
-    """The camera ends a line that has been open `after` seconds."""
     line = L._lines[cid]
     line.opened_at -= after
     line.session.gone.set()
@@ -568,7 +490,7 @@ async def _lines():
     check("speech fed to an open line reaches the camera",
           await L.send("LOUNGE", b"\x01" * 160) and first.frames == [b"\x01" * 160])
 
-    _hangs_up(L, "LOUNGE")                            # after a minute open
+    _hangs_up(L, "LOUNGE")
     check("when the camera ends the line, the edge re-opens it by itself",
           await _until(lambda: L._lines["LOUNGE"].opens == 2 and L.readiness("LOUNGE")["line"] == "open"))
     rec = L.health()["LOUNGE"]
@@ -576,8 +498,6 @@ async def _lines():
           rec["drops"] == 1 and any(e["event"] == "dropped" and "after_secs" in e
                                     for e in rec["history"]))
 
-    # A camera ending a line straight after granting it is refusing something:
-    # that one is retried with a growing wait, not immediately.
     before = L._lines["LOUNGE"].retry
     _hangs_up(L, "LOUNGE", after=0.0)
     await _until(lambda: L.readiness("LOUNGE")["state"] == "connecting")
@@ -591,7 +511,6 @@ async def _lines():
     check("a test of an open line answers at once, with no second session",
           ok and info["line"] == "open" and len(_LineSession.opened) == opened)
 
-    # The camera starts refusing the password.
     _LineSession.OUTCOME = "unauthorized"
     _hangs_up(L, "LOUNGE")
     check("a refused password is reported as such",
@@ -609,12 +528,11 @@ async def _lines():
           refused is not None and refused.code == "unauthorized")
 
     _LineSession.OUTCOME = "ok"
-    store.set_home_password("the-new-one")            # someone fixed it
+    store.set_home_password("the-new-one")
     L.kick()
     check("a new password is tried straight away, and the line comes up",
           await _until(lambda: L.readiness("LOUNGE")["line"] == "open"))
 
-    # No credential at all: one try with the camera's own stream password.
     store._FILE.unlink(missing_ok=True)
     _Cams.rows = [_Cam("LOUNGE"), _Cam("PORCH", pw="streampw")]
     check("a camera with no password is reported as needing one",
@@ -622,7 +540,6 @@ async def _lines():
     check("after exactly one try with its own stream password",
           L._lines["PORCH"].stream_tried)
 
-    # Unreachable: retried, with a growing wait.
     store.set_home_password("the-new-one")
     _LineSession.OUTCOME = "unreachable"
     _hangs_up(L, "LOUNGE")
@@ -632,7 +549,6 @@ async def _lines():
           L._lines["LOUNGE"].retry > lines_mod._RETRY_MIN)
     _LineSession.OUTCOME = "ok"
 
-    # A silent keep-alive, only when switched on.
     L.kick()
     await _until(lambda: L.readiness("LOUNGE")["line"] == "open")
     s = L._lines["LOUNGE"].session
@@ -642,7 +558,6 @@ async def _lines():
           await _until(lambda: b"\xd5" * 160 in s.frames, 2.0))
     _settings.talkback_line_keepalive_secs = 0.0
 
-    # Lines opened only while carers are connected.
     _settings.talkback_line_always = False
     L.kick()
     check("with lines on demand and no carer connected, lines are closed",
@@ -667,15 +582,10 @@ async def _lines():
 asyncio.run(_lines())
 
 
-# ---------------------------------------------------------------------------
-# The floor: who may speak into which camera, right now
-# ---------------------------------------------------------------------------
 print("\nThe floor")
 
 
 class _Lines:
-    """The line manager, scripted: which cameras are open, and what they got."""
-
     def __init__(self):
         self.open = {"LOUNGE": True, "LIVING_ROOM": True}
         self.sent: list = []
@@ -697,7 +607,6 @@ class _Lines:
 
 
 def _talker(cid, client_id, name, priority=0, user_id=""):
-    """One carer's socket on one camera, recording what the edge did to it."""
     ended, closed = [], []
 
     async def end(code, message):
@@ -713,7 +622,7 @@ def _talker(cid, client_id, name, priority=0, user_id=""):
 
 
 SPEECH = b"\x10" * 160
-SILENCE = b"\xd5" * 160              # what a muted microphone sends
+SILENCE = b"\xd5" * 160
 
 
 async def _floor():
@@ -787,7 +696,6 @@ async def _floor():
     check("speech on an open socket takes a free floor again, instantly",
           r is None and hub.floor("LOUNGE")["by"] == "Nurse Priya")
 
-    # A carer whose network drops mid-sentence.
     await hub.leave(priya)
     check("a socket that drops mid-sentence keeps its floor for the hold",
           hub.floor("LOUNGE")["state"] == "holding")
@@ -804,7 +712,6 @@ async def _floor():
     check("an idle socket holding nothing is closed after hold_secs",
           await _until(lambda: dup.closed == [1000], 2.0))
 
-    # Priority (future doctor role): only ever raised from a verified source.
     carer = _talker("LOUNGE", "c1", "Nurse Arun")
     await hub.open(carer)
     doctor = _talker("LOUNGE", "d1", "Dr Rao", priority=10)
@@ -816,7 +723,6 @@ async def _floor():
     check("everyone is priority 0 today, so nobody can take over anybody",
           priya.priority == arun.priority == 0)
 
-    # A camera whose line is not open.
     fl.open["LIVING_ROOM"] = False
     hub.release(arun)
     await hub.leave(arun)
@@ -841,9 +747,6 @@ async def _floor():
 asyncio.run(_floor())
 
 
-# ---------------------------------------------------------------------------
-# The duplex probe: is the room audible WHILE the camera's speaker plays?
-# ---------------------------------------------------------------------------
 print("\nDuplex probe")
 
 import contextlib                                                  # noqa: E402
@@ -856,9 +759,6 @@ _PLAYING = [False]
 
 
 class _FakeStream:
-    """ffmpeg reading the camera's audio: a steady room, silenced or not while
-    the speaker plays."""
-
     def __init__(self, gated):
         self.stdout = asyncio.StreamReader()
         self._task = asyncio.ensure_future(self._feed(gated))
@@ -892,7 +792,7 @@ async def _probe(gated):
     out = _io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
-            code = await cli._duplex("LOUNGE", 2.0)   # a 1 s "during" window: robust to coarse timers
+            code = await cli._duplex("LOUNGE", 2.0)
     finally:
         asyncio.create_subprocess_exec, shutil.which = real_spawn, real_which
     return code, out.getvalue()
@@ -910,9 +810,6 @@ check("a camera that silences its microphone while its speaker plays is caught",
       code == 1 and "HALF DUPLEX IN THE CAMERA" in text)
 
 
-# ---------------------------------------------------------------------------
-# One source for the "password refused" advice
-# ---------------------------------------------------------------------------
 print("\nRefusal advice")
 
 from talkback import advice                                        # noqa: E402
@@ -926,7 +823,6 @@ check("re-pairing is the LAST step, not the first",
 check("a refused camera tells the carer the short version",
       lines_mod._SAY["rejected"] == advice.REFUSED_SHORT)
 
-# ---------------------------------------------------------------------------
 shutil.rmtree(_TMP, ignore_errors=True)
 print()
 if FAILURES:

@@ -1,19 +1,3 @@
-"""Every request INTO the device, in <data dir>/logs/incoming.jsonl.
-
-Two kinds of line (what every field means: edge/LOGS.md):
-
-    request   one call that changed something or failed: every write
-              (POST/PUT/PATCH/DELETE) and every answer of 400 or more —
-              method, path, query parameter NAMES, status, duration, origin
-    polling   successful reads (GET/HEAD) counted per path over about a minute:
-              the UI pages poll several times a second, and one line each would
-              bury everything else (the journal measured ~65k such lines a day)
-
-Never logged: request or response bodies, query VALUES, headers, cookies — they
-can carry passwords, tokens or personal data. The origin says how the call came:
-`fleet` (through the tunnel, by this device's edge_id), `local` (this device
-itself) or `lan` (the home network).
-"""
 from __future__ import annotations
 
 import threading
@@ -36,7 +20,7 @@ class RequestLog:
     def record(self, method: str, path: str, status: int, duration_ms: float,
                origin: str, client: str | None, query_names: list[str]) -> None:
         from recording.playback_sessions import hide_key
-        path = hide_key(path)                    # a playback session's key is never written
+        path = hide_key(path)
         if method in ("GET", "HEAD") and status < 400:
             with self._lock:
                 self._polling[f"{method} {path}"] += 1
@@ -48,7 +32,6 @@ class RequestLog:
         self.flush()
 
     def flush(self, force: bool = False) -> None:
-        """Write the polling counts once their window is over (or now, on stop)."""
         with self._lock:
             span = time.monotonic() - self._since
             if not self._polling or (span < _SUMMARY_SECS and not force):

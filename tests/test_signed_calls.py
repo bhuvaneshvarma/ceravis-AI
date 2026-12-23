@@ -1,39 +1,4 @@
 #!/usr/bin/env python3
-"""
-Every app-server call after sign-in is signed with the device key.
-
-Checked over REAL HTTP against a stand-in app server that follows the rules the
-Java side is held to — its snapshot manifest built here independently of the
-edge's own code:
-  1. before its first sign-in a device sends nothing (it has no key);
-  2. all eight calls — saveCamera, cameras/delete, deletePatientZoningFile,
-     uploadEmbeddingFile, saveAlert, saveSnapshot, recordings/event,
-     saveSnapshotVideo — name the device (deviceId) and NOTHING else of who it
-     serves: no user id, no edge_id. The app server finds the patient from the
-     device's assignment. They carry no API key, are signed with the device key
-     and accepted; their answers come back as before (alertId,
-     404 = nothing there);
-  3. a still goes by saveSnapshot, a clip by saveSnapshotVideo (never by
-     saveSnapshot): the same fields, one file each, signed over one manifest;
-     a clip is delivered only when the reply says done — a server without the
-     call (HTTP 200, code 7 "No static resource …") or one that refuses it
-     (code 0) is an error, so the outbox keeps the clip;
-  4. saveAlert / saveSnapshot keep one Idempotency-Key across retries, each
-     retry signed anew;
-  5. a reply that is altered, or a refusal (403: device not assigned), is never
-     taken as delivered; an UNSIGNED data reply is used only until
-     CERAVIS_API_REQUIRE_SIGNED_REPLIES is on (the live app server does not
-     sign data replies yet, 2026-11-20), and never for the sign-in calls;
-  6. the clock: a device clock 60 s off the server's is refused once, measured
-     from the reply's Date header, signed again and accepted; small gaps are
-     left alone;
-  7. the wire log holds the request as sent (deviceId in it) and no key;
-  8. the stop-gap (CERAVIS_API_DATA_CALLS_API_KEY): the data calls carry the API
-     key in X-API-Key, unsigned, and need no device key; sign-in stays signed;
-     a wrong key is refused; off again = signed again.
-
-    python tests/test_signed_calls.py
-"""
 from __future__ import annotations
 
 import hashlib
@@ -69,15 +34,13 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 DEVICE = identity().name
-DEVICE_KEY = "3c9f" * 16                       # a dummy device key, 64 hex
-API_KEY = "test-api-key-not-a-real-one"       # the key the stand-in server issued
+DEVICE_KEY = "3c9f" * 16
+API_KEY = "test-api-key-not-a-real-one"
 PATIENT = 5012
-WINDOW = 5.0                                   # the server's timestamp window, seconds
+WINDOW = 5.0
 
 
 def manifest(fields: dict, files: dict) -> bytes:
-    """The saveSnapshot manifest as the Java side builds it (written here from
-    the rule, not from the edge's code)."""
     lines = []
     for name in ("deviceId", "patientId", "text", "cameraNumber", "alertId", "category"):
         v = fields.get(name)
@@ -89,24 +52,17 @@ def manifest(fields: dict, files: dict) -> bytes:
 
 
 class AppServer:
-    """The data calls as specified: timestamp within WINDOW of the server's own
-    clock (skew = how far that clock is ahead), signature over the raw body or
-    the manifest with the device's key, each signature once, the device acting
-    only for its own patient; every 2xx reply signed."""
-
     def __init__(self) -> None:
         self.skew = 0.0
         self.used: set[str] = set()
         self.seen: list[dict] = []
-        self.alerts: dict[str, int] = {}       # Idempotency-Key -> alertId
+        self.alerts: dict[str, int] = {}
         self.tamper = self.unsigned = False
         self.zoning_stored = False
-        self.assigned = True                   # the device's patient is PATIENT
-        self.no_video_call = False             # a server not updated yet (pilot, 2026-12-14)
-        self.refuse_video = False              # saveSnapshotVideo answered with code 0
-        self.slow: dict = {}                   # path -> seconds before answering
-        # The live app server's data calls, 2026-11-28: an UNSIGNED request
-        # carrying the right API key in X-API-Key is taken too (a wrong one: 401).
+        self.assigned = True
+        self.no_video_call = False
+        self.refuse_video = False
+        self.slow: dict = {}
         self.legacy = False
 
     def handle(self, method, path, headers, raw):
@@ -117,8 +73,6 @@ class AppServer:
         self.seen.append(seen)
         time.sleep(self.slow.get(path, 0))
         if self.no_video_call and path == "saveSnapshotVideo":
-            # Spring's answer for a path it does not serve, as the live server
-            # sends it: HTTP 200, code 7, before any signature check, unsigned.
             return 200, None, {"code": 7, "data": None, "message":
                                f"No static resource v1/ai/{path} for request '/ch/v1/ai/{path}'."}
         if self.legacy and headers.get("X-API-Key") and not ts and not sig:
@@ -169,8 +123,6 @@ class AppServer:
         if sig in self.used:
             return 401, None, {"code": 0, "data": None, "message": "Request already used"}
         self.used.add(sig)
-        # The patient is the device's assignment; a body id, if one is sent at
-        # all, must be that patient (as the Java side does it).
         if not self.assigned:
             return 403, None, {"code": 0, "data": None,
                                "message": "Device is not assigned. Sign in first"}
@@ -216,7 +168,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     do_PUT = do_POST = _any
 
-    def date_time_string(self, timestamp=None):      # the server's own clock, for Date
+    def date_time_string(self, timestamp=None):
         return super().date_time_string(time.time() + APP.skew)
 
     def log_message(self, *_):
@@ -224,13 +176,10 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 SERVER = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-# A client that stopped waiting (the timeout checks) closes the socket before
-# the answer: expected there, not a failure to print.
 SERVER.handle_error = lambda *_: None
 threading.Thread(target=SERVER.serve_forever, daemon=True).start()
 settings.ceravis_api_base_url = f"http://127.0.0.1:{SERVER.server_address[1]}/ch"
 settings.ceravis_api_key = API_KEY
-# jetson.env may have the stop-gap on; sections 1-8 are the signed path, 9 the stop-gap.
 settings.ceravis_api_data_calls_api_key = False
 KEY_FILE = _TMP / ceravis_api.EDGE_KEY_FILE
 
@@ -243,7 +192,6 @@ def raises(fn) -> CeravisApiError | None:
     return None
 
 
-# --------------------------------------------------------------------------
 print("\n1. before its first sign-in a device sends nothing")
 exc = raises(lambda: ceravis_api.save_alert("FALL", "Fall detected"))
 check("no device key: refused on the device (401, so the outbox keeps it and flags it), "
@@ -251,7 +199,6 @@ check("no device key: refused on the device (401, so the outbox keeps it and fla
       and not APP.seen, str(exc))
 KEY_FILE.write_text(DEVICE_KEY, encoding="utf-8")
 
-# --------------------------------------------------------------------------
 print("\n2. all eight calls: deviceId first, no API key, signed with the device key")
 CAM = {"device": "CAM_01", "model": "C220", "supplier": "SN1", "room": "LIVING_ROOM",
        "ptzSupported": True, "isEnabled": True}
@@ -295,7 +242,6 @@ check("...and none carries a user id or an edge_id (body or snapshot form field)
       and not {"patientUserId", "userId", "patientId", "edgeId"}
       & set().union(*(s.get("body", {}) for s in APP.seen), *(s.get("fields", {}) for s in APP.seen)))
 
-# --------------------------------------------------------------------------
 print("\n3. a still by saveSnapshot, a clip by saveSnapshotVideo: one manifest, signed")
 for label, kw in (
         ("a still with an alert link", dict(image=b"\xff\xd8a", alert_id=9001, category="FALL")),
@@ -354,7 +300,6 @@ check("a clip the server refuses (HTTP 200, code 0): NOT delivered — an error,
       exc is not None and exc.status == 400 and "Alert not found" in str(exc), str(exc))
 check("a clip's answer is awaited 45 s (ceravis_api_clip_timeout_secs), every other call 20 s",
       settings.ceravis_api_clip_timeout_secs == 45.0 and settings.ceravis_api_timeout_secs == 20.0)
-# Scaled down: the usual budget 0.5 s, a clip's 3 s, a server answering in 1.2 s.
 usual, clip_budget = settings.ceravis_api_timeout_secs, settings.ceravis_api_clip_timeout_secs
 settings.ceravis_api_timeout_secs, settings.ceravis_api_clip_timeout_secs = 0.5, 3.0
 APP.slow = {"saveSnapshot": 1.2, "saveSnapshotVideo": 1.2}
@@ -368,7 +313,6 @@ check("...the same delay on any other call is a timeout (no answer: status None,
       slow_still is not None and slow_still.status is None and "timed out" in str(slow_still).lower(),
       str(slow_still)[:120])
 
-# --------------------------------------------------------------------------
 print("\n4. one Idempotency-Key across retries, each retry signed anew")
 first = ceravis_api.save_alert("NO_MOTION", "No motion", idempotency_key="job-7")
 again = ceravis_api.save_alert("NO_MOTION", "No motion", idempotency_key="job-7")
@@ -377,7 +321,6 @@ check("the same key on both tries, two different signatures, the same alert",
       a["idem"] == b["idem"] == "job-7" and a["sig"] != b["sig"]
       and ceravis_api.alert_id_of(first) == ceravis_api.alert_id_of(again))
 
-# --------------------------------------------------------------------------
 print("\n5. a reply never taken as delivered unless it is the server's")
 APP.tamper = True
 exc = raises(lambda: ceravis_api.save_alert("FALL", "x", idempotency_key="job-8"))
@@ -395,27 +338,25 @@ APP.unsigned = False
 check("unsigned, once CERAVIS_API_REQUIRE_SIGNED_REPLIES is on: refused as unverified",
       exc is not None and str(exc) == ceravis_api._UNVERIFIED)
 from integration.ceravis_api import _UNSIGNED_SEEN                 # noqa: E402
-# (section 3's "no such call" answer came unsigned too, as the live server sends it)
 check("...the unsigned reply is noted once per call, not on every call",
       _UNSIGNED_SEEN == {"saveCamera", "saveSnapshotVideo"}, str(_UNSIGNED_SEEN))
 src = (ROOT / "edge/integration/ceravis_api.py").read_text(encoding="utf-8")
 sign_in = src[src.index("def get_user_details"):src.index("def save_cameras")]
 check("the sign-in calls and unassignDevice never take an unsigned reply",
       "ceravis_api_require_signed_replies" not in sign_in and "_send_data" not in sign_in)
-APP.assigned = False                      # the care recipient was unassigned
+APP.assigned = False
 exc = raises(lambda: ceravis_api.save_alert("FALL", "x"))
 APP.assigned = True
 check("a device no longer assigned: the server's 403 is an error with its message (the "
       "outbox keeps the alert and flags it)",
       exc is not None and exc.status == 403 and "Device is not assigned" in str(exc), str(exc))
 
-# --------------------------------------------------------------------------
 print("\n6. the clock")
 stamps = [ceravis_api._timestamp() for _ in range(500)]
 check("500 timestamps taken at once are all different and rising (the same body in one "
       "millisecond must never carry the same signature)",
       len(set(stamps)) == 500 and stamps == sorted(stamps, key=float))
-APP.skew = 60.0                                   # the server's clock is a minute ahead
+APP.skew = 60.0
 before = len(APP.seen)
 ok = raises(lambda: ceravis_api.save_cameras([CAM])) is None
 check("a device clock 60 s behind: refused once, corrected from the Date header, accepted",
@@ -425,7 +366,7 @@ before = len(APP.seen)
 ok = raises(lambda: ceravis_api.delete_camera("KITCHEN")) is None
 check("...the next call goes straight through on the corrected time",
       ok and len(APP.seen) == before + 1)
-APP.skew = 0.0                                    # the device's NTP catches up
+APP.skew = 0.0
 ok = raises(lambda: ceravis_api.delete_camera("KITCHEN")) is None
 check("...and when the clocks agree again, the correction is dropped",
       ok and ceravis_api._clock_offset == 0.0, f"offset={ceravis_api._clock_offset}")
@@ -435,7 +376,6 @@ check("a gap of a second (the Date header's own resolution) is left alone",
       ceravis_api._clock_offset == 0.0, f"offset={ceravis_api._clock_offset}")
 APP.skew = 0.0
 
-# --------------------------------------------------------------------------
 print("\n7. the wire log")
 wire = (_TMP / ceravis_api._WIRE_FILE).read_text(encoding="utf-8")
 records = [json.loads(line) for line in wire.splitlines()]
@@ -450,12 +390,11 @@ check("the request as sent, deviceId in it; file bytes only as size markers",
 check("no key and no API key anywhere in it",
       DEVICE_KEY not in wire and settings.ceravis_api_key not in wire)
 
-# --------------------------------------------------------------------------
 print("\n8. the stop-gap: data calls with the API key, unsigned; sign-in stays signed")
 APP.legacy = True
 settings.ceravis_api_data_calls_api_key = True
 stranded = KEY_FILE.read_text(encoding="utf-8")
-KEY_FILE.unlink()                       # as good as a key the server no longer holds
+KEY_FILE.unlink()
 before = len(APP.seen)
 results = {
     "saveCamera": raises(lambda: ceravis_api.save_cameras([CAM])),

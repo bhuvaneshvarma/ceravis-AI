@@ -1,44 +1,4 @@
 #!/usr/bin/env python3
-"""
-The edge login lets a person in ONLY when the app server confirms their code.
-
-verify_otp used to accept any HTTP 2xx reply unless its body was exactly
-{data:false}. The app server can report a failure INSIDE an HTTP 200 — the
-Spring envelope {status:400, message:"Invalid OTP"}, {success:false}, … — so a
-wrong code signed the person in. A partial code was sent as-is, the server's own
-reason was replaced by "Invalid or expired code" (even for an API-key 401), and
-the code was written in clear text to the wire log.
-
-Checked, against a stand-in HTTP session (no network):
-  1. in ONLY on the server's one confirmation — HTTP 200 {"code":1, …,
-     "message":"OTP verified successfully"}. Out on anything else, with the
-     server's message shown exactly as it sent it;
-  2. /account/verify refuses a code that is not 5 digits WITHOUT asking the
-     server, and turns "unreachable" / 5xx into a plain retry message;
-  3. sendOtp: a refusal inside a 200 (code:0 "User not found", …) is
-     reported, not "OTP sent";
-  4. the code never leaves the device: verifyOtp sends no body, the wire log
-     holds neither the code nor a key;
-  5. login.html never renders a server reason as HTML;
-  6. the signing itself, as fixed known answers (the values the Java app
-     server must reproduce byte for byte);
-  7. the whole signed sign-in over REAL HTTP against a stand-in app server
-     that follows the same rules: the first sign-in signed with the API key;
-     an assigned device signs in with the key it has (no randomId); a
-     randomId sent anyway to the care recipient the device already serves is
-     IGNORED, so the device keeps its key; a new care recipient (after a
-     removal) gets a randomId that makes the next key from the current one,
-     which replaces it only once the code checks out; another person is
-     refused on an assigned device, never handed it; a lost verifyOtp reply never locks the
-     device out; a forged, unsigned or altered reply never acted on; a device
-     that lost its key cannot fall back to the API key;
-  8. removing the care recipient: a code to their email, the device's cameras
-     deleted from them on the app server (one per room), then unassignDevice;
-     nothing changes on the device unless both succeed; the device keeps its
-     key, and the next care recipient signs in with it.
-
-    python tests/test_login_otp.py
-"""
 from __future__ import annotations
 
 import json
@@ -51,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "edge"))
 _TMP = Path(tempfile.mkdtemp(prefix="ceravis-login-"))
-os.environ["DATA_DIR"] = str(_TMP)           # wire log + account.json land here
+os.environ["DATA_DIR"] = str(_TMP)
 
 import requests                                                   # noqa: E402
 
@@ -60,7 +20,6 @@ from integration import ceravis_api                               # noqa: E402
 from api import account_routes                                    # noqa: E402
 
 settings.ceravis_api_base_url = "http://app-server.test"
-# Sections 1-8 ask for and check codes back to back: no limits there (section 9 tests them).
 UNLIMITED = account_routes.CodeLimits(send_gap=0, send_max=10**6, wrong_max=10**6, wrong_max_all=10**6)
 account_routes.code_limits = UNLIMITED
 
@@ -79,18 +38,14 @@ class Reply:
         self.content = body.encode("utf-8")
 
     def json(self):
-        return json.loads(self.text)             # ValueError on a non-JSON body
+        return json.loads(self.text)
 
 
 class Session:
-    """Answers every POST with one canned reply (or raises), and counts calls.
-    Like the app server, it signs a 2xx reply with `key` over the request's
-    timestamp — the device's own key, given below."""
-
     def __init__(self) -> None:
         self.reply: Reply | Exception = Reply(200)
-        self.calls: list[tuple[str, dict | None]] = []      # (url, JSON body sent)
-        self.sent: list[tuple[str, dict, bytes]] = []       # (url, headers, exact bytes)
+        self.calls: list[tuple[str, dict | None]] = []
+        self.sent: list[tuple[str, dict, bytes]] = []
         self.key = ""
 
     def post(self, url, data=b"", headers=None, **_):
@@ -108,7 +63,6 @@ class Session:
 
 SESSION = Session()
 _real_session, ceravis_api._session = ceravis_api._session, lambda: SESSION
-# Sections 1-5: a device whose first sign-in is long done — it holds its own key.
 DEVICE_KEY = "5f1c0b7a" * 8
 (_TMP / ceravis_api.EDGE_KEY_FILE).write_text(DEVICE_KEY, encoding="utf-8")
 SESSION.key = DEVICE_KEY
@@ -118,21 +72,16 @@ def answer(status: int, body: str = "") -> None:
     SESSION.reply, SESSION.calls = Reply(status, body), []
 
 
-# --------------------------------------------------------------------------
 OTP_OK = '{"code":1,"data":{"ceravisUserId":130,"deviceToken":"DMFpAL9PDnuAngA2n3cJ3XKZ0XeaPQI_UjD6ZvLerLo","email":"user@example.com","role":"CARE_RECIPIENT","tier":"TIER_3"},"message":"OTP verified successfully"}'
 
 print("1. verify_otp: in ONLY on the server's confirmation; a refusal shows the server's message")
 CASES = [
-    # (label, HTTP status, body, accepted?, reason must contain)
-    # -- the ONE confirmation (the app server's real reply, 2026-10-13): in --
     ("200 code:1 'OTP verified successfully'", 200, '__OK__', True, None),
     ("200 same, no account in data", 200, '{"code":1,"data":null,"message":"OTP verified successfully"}', True, None),
     ("200 code:'1', 'OTP Verified Successfully.'", 200, '{"code":"1","message":"OTP Verified Successfully."}', True, None),
-    # -- the server's refusals: out, its message shown exactly --
     ("200 code:0 'No OTP found…'", 200, '{"code":0,"data":null,"message":"No OTP found. Please request OTP again"}', False, "No OTP found. Please request OTP again"),
     ("200 code:0 'Invalid OTP'", 200, '{"code":0,"data":null,"message":"Invalid OTP"}', False, "Invalid OTP"),
     ("200 code:0 'OTP expired'", 200, '{"code":0,"data":null,"message":"OTP expired"}', False, "OTP expired"),
-    # -- anything short of the confirmation: out --
     ("200 code:0 + success words", 200, '{"code":0,"message":"OTP verified successfully"}', False, "did not confirm"),
     ("200 code:1, other message", 200, '{"code":1,"message":"OTP sent"}', False, "did not confirm"),
     ("200 code:1 + 'Invalid OTP'", 200, '{"code":1,"message":"Invalid OTP"}', False, "Invalid OTP"),
@@ -145,7 +94,6 @@ CASES = [
     ("200 empty body", 200, "", False, "did not confirm"),
     ("204 no content", 204, "", False, "did not confirm"),
     ("200 deeply nested JSON (no crash)", 200, "[" * 100000 + "]" * 100000, False, "did not confirm"),
-    # -- not 2xx: out --
     ("300 with the confirmation", 300, '__OK__', False, "Invalid or expired"),
     ("400 with message", 400, '{"message":"Invalid OTP"}', False, "Invalid OTP"),
     ("401 API key", 401, '{"message":"Invalid API key"}', False, "Invalid API key"),
@@ -180,7 +128,6 @@ except ceravis_api.CeravisApiError as e:
     check("503 raises CeravisApiError (status 503)", e.status == 503)
 
 
-# --------------------------------------------------------------------------
 print("\n2. /account/verify: a 5-digit code or nothing; plain words on trouble")
 Verify = account_routes.VerifyRequest
 for bad in ("", "123", "123456", "12a45", "12 34", "\u0661\u0662\u0663\u0664\u0665"):
@@ -203,14 +150,13 @@ check("5xx -> plain retry message, no HTML",
       not r["verified"] and "try again" in r["reason"] and "<" not in r["reason"], str(r))
 
 
-# --------------------------------------------------------------------------
 print("\n2b. sign-in never decides the edge_id, and the device keeps no app-server id")
 from types import SimpleNamespace                                 # noqa: E402
 from fastapi import BackgroundTasks                               # noqa: E402
 from integration import call_log                                  # noqa: E402
 
 
-class _Account:                                    # account.json, kept in memory
+class _Account:
     def __init__(self, data):
         self.data = dict(data)
 
@@ -225,8 +171,6 @@ class _Account:                                    # account.json, kept in memor
 
 
 def _login(token):
-    """One sign-in whose verifyOtp confirmation carries `token` (None = no account);
-    the stand-in answers userDetails with the same account."""
     data = None if token is None else {
         "ceravisUserId": 5012, "deviceToken": token, "email": "user@example.com",
         "firstName": "Arnold ", "lastName": "Benner", "role": "CARE_RECIPIENT", "tier": "TIER_2"}
@@ -241,16 +185,14 @@ def _login(token):
 
 _real_account = account_routes.account_config
 _real_record, noted = call_log.record, []
-call_log.record = (lambda kind, ok, label="", error="", **_:       # the edge_id notes only
+call_log.record = (lambda kind, ok, label="", error="", **_:
                    "edge_id" in (label or "") and noted.append((label, error)))
-# get_account answers in full to this device itself, which proves it with the
-# device's local key (api/auth, common/local_key).
 from starlette.requests import Request as _Request                    # noqa: E402
 from common.local_key import HEADER as _KEY_HEADER, local_key as _local_key  # noqa: E402
 _LOCAL = _Request({"type": "http", "client": ("127.0.0.1", 1),
                    "headers": [(_KEY_HEADER.lower().encode(), _local_key.ensure().encode())]})
 
-_real_edge_id, settings.edge_id = settings.edge_id, "ce7k2m9xq4w8n3"      # issued by the FMS
+_real_edge_id, settings.edge_id = settings.edge_id, "ce7k2m9xq4w8n3"
 STORED = {"ceravisUserId": 5012, "email": "user@example.com", "edgeId": "CAr5old"}
 account_routes.account_config = _Account(STORED)
 r, tasks, calls = _login("ce7k2m9xq4w8n3")
@@ -302,7 +244,7 @@ check("an account saved before the mark existed counts as set up (Setup stays hi
 account_routes.account_config = _Account({})
 try:
     account_routes.finish_setup(); _fin = None
-except Exception as exc:                                  # HTTPException 409
+except Exception as exc:
     _fin = getattr(exc, "status_code", None)
 check("no care recipient: nothing to finish (409)", _fin == 409, str(_fin))
 _pages = {n: (ROOT / "edge/static" / n).read_text(encoding="utf-8") for n in ("setup.html", "ceravis.js")}
@@ -403,7 +345,6 @@ check("the login page has no hand-over left (no confirmation, no token, no resta
 check("...a removal still waits for the NEW process", "a.bootedAt !== bootedAt" in shared)
 
 
-# --------------------------------------------------------------------------
 print("\n3. sendOtp: a refusal inside HTTP 200 is not 'sent'; its wording is not judged")
 Req = account_routes.RequestOtpRequest
 for label, status, body, sent, why in (
@@ -426,7 +367,6 @@ for label, status, body, sent, why in (
     check(f"{label:22} -> {r}", good)
 
 
-# --------------------------------------------------------------------------
 print("\n4. the code never leaves the device; the wire log holds no code and no key")
 answer(200, '{"data":true}')
 ceravis_api.verify_otp("user@example.com", "97531")
@@ -449,7 +389,6 @@ check("code '97531' absent from the wire log", "97531" not in wire)
 check("the device key absent from the wire log", DEVICE_KEY not in wire)
 
 
-# --------------------------------------------------------------------------
 print("\n5. login.html renders server reasons as text, never HTML")
 page = (ROOT / "edge/static/login.html").read_text(encoding="utf-8")
 html_with_reason = re.findall(r"innerHTML\s*=[^;]*reason", page)
@@ -460,7 +399,6 @@ check("a refused send stays on the email screen with the red pop",
       re.search(r"r\.sent !== true\) \{\s*lgFail\(", page) is not None)
 
 
-# --------------------------------------------------------------------------
 print("\n6. the signing, as fixed known answers (dummy keys) for the Java side")
 KA_API_KEY = "test-api-key-not-a-real-one"
 KA_RANDOM_ID = "ddb23f51-aa93-4220-afec-5568202ec1e4"
@@ -513,7 +451,6 @@ check("a signature is checked in full: one character off fails",
                                  "3zi+sxOZym2XhJ/PHP5qHpEkCkQ3SHQTQ69ed8BJCsY="))
 
 
-# --------------------------------------------------------------------------
 print("\n7. the whole signed sign-in over real HTTP, against a stand-in app server")
 import secrets                                                    # noqa: E402
 import threading                                                  # noqa: E402
@@ -531,49 +468,26 @@ USERS = {a["email"]: a for a in (ACCOUNT, NEXT)}
 
 
 class AppServer:
-    """The Java side of the signed calls, as specified: the reference the real
-    server is held to. Signatures are checked over the raw bytes received; a
-    request older or newer than 300 s, or one already used, is refused. No
-    request names its device in a header: the body's deviceId does — verifyOtp
-    names nothing, its code is found by the signature alone.
-
-    The key rule (as the live server does it, 2026-11-20): a sendOtp from a NEW
-    or UNASSIGNED device carries a randomId, and the device's next key is
-    HMAC(the key that verified that sendOtp, randomId); verifyOtp is signed
-    with it, and when the code checks out it becomes the device key and the
-    device is assigned to that user. A device assigned to this user gets no
-    randomId: its code is checked with the key it has. Another user's sendOtp
-    on an assigned device is refused (no code sent). unassignDevice is not
-    repeatable ("Device is not assigned"). Asked of the Java side, modelled
-    here: the key before stays accepted until the device first signs with the
-    new one, so a lost verifyOtp reply never locks a device out."""
-
     def __init__(self) -> None:
-        self.keys: dict[str, str] = {}        # deviceId -> its key (after a confirmed code)
-        self.previous: dict[str, str] = {}    # deviceId -> the key before, until the new one is used
-        self.patient: dict[str, int | None] = {}   # deviceId -> the user it is assigned to
-        self.pending: dict[str, dict] = {}    # deviceId -> {email, otp, next_key}
+        self.keys: dict[str, str] = {}
+        self.previous: dict[str, str] = {}
+        self.patient: dict[str, int | None] = {}
+        self.pending: dict[str, dict] = {}
         self.used: set[str] = set()
-        self.calls: list[tuple[str, str]] = []   # (endpoint, which key / verdict)
+        self.calls: list[tuple[str, str]] = []
         self.tamper = self.unsigned = self.fail_after_verify = self.unassign_refuses = False
-        # The live app server's bug of 2026-11-28: a randomId (and a new key it then
-        # expects) even for a device already assigned to the user signing in.
         self.renew_assigned = False
 
     def _match_code(self, ts: str, sig: str):
-        """verifyOtp carries no deviceId: the open code whose expected signature
-        equals the one received — (deviceId, key) or None. The key is in the
-        signature, so two devices' equal codes can never be confused."""
         for device, p in self.pending.items():
             if ceravis_api._signed_by(p["next_key"], ts, p["otp"].encode(), sig):
                 return device, p["next_key"]
         return None
 
     def _key_for(self, device: str, ts: str, raw: bytes, sig: str, api_ok: bool):
-        """(the key that verifies this request, its name), or (None, None)."""
         current, before = self.keys.get(device), self.previous.get(device)
         if current and ceravis_api._signed_by(current, ts, raw, sig):
-            self.previous.pop(device, None)            # the new key is in use
+            self.previous.pop(device, None)
             return current, "device key"
         if before and ceravis_api._signed_by(before, ts, raw, sig):
             return before, "previous key"
@@ -598,7 +512,7 @@ class AppServer:
             if raw:
                 return 400, None, {"code": 0, "message": "verifyOtp takes no body"}
             found = self._match_code(ts, sig)
-            if found is None:                         # no device known: nothing to sign with
+            if found is None:
                 self.calls.append((endpoint, "no open code matches"))
                 return 401, None, {"code": 0, "data": None, "message": "Invalid OTP"}
             device, key = found
@@ -606,10 +520,10 @@ class AppServer:
             email = self.pending.pop(device)["email"]
             if self.keys.get(device) and self.keys[device] != key:
                 self.previous[device] = self.keys[device]
-            self.keys[device] = key                   # the device's key is (re)bound here
+            self.keys[device] = key
             self.patient[device] = USERS[email]["ceravisUserId"]
             self.calls.append((endpoint, "ok"))
-            if self.fail_after_verify:                # committed, but the reply is lost
+            if self.fail_after_verify:
                 return 503, None, {"code": 0, "message": "Service Unavailable"}
             return 200, key, {"code": 1, "data": USERS[email], "message": "OTP verified successfully"}
         try:
@@ -644,14 +558,14 @@ class AppServer:
             self.patient[device] = None
             return 200, key, {"code": 1, "message": "Device unassigned", "data": {"deviceId": device}}
         if assigned is not None and assigned != user["ceravisUserId"]:
-            return refuse("Device is assigned to another user. Unassign it first")   # no email sent
+            return refuse("Device is assigned to another user. Unassign it first")
         otp = f"{secrets.randbelow(100000):05d}"
         data = {"email": body["email"], "message": "2 More Send Otp Attempts!",
                 "userMemberId": "CARERECIPIENT"}
-        if assigned is None or self.renew_assigned:   # a new or unassigned device: a new key
+        if assigned is None or self.renew_assigned:
             data["randomId"] = str(uuid.uuid4())
             next_key = ceravis_api._derive_edge_key(key, data["randomId"])
-        else:                                         # assigned to this user: the key it has
+        else:
             next_key = key
         self.pending[device] = {"email": body["email"], "otp": otp, "next_key": next_key}
         return 200, key, {"code": 1, "message": "OTP sent", "data": data}
@@ -688,7 +602,7 @@ settings.ceravis_api_key = API_KEY
 ceravis_api._session = _real_session
 DEVICE = identity().name
 KEY_FILE = _TMP / ceravis_api.EDGE_KEY_FILE
-KEY_FILE.unlink()                                     # a brand-new device
+KEY_FILE.unlink()
 account_routes.account_config = _Account({})
 WIRE = _TMP / "ceravis_api_wire.jsonl"
 WIRE.unlink()
@@ -716,9 +630,9 @@ r = _verify(wrong)
 check("a wrong code: no open code matches its signature -> 401 'Invalid OTP', shown as sent; no key saved",
       r == {"verified": False, "reason": "Invalid OTP"} and not KEY_FILE.exists()
       and APP.calls[-1] == ("verifyOtp", "no open code matches"), str(r))
-APP.pending = {"ceravis-otherhome": {"email": "next@example.com", "otp": code,       # same code,
-                                     "next_key": "another-device-key"},               # another device,
-               **APP.pending}                                                         # tried FIRST
+APP.pending = {"ceravis-otherhome": {"email": "next@example.com", "otp": code,
+                                     "next_key": "another-device-key"},
+               **APP.pending}
 r = _verify(code)
 other = APP.pending.pop("ceravis-otherhome", None)
 check("the right code: signed in as a new device", r["verified"] is True and r["fresh"] is True,
@@ -751,7 +665,7 @@ r = _verify(APP.pending[DEVICE]["otp"])
 check("...verifyOtp signed with the device key it has: in, the key unchanged on both sides",
       r["verified"] is True and r["fresh"] is False and _key() == first_key
       and APP.keys[DEVICE] == first_key, str(r)[:160])
-APP.renew_assigned = True                         # the app server's 2026-11-28 bug
+APP.renew_assigned = True
 r = account_routes.request_otp(Req(email="care@example.com"))
 check("the care recipient served here signs in again and the server sends a randomId anyway: "
       "IGNORED — nothing held, the key on file unchanged",
@@ -773,7 +687,7 @@ check("another person's email on this assigned device: the server refuses it (no
       "screen says to remove the current care recipient first",
       r == {"sent": False, "reason": account_routes.ANOTHER_RECIPIENT}
       and APP.pending.get(DEVICE) is None, str(r))
-APP.patient[DEVICE] = None                        # let go on the server; care@ still stored here
+APP.patient[DEVICE] = None
 r = account_routes.request_otp(Req(email="next@example.com"))
 check("the device let go on the server while care@ is still held HERE: a code may come, but "
       "its randomId is NOT taken (no hand-over, ever) — nothing held, the key unchanged",
@@ -784,12 +698,12 @@ check("...so that code cannot sign anyone in: refused, the account and the key o
       "unchanged",
       r["verified"] is False and account_routes.account_config.get()["email"] == "care@example.com"
       and _key() == first_key and APP.keys[DEVICE] == first_key, str(r)[:160])
-APP.pending.pop(DEVICE, None)                     # not taken further here
+APP.pending.pop(DEVICE, None)
 ceravis_api._drop_pending()
 APP.patient[DEVICE] = USERS["care@example.com"]["ceravisUserId"]
 
-APP.patient[DEVICE] = None                            # unassigned (as unassignDevice does)
-account_routes.account_config.clear()                # ...and the care recipient left the device
+APP.patient[DEVICE] = None
+account_routes.account_config.clear()
 r = account_routes.request_otp(Req(email="care@example.com"))
 renewed = ceravis_api._pending_key("care@example.com")
 check("a device whose care recipient was removed: its randomId makes the NEXT key from the "
@@ -849,18 +763,18 @@ check("an unsigned reply is not acted on — not to send (no key held from it), 
       f"{r} {r2}")
 
 saved = _key()
-KEY_FILE.unlink()                                     # the device lost its key
+KEY_FILE.unlink()
 r = account_routes.request_otp(Req(email="care@example.com"))
 check("a device that lost its key cannot fall back to the API key: the server refuses",
       r == {"sent": False, "reason": "Signature does not match"}
       and APP.calls[-1] == ("sendOtp", "signature does not match"), f"{r} {APP.calls[-1:]}")
 calls_before = len(APP.calls)
-ceravis_api._drop_pending()                           # a restart: no code requested since
+ceravis_api._drop_pending()
 r = _verify("12345")
 check("...and with no key and no code requested, nothing is sent at all",
       r == {"verified": False, "reason": "Ask for a new code first, then enter it here."}
       and len(APP.calls) == calls_before, str(r))
-APP.keys.pop(DEVICE)                                  # a person clears the device on the server
+APP.keys.pop(DEVICE)
 APP.previous.pop(DEVICE, None)
 APP.patient.pop(DEVICE, None)
 APP.tamper = True
@@ -876,7 +790,7 @@ check("...cleared on the server too, the device signs up again with the API key"
 
 url = settings.ceravis_api_base_url + "/v1/ai/userDetails"
 body = ceravis_api._json_bytes({"email": "care@example.com", "deviceId": DEVICE})
-ts = ceravis_api._timestamp()            # never the millisecond of the edge's own last call
+ts = ceravis_api._timestamp()
 hdr = {ceravis_api.HDR_TIMESTAMP: ts,
        ceravis_api.HDR_SIGNATURE: ceravis_api._signature(_key(), ts, body),
        "Content-Type": "application/json"}
@@ -890,7 +804,6 @@ check("server side: a captured request sent again, or 10 minutes old, is refused
       first.status_code == 200 and again.status_code == 401 and stale.status_code == 401,
       f"{first.status_code} {again.status_code} {stale.status_code}")
 
-# --------------------------------------------------------------------------
 print("\n8. removing the care recipient: a code, then unassignDevice, then the device lets go")
 from maintenance import recipient_reset                           # noqa: E402
 
@@ -943,8 +856,6 @@ check("a removal code while the server sends a randomId anyway: ignored, nothing
       "removal is checked with the device's own key",
       r["sent"] is True and ceravis_api._pending_key("care@example.com") is None
       and APP.pending[DEVICE]["next_key"] != _key() == key_before, str(r))
-# The device's cameras, deleted from the care recipient on the app server
-# before the unassign (PUT cameras/delete, one per room).
 _real_cams, _real_cloud_delete = account_routes.CameraConfig, account_routes.cloud_delete_camera
 account_routes.CameraConfig = lambda: SimpleNamespace(get_all=lambda: [
     SimpleNamespace(room_name="Living Room"), SimpleNamespace(room_name="Lounge"),
@@ -961,7 +872,7 @@ _real_cloud_cam = account_routes._cloud_camera
 account_routes._cloud_camera = lambda c: {"room": account_routes.room_to_enum(c.room_name)}
 account_routes.save_cameras = lambda cams: _resent.append([c.get("room") for c in cams])
 account_routes.remove_recipient_code()
-_cam_fail["LOUNGE"] = None                                 # the app server cannot be reached
+_cam_fail["LOUNGE"] = None
 r, tasks = _remove(APP.pending[DEVICE]["otp"])
 check("a camera delete that cannot reach the app server: NOTHING removed, nothing unassigned, "
       "a new code asked for",
@@ -972,7 +883,7 @@ check("a camera delete that cannot reach the app server: NOTHING removed, nothin
       and APP.patient[DEVICE] == 5012, f"{r} {APP.calls[-4:]}")
 check("...and the camera it had already deleted is sent back (saveCamera), so the care "
       "recipient keeps every camera", len(_resent) == 1 and len(_resent[0]) == 2, str(_resent))
-_cam_fail["LOUNGE"] = 404                                  # the server never had it
+_cam_fail["LOUNGE"] = 404
 account_routes.remove_recipient_code()
 r, tasks = _remove(APP.pending[DEVICE]["otp"])
 check("the right code: each room's camera deleted on the app server ONCE, then unassignDevice "
@@ -1013,7 +924,6 @@ check("...and userDetails, signed with the renewed key, accepted",
       APP.calls[-1] == ("userDetails", "device key"))
 recipient_reset.request = _real_reset_request
 
-# --------------------------------------------------------------------------
 print("\n9. limits on codes: an inbox cannot be flooded, a code cannot be guessed")
 now = [1000.0]
 account_routes.code_limits = account_routes.CodeLimits(clock=lambda: now[0])

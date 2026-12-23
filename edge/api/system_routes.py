@@ -1,13 +1,5 @@
 from __future__ import annotations
 
-"""
-System endpoints: root redirect, health and the live status surface.
-
-This process serves NO video. Every viewer — the built-in UI pages, the cloud,
-a phone — plays the camera's compressed stream straight from MediaMTX over
-WebRTC. Kept here so main.py is just app wiring.
-"""
-
 import json
 import shutil
 import subprocess
@@ -30,10 +22,7 @@ from maintenance import reboot
 router = APIRouter()
 
 
-
 def _git_head() -> dict:
-    """The commit this code is: git's HEAD in a development clone; in a
-    production release (no .git) its manifest.json, read without a process."""
     root = APP_DIR.parent
     if not (root / ".git").exists():
         try:
@@ -52,15 +41,11 @@ def _git_head() -> dict:
             "branch": git("rev-parse", "--abbrev-ref", "HEAD")}
 
 
-# The code this process was started from. The UI is served straight from disk, so
-# a `git pull` changes the pages at once while the Python keeps running what it
-# started with — "pulled but not restarted" is a half-updated device.
 _RUNNING = _git_head()
 _on_disk: tuple[float, dict] = (0.0, _RUNNING)
 
 
 def code_version() -> dict:
-    """Which code is running, which is on disk, and whether they differ."""
     global _on_disk
     if time.monotonic() - _on_disk[0] > 10:
         _on_disk = (time.monotonic(), _git_head())
@@ -71,9 +56,6 @@ def code_version() -> dict:
 
 @router.get("/")
 def root(request: Request):
-    """A device not yet set up opens on its first-run status screen; once a care
-    account has signed in, on the live wall (which asks for sign-in itself).
-    Through the tunnel the page keeps the /<edge_id> prefix."""
     from api.control_auth import FLEET_EDGE_KEY
     from api.setup_routes import commissioned
     page = "live.html" if commissioned() else "welcome.html"
@@ -87,19 +69,11 @@ async def health():
     return {"status": "ok", "version": settings.app_version,
             "code": code_version(),
             "device_id": settings.device_id,
-            # False = live links/recording are dead even though the app is up
-            # (mediamtx missing or crashed — see data/mediamtx.log).
             "media_backbone": is_up()}
 
 
 @router.get("/api/v1/cloud/activity")
 def cloud_activity(request: Request, limit: int = 100, direction: str | None = None):
-    """Rolling log of app-server calls (saveAlert/saveSnapshot/…) — feeds the
-    monitor's Cloud Sync Console so end-to-end tests are verifiable on screen.
-
-    `outbox` rides along on the same poll: how many uploads are queued and how
-    old the oldest is. That is what turns "the cloud is quiet" into either
-    "nothing happened" or "we are offline and holding N incidents"."""
     from integration.call_log import recent
     ob = getattr(request.app.state, "outbox", None)
     return {"calls": recent(limit=min(int(limit), 300),
@@ -107,25 +81,11 @@ def cloud_activity(request: Request, limit: int = 100, direction: str | None = N
             "outbox": ob.stats() if ob is not None else None}
 
 
-# =====================================================================
-# LIVE SYSTEM STATUS — the one health surface for the ceravis-status CLI
-# and the monitor. Everything here is best-effort so it also answers on a
-# dev box (no systemd, no MediaMTX binary): missing pieces report null,
-# never raise.
-# =====================================================================
-
 def _iso(epoch: float | None) -> str | None:
     return datetime.fromtimestamp(epoch, clock.local_tz()).isoformat() if epoch else None
 
 
 def _time_status() -> dict:
-    """Edge-local time + whether the OS clock is NTP-disciplined. The whole
-    system stamps events, snapshots and recordings on THIS clock, so a drifted
-    or unsynced clock silently misaligns alerts with their footage."""
-    # The sync flag has ONE reader, reboot.clock_synchronized(). This used to ask
-    # timedatectl for two properties at once and take the first line as the flag,
-    # but `--value` prints them in systemd's own order (Timezone first), so a
-    # synced clock read as NOT synced (status DEGRADED) and the timezone as "yes".
     return {"local": clock.now_iso(), "timezone": _timezone(),
             "ntp_synchronized": reboot.clock_synchronized()}
 
@@ -134,12 +94,10 @@ _tz_cache: tuple[float, str] | None = None
 
 
 def _timezone() -> str:
-    """The system timezone's name (Asia/Kolkata), asked of timedatectl at most
-    once a minute — it changes only when someone sets it, and status is polled."""
     global _tz_cache
     if _tz_cache is not None and time.monotonic() - _tz_cache[0] < 60:
         return _tz_cache[1]
-    tz = str(clock.local_tz())                  # not systemd (dev box): the abbreviation
+    tz = str(clock.local_tz())
     try:
         out = subprocess.run(["timedatectl", "show", "-p", "Timezone", "--value"],
                              capture_output=True, text=True, timeout=3)
@@ -151,23 +109,11 @@ def _timezone() -> str:
     return tz
 
 
-# Both footprints below are measured by walking the disk, and this endpoint is
-# polled on a timer (the Video Console asks every 15s). Retention makes those
-# walks bounded but not small — a fortnight of event stills is thousands of
-# files — so the answer is cached briefly. It changes on the scale of minutes;
-# stat'ing every file again for each poll would be the one part of the status
-# surface that costs real I/O on the device it is reporting on.
 _STORAGE_TTL_SECS = 60.0
 _storage_cache: tuple[float, dict] | None = None
 
 
 def _storage_status() -> dict:
-    """Disk headroom on the recordings volume + the actual footprint of the two
-    things that occupy it — footage and event snapshots — each with the window
-    that bounds it. A footprint drifting past its window is the visible symptom
-    of a retention sweep that has stopped running.
-
-    Cached for _STORAGE_TTL_SECS; see the note above."""
     global _storage_cache
     now = time.monotonic()
     if _storage_cache is not None and now - _storage_cache[0] < _STORAGE_TTL_SECS:
@@ -212,9 +158,6 @@ def _measure_storage() -> dict:
 
 
 def _event_snapshot_footprint() -> dict:
-    """What data/events is costing, and the window it is held to. The stills are
-    small individually and written on every event, which is exactly the shape of
-    growth nobody notices until the disk the footage needs is full."""
     root = event_snapshots.events_root()
     count = 0
     nbytes = 0
@@ -231,14 +174,6 @@ def _event_snapshot_footprint() -> dict:
 
 
 def _camera_status(manager=None) -> list[dict]:
-    """Per-camera: is MediaMTX actually serving its path, what codec and
-    RESOLUTION are live, how many consumers are reading it, PTZ capability.
-
-    `resolution` is measured off the decoded frames, not read from config. A
-    camera accidentally pointed at its sub-stream is healthy by every other
-    measure — running, good fps, no reconnects — while feeding the AI, the
-    recordings and every live link a fraction of the pixels. Reporting the real
-    number is the only thing that makes that visible."""
     from livestream.mediamtx_client import path_info, path_stream_info
     live = manager.get_status() if manager is not None else {}
     cams = []
@@ -247,7 +182,6 @@ def _camera_status(manager=None) -> list[dict]:
         st = live.get(cam.camera_id)
         w = getattr(st, "frame_width", 0) or 0
         h = getattr(st, "frame_height", 0) or 0
-        # Read off the wire, so codec/profile are evidence rather than a label.
         wire = path_stream_info(cam.camera_id) or {}
         cams.append({
             "camera_id": cam.camera_id,
@@ -256,13 +190,8 @@ def _camera_status(manager=None) -> list[dict]:
             "enabled": bool(getattr(cam, "is_enabled", True)),
             "path_ready": bool(info.get("ready")),
             "codec": wire.get("codec"),
-            # H.264 has profiles a decoder can refuse; ONVIF claimed "Main" on a
-            # stream ffprobe read as "High", so report what is really there.
             "profile": wire.get("profile"),
             "resolution": f"{w}x{h}" if w and h else None,
-            # Colour or infrared right now, with the measured colour variation
-            # and the camera's own IrCutFilter report — what the thresholds in
-            # settings.illumination_* are tuned against on site.
             "illumination": illumination.describe(cam.camera_id),
             "width": w,
             "height": h,
@@ -273,9 +202,6 @@ def _camera_status(manager=None) -> list[dict]:
 
 
 def _tunnel_status() -> dict:
-    """Is the fleet tunnel ACTUALLY keyed to this device's edge_id. Reported
-    because a tunnel that silently lost its routing looks identical to a
-    healthy one from here — right up until every live link is dead."""
     try:
         from integration.edge_provision import tunnel_status
         return tunnel_status()
@@ -290,13 +216,10 @@ def _cloud_status(outbox=None) -> dict:
         calls = recent(50)
         return {
             "configured": is_configured(),
-            # No key, or still the old public one — None when the key is fine.
             "api_key_problem": api_key_problem(),
             "recent_calls": len(calls),
             "recent_errors": sum(1 for c in calls if not c.get("ok", True)),
             "last_call": calls[0] if calls else None,
-            # The upload queue: depth 0 means everything raised has been
-            # delivered. Anything else is a backlog with an age.
             "outbox": outbox.stats() if outbox is not None else None,
         }
     except Exception:
@@ -304,8 +227,6 @@ def _cloud_status(outbox=None) -> dict:
 
 
 def _backbone_log() -> list[str]:
-    """MediaMTX's last log lines — why the backbone is down. Never raises: a
-    status endpoint must answer even when the thing it reports on is broken."""
     try:
         from livestream.mediamtx_supervisor import recent_log
         return recent_log(8)
@@ -314,7 +235,6 @@ def _backbone_log() -> list[str]:
 
 
 def _gather(request: Request) -> dict:
-    """Everything the status and health reports read, measured ONCE per call."""
     from livestream.mediamtx_client import is_up
     st = request.app.state
     rc = getattr(st, "recording_controller", None)
@@ -340,9 +260,6 @@ def _gather(request: Request) -> dict:
 
 
 def _warnings(g: dict) -> list[tuple[str, str | None, str]]:
-    """Every warning rule, ONCE: (part, camera_id or None, message), in the order
-    /system/status lists them. /system/health groups the same list by part, so
-    the two reports can never disagree."""
     out: list[tuple[str, str | None, str]] = []
     if not g["backbone_up"]:
         out.append(("mediamtx", None, "media backbone down (no live links, no recording)"))
@@ -376,23 +293,14 @@ def _warnings(g: dict) -> list[tuple[str, str | None, str]]:
     if monitor is not None:
         out.extend(("hardware", None, p) for p in monitor.problems())
     cloud = g["cloud"]
-    # Before the upload symptoms below: a missing key is their cause, and with
-    # the old revoked key only sign-in fails at first — this line says why.
     if cloud.get("api_key_problem"):
         out.append(("app_server", None, cloud["api_key_problem"]))
     queue = cloud.get("outbox") or {}
     stuck = queue.get("oldest_pending_age_secs") or 0
-    # A brief blip drains itself and is not worth reporting; an upload that has
-    # been waiting a quarter of an hour means the link to the cloud is really
-    # down, and the operator should hear it from the device, not from a missing
-    # alert on their phone.
     if stuck >= 900:
         out.append(("app_server", None,
                     f"cloud uploads backing up — {queue.get('pending')} waiting, oldest "
                     f"{stuck / 60:.0f} min old ({queue.get('last_error') or 'no response'})"))
-    # A rejection code that usually means a human must act (bad API key, wrong
-    # patient, clip too big). The upload is NOT lost — it keeps retrying — but
-    # the cause wants fixing, so it surfaces as a degraded reason on its own.
     code = g["code"]
     if code["restart_needed"]:
         out.append(("backend", None, f"code on disk ({code['on_disk']}) is not the code running "
@@ -408,11 +316,6 @@ def _warnings(g: dict) -> list[tuple[str, str | None, str]]:
 
 @router.get("/api/v1/system/status")
 def system_status(request: Request):
-    """Full live status for the ceravis-status CLI and the monitor. `status` is
-    'degraded' when any safety-relevant subsystem is unhealthy — the backbone is
-    down, a camera that should be recording isn't landing segments, the disk is
-    nearly full, or the clock isn't NTP-synced — with the specific reasons in
-    `problems`."""
     g = _gather(request)
     problems = [message for _, _, message in _warnings(g)]
     backbone_up = g["backbone_up"]
@@ -422,13 +325,8 @@ def system_status(request: Request):
         "version": settings.app_version,
         "code": g["code"],
         "device_id": settings.device_id,
-        # The LIVE routing token, resolved the one canonical way (the edge_id
-        # the FMS issued — config.account_config.effective_edge_id).
         "edge_id": effective_edge_id(),
         "time": g["time"],
-        # When it is DOWN, say WHY: MediaMTX's own last lines are the cause
-        # (a config key this build rejects -> it exits on boot and nothing
-        # binds; a port in use; a missing cert). Omitted while healthy.
         "media_backbone": {"up": backbone_up,
                            "binary": settings.mediamtx_binary,
                            **({} if backbone_up else {"log_tail": _backbone_log()})},
@@ -436,27 +334,20 @@ def system_status(request: Request):
         "recording": g["recording"],
         "storage": g["storage"],
         "cloud": g["cloud"],
-        # Whether frpc is REALLY routing this device's edge_id. A tunnel that
-        # lost its routing looks identical to a healthy one from in here — right
-        # up until every live link is dead.
         "tunnel": _tunnel_status(),
     }
 
 
-_STARTED = time.monotonic()                  # this process's start, for its uptime
+_STARTED = time.monotonic()
 
 
-# One vocabulary for the state of every part (edge/LOGS.md, the heartbeat):
 OPERATIONAL, DEGRADED, OUTAGE, DISABLED, UNKNOWN = (
     "operational", "degraded", "outage", "disabled", "unknown")
-WEAK_WIFI_DBM = -75          # a camera heard weaker than this drops frames soon
-AI_STALE_SECS = 120          # detection runs at least every 10 s on every camera
+WEAK_WIFI_DBM = -75
+AI_STALE_SECS = 120
 
 
 def _tunnel_health(t: dict) -> dict:
-    """The tunnel's part: a warning only when it is KNOWN to be wrong. Not set
-    up (a LAN-only home) or not enrolled yet are states, not faults; a config
-    this app may not read is unknown."""
     warnings: list[str] = []
     if not t.get("installed") or not t.get("edge_id"):
         state = DISABLED
@@ -480,7 +371,6 @@ def _rounded(value, digits: int = 1):
 
 
 def _secs(value) -> int | None:
-    """Whole seconds, or None for "not running / unknown"."""
     return int(round(value)) if isinstance(value, (int, float)) else None
 
 
@@ -489,8 +379,6 @@ def _judged(warnings: list[str], worst: str = DEGRADED) -> str:
 
 
 def _network_part(internet_warnings: list[str]) -> dict:
-    """The device's two networks: the internet (by Ethernet cable) and the camera
-    hotspot it runs on its own Wi-Fi radio."""
     from api.setup_routes import internet_latency_ms
     from common import hotspot
     from common.net import default_gateway, link_speed_mbps, wired_uplink
@@ -518,9 +406,6 @@ def _network_part(internet_warnings: list[str]) -> dict:
 
 
 def _ai_part(st, cameras_running: bool, rule_warnings: list[str]) -> dict:
-    """Is the device really watching: the detector running and analysing frames,
-    and the chain behind it (tracking, pose, falls, no-motion) running — for
-    everyone it sees."""
     runner = getattr(st, "detection_runner", None)
     metrics = getattr(st, "metrics_registry", None)
     last = getattr(runner, "last_inference_time", None)
@@ -549,9 +434,6 @@ def _ai_part(st, cameras_running: bool, rule_warnings: list[str]) -> dict:
 
 
 def _setup_part(st, cameras: list[dict]) -> dict:
-    """Is this device set up to watch over someone? A care recipient assigned,
-    and cameras added. Says so in a line, so a fleet shows at once which devices
-    run but serve nobody yet. Never names the person."""
     recipient = "not_assigned" if account_recipient() is None else "assigned"
     warnings = []
     if recipient == "not_assigned":
@@ -563,7 +445,6 @@ def _setup_part(st, cameras: list[dict]) -> dict:
 
 
 def _camera_hosts() -> dict[str, str]:
-    """camera_id -> the camera's IP/host, from its RTSP URL."""
     from urllib.parse import urlsplit
     out = {}
     for cam in CameraConfig().get_all():
@@ -576,27 +457,15 @@ def _camera_hosts() -> dict[str, str]:
 
 @router.get("/api/v1/system/health")
 def system_health(request: Request):
-    """Every part of this device in detail, each with its own `state` (one
-    vocabulary: operational / degraded / outage / disabled / unknown) and
-    `warnings` (empty = fine). The /system/status rules decide the shared
-    warnings, so the two reports can never disagree; the parts only this report
-    has (network, hotspot, AI, Wi-Fi signal) add their own.
-
-    For a device agent to report (our own fleet agent, which sent it as its
-    heartbeat, was removed 2026-11-23; the branch dev_ceravis1.1 keeps it and
-    docs/fleet-heartbeat-api.md, which has the shape). Loopback read,
-    like /system/status."""
     g = _gather(request)
     rules = _warnings(g)
 
     def part(name: str) -> list[str]:
         return [m for p, _, m in rules if p == name]
 
-    # ---- the networks: internet and the camera hotspot ----
     network = _network_part(part("internet"))
     by_ip = {d.get("ip"): d for d in network["hotspot"].get("devices") or [] if d.get("ip")}
 
-    # ---- cameras: one entry each, with its own warnings ----
     live = g["live"]
     rec = {c["camera_id"]: c for c in g["recording"]["cameras"]}
     hosts = _camera_hosts()
@@ -639,7 +508,6 @@ def system_health(request: Request):
             "warnings": warnings,
         })
 
-    # ---- services this app runs or talks to ----
     mtx = getattr(g["state"], "mediamtx", None)
     mtx_up = g["backbone_up"]
     mtx_warn = part("mediamtx")
@@ -677,13 +545,11 @@ def system_health(request: Request):
         "time_sync": {"state": _judged(time_warn), **g["time"], "warnings": time_warn},
     }
 
-    # ---- this app, and its AI ----
     running = any(c["stream"] == "running" for c in cameras)
     ai = _ai_part(g["state"], running, part("ai"))
     setup = _setup_part(g["state"], g["cameras"])
     storage = g["storage"]
     listed = {c["camera_id"] for c in cameras}
-    # A camera warning for a camera not listed (removed meanwhile) is never lost.
     backend_warn = part("backend") + [m for p, cam, m in rules
                                       if p == "camera" and cam not in listed]
     backend = {
@@ -701,7 +567,6 @@ def system_health(request: Request):
         "warnings": backend_warn,
     }
 
-    # ---- the board's own sensors (tegrastats), when this app reads them ----
     monitor = getattr(g["state"], "system_monitor", None)
     snap = monitor.snapshot() if monitor is not None else {}
     hw_warn = part("hardware")
@@ -719,37 +584,19 @@ def system_health(request: Request):
     from api.control_auth import access_report
     return {"backend": backend, "hardware": hardware, "network": network, "setup": setup,
             "ai": ai, "services": services, "cameras": cameras,
-            # How the cloud's actions came in (token / console session / the old
-            # edge_id alone / refused): the numbers ACCESS_TOKENS=required waits on.
             "access": access_report()}
 
 
-# ---- reboot ---------------------------------------------------------
-# Read is open (an operator must be able to see whether tonight's reboot is
-# scheduled); the ACT is password-gated. See maintenance/reboot.py for why the
-# edge_id match that guards every other control endpoint is not enough here.
-
 @router.get("/api/v1/system/reboot")
 def reboot_status(request: Request):
-    """Will this device reboot tonight, and can it be rebooted now."""
     return reboot.status(getattr(request.app.state, "outbox", None))
 
 
 @router.post("/api/v1/system/reboot")
 async def reboot_now(request: Request):
-    """Manual reboot. Body: {"password": "...", "force": false}.
-
-    `force` overrides only the SAFETY deferral (queued alerts), never the
-    password — a human can decide an undelivered alert is acceptable; nobody
-    gets to skip authenticating.
-    """
     body = await request.json() if await request.body() else {}
     ok, err = reboot.verify_password(str(body.get("password") or ""))
     if not ok:
-        # Deliberately no distinction between "wrong password" and "no password
-        # set" in the STATUS code — both are 401, so probing tells an attacker
-        # nothing. The message is still specific, because it is only returned
-        # over the LAN/tunnel to someone already reaching this endpoint.
         call_log.record("event", False, label="WARNING · Reboot refused",
                         error=err or "unauthorised")
         raise HTTPException(401, err or "unauthorised")

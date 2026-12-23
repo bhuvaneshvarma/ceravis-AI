@@ -1,11 +1,10 @@
-
 (function (global) {
   "use strict";
 
   var MTX_WEBRTC_PORT = 8889;
   var CONNECT_TIMEOUT_MS = 9000;
-  var STALL_SECS = 8;                 // no fresh frame this long (VISIBLE) = stalled
-  var DISCONNECT_GRACE_MS = 5000;     // let a transient ICE "disconnected" self-heal
+  var STALL_SECS = 8;
+  var DISCONNECT_GRACE_MS = 5000;
   var RETRY_MIN_MS = 800;
   var RETRY_MAX_MS = 8000;
 
@@ -29,12 +28,6 @@
     return edgePromise;
   }
 
-  // A "live" access token for THIS console (api/control_auth): MediaMTX asks
-  // the device about every viewer, and the console's sign-in cookie never
-  // reaches it. A token starts ONE stream and lives a minute, so a fresh one is
-  // asked for right before every start and reconnect, never kept. null when the
-  // device gives none (not signed in): live video always takes a token, so no
-  // stream is asked for until it does.
   function liveToken(name) {
     return fetch("/api/v1/media/token", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -53,10 +46,6 @@
     return e ? e + "/" + pathName(id) : pathName(id);
   }
 
-  // On the LAN: MediaMTX's own port (https, then http). A secure page whose
-  // MediaMTX serves plain HTTP (a device behind the tunnel) can call neither,
-  // so it falls back to the console's own address ("console": the same
-  // request, passed on by the device — api/control_auth console_whep).
   var lanSecure = null;
   function schemeOrder() {
     var pageSecure = location.protocol === "https:";
@@ -80,12 +69,6 @@
     });
   }
 
-  /* ONE live-video mechanism: MediaMTX WHEP (WebRTC). The connection is treated
-     as a long-lived resource — it is NOT torn down when the tab is hidden or the
-     window is covered, so returning to the page resumes instantly instead of
-     re-negotiating. It only reconnects on a REAL failure (peer failed/closed, a
-     "disconnected" that doesn't self-heal within a grace window, or no fresh
-     frame for STALL_SECS while the page is visible). */
   function liveView(videoEl, cameraId, opts) {
     opts = opts || {};
     var onState = opts.onState || function () {};
@@ -100,10 +83,6 @@
     var lastProgress = 0;
     var state = "";
 
-    // The carer's LISTENING decision, remembered across reconnects. A new peer
-    // hands us a brand-new audio track, and a new track arrives enabled — so
-    // without this, a room somebody deliberately switched off starts talking
-    // again the moment ICE reconnects.
     var wantAudio = false;
 
     videoEl.muted = true;
@@ -128,14 +107,11 @@
       return (s && s.getAudioTracks) ? s.getAudioTracks() : [];
     }
 
-    // React to connection-state changes AFTER a peer is live.
     function handleConnState(peer) {
-      if (pc !== peer) return;                       // a stale peer — ignore
+      if (pc !== peer) return;
       var s = peer.connectionState;
       if (s === "connected") { clearGrace(); retry = RETRY_MIN_MS; setState("live"); play(); return; }
       if (s === "disconnected") {
-        // Transient by nature — ICE often recovers on its own. Show "stalled"
-        // but give it a window before tearing the connection down.
         setState("stalled");
         if (!graceTimer) graceTimer = setTimeout(function () {
           graceTimer = null;
@@ -170,18 +146,10 @@
         }
 
         peer.addTransceiver("video", { direction: "recvonly" });
-        // Audio is OPT-IN (opts.audio). Every page that only watches keeps the
-        // exact SDP it always had; the live wall asks for the camera's
-        // microphone so a carer can LISTEN as well as talk. It rides the same
-        // WHEP stream — no second connection to the camera, and the element
-        // stays muted until someone deliberately turns listening on.
         if (opts.audio) peer.addTransceiver("audio", { direction: "recvonly" });
         peer.ontrack = function (e) {
           videoEl.srcObject = e.streams[0];
           if (e.track && e.track.kind === "audio") {
-            // Silence is enforced on the TRACK, not just the element: a muted
-            // element still decodes, and `muted` is the one piece of state an
-            // autoplay retry or a stray play() is allowed to fight with.
             e.track.enabled = wantAudio;
             videoEl.muted = !wantAudio;
             if (opts.onAudio) opts.onAudio(true);
@@ -191,12 +159,10 @@
           var s = peer.connectionState;
           if (s === "connected") { ok(); return; }
           if (!settled) {
-            // Pre-connect: "new"/"connecting"/"disconnected" are normal ICE churn
-            // — wait for the guard timeout; only a hard end aborts this attempt.
             if (s === "failed" || s === "closed") fail("peer " + s);
             return;
           }
-          handleConnState(peer);                     // post-connect: a real drop
+          handleConnState(peer);
         };
 
         peer.createOffer()
@@ -205,8 +171,6 @@
           .then(function () { return liveToken(pathName(cameraId)); })
           .then(function (token) {
             if (!token) throw new Error("not signed in");
-            // As a Bearer header, the way the app sends it (MediaMTX's CORS
-            // allows Authorization, also on the LAN's other port).
             return fetch(url, {
               method: "POST",
               headers: { "Content-Type": "application/sdp", Authorization: "Bearer " + token },
@@ -272,13 +236,9 @@
       schedule();
     }
 
-    // Tab hidden / window minimized: KEEP the peer alive (WebRTC keeps flowing in
-    // the background) so returning is instant. The watchdog is paused meanwhile
-    // because a backgrounded <video> stops advancing currentTime — which would
-    // otherwise look like a stall and trigger a needless reconnect.
     function onVisibility() {
       if (stopped || document.hidden) return;
-      lastTime = -1;                                 // reset the stall baseline
+      lastTime = -1;
       lastProgress = Date.now();
       clearGrace();
       if (pc && pc.connectionState === "connected") { setState("live"); play(); }
@@ -299,35 +259,19 @@
     connect();
 
     return {
-      /* Listening is just the element's mute flag: the track is already here.
-         Returns whether there was anything to unmute. Must be called from a
-         user gesture the first time — browsers refuse audio otherwise. */
       listen: function (on) {
         var tracks = audioTracks();
         wantAudio = !!on;
-        // BOTH, and in this order: the track stops producing sound at all, and
-        // the element stops playing what it no longer receives. Muting only the
-        // element leaves a decoder running on a stream nobody is listening to,
-        // and leaves "off" resting on a flag that autoplay can flip back.
         tracks.forEach(function (t) { t.enabled = wantAudio; });
         videoEl.muted = !wantAudio;
         if (wantAudio && tracks.length) play();
         return tracks.length > 0;
       },
-      /* Is this room AUDIBLE right now — the fact, not a flag somebody set.
-         A toggle that remembers its own state drifts out of step with the
-         element every time a control is rebuilt or a peer is replaced, and a
-         toggle that is out of step by one is a toggle that will not switch
-         off. So the button asks this on every click instead of remembering. */
       listening: function () {
         var tracks = audioTracks();
         return !videoEl.muted && tracks.length > 0 && tracks[0].enabled;
       },
       hasAudio: function () { return audioTracks().length > 0; },
-      /* How loud the room is right now (0..1), as RECEIVED — read from the
-         WebRTC stats, before the browser or the operating system turns
-         anything down. So "the room is coming in while I talk" is visible even
-         on a computer that lowers other audio while its microphone is open. */
       audioLevel: function () {
         if (!pc) return Promise.resolve(0);
         return pc.getStats().then(function (report) {
@@ -352,8 +296,5 @@
   }
 
   global.liveView = liveView;
-  /* ONE resolver for "which edge is this page talking to" — the fleet prefix
-     when there is one, else the device's own account. Exported because talk.js
-     needs the SAME answer for its WebSocket, and two copies of this would drift. */
   global.cvEdgeId = edgeId;
 })(window);

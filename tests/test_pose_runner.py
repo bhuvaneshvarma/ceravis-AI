@@ -1,20 +1,3 @@
-"""
-PoseRunner: everyone is posed on their own crop, and whose skeleton is read.
-
-  1. Every person in view is posed on their OWN padded crop (the model sees
-     the camera's real pixels of them), and gets the skeleton that fits their
-     box, in frame coordinates. A small frame (1280x720) is posed whole, once.
-  2. A neighbour inside the crop never lends their skeleton: the crop's
-     skeletons and the people reaching into it are paired one to one; with no
-     skeleton of theirs, nothing is read (the posture holds).
-  3. Rate: each person at most pose_person_fps; several people share the
-     camera's pose_fps, the one waiting longest first.
-  4. Each person's latest skeleton is filed in the pose buffer under their
-     track; someone who left is dropped.
-  5. An empty room costs nothing: no tracks, no pose inference.
-
-Run:  PYTHONPATH=edge python tests/test_pose_runner.py
-"""
 import sys
 
 import numpy as np
@@ -43,7 +26,6 @@ def check(label: str, ok: bool, detail: str = "") -> None:
 
 
 def skeleton(x1, y1, x2, y2, conf=0.9):
-    """17 keypoints spread over a box (frame coordinates)."""
     xs = np.linspace(x1, x2, 17)
     ys = np.linspace(y1, y2, 17)
     return PoseEstimation(track_id=None, camera_id="c", frame_id=0, timestamp=clock.now(),
@@ -52,7 +34,6 @@ def skeleton(x1, y1, x2, y2, conf=0.9):
 
 
 class Clock:
-    """The runner's monotonic clock, moved by hand."""
     def __init__(self):
         self.now = 1000.0
 
@@ -64,13 +45,9 @@ class Clock:
 
 
 class Scene:
-    """A fake pose model over a scene of skeletons in FRAME coordinates: given a
-    crop, it returns the skeletons whose keypoints lie inside it, in CROP
-    coordinates — what the real model sees. The crop's frame offset is read
-    from the runner's crop_person call."""
     def __init__(self):
         self.skeletons: list[PoseEstimation] = []
-        self.crops: list[tuple] = []           # (x1, y1, x2, y2) in frame coordinates
+        self.crops: list[tuple] = []
         self.calls = 0
         self._pending = None
         pose_runner.crop_person = self._crop
@@ -158,7 +135,7 @@ check("...and each person gets the skeleton that fits them",
 check("...filed under their tracks", {p.track_id for p in pb.get("c").poses} == {1, 2})
 
 print("\n2. a neighbour inside the crop never lends their skeleton")
-CARER = (150, 80, 320, 560)                 # bending over person 1
+CARER = (150, 80, 320, 560)
 runner, scene, read, tick, pb, place = world({1: A, 2: CARER})
 scene.skeletons = [skeleton(*CARER), skeleton(*A)]
 tick()
@@ -166,7 +143,7 @@ got = {t: p for t, p in read}
 check("each of the two keeps their own skeleton",
       sorted(got) == [1, 2] and fits(got[1], A) and fits(got[2], CARER), str(sorted(got)))
 runner, scene, read, tick, pb, place = world({1: A, 2: CARER})
-scene.skeletons = [skeleton(*CARER)]        # person 1's skeleton not found this time
+scene.skeletons = [skeleton(*CARER)]
 tick()
 check("no skeleton of theirs -> nothing read for them (the posture holds)",
       [t for t, _ in read] == [2], str([t for t, _ in read]))
@@ -174,7 +151,7 @@ check("no skeleton of theirs -> nothing read for them (the posture holds)",
 print("\n3. rate: pose_person_fps each, pose_fps shared by the camera")
 runner, scene, read, tick, pb, place = world({1: A})
 scene.skeletons = [skeleton(*A)]
-for _ in range(24):                          # 2 s of frames at 12 frames/s
+for _ in range(24):
     tick(1 / 12)
 n = len(scene.crops)
 want = 2 * settings.pose_person_fps
@@ -196,7 +173,7 @@ scene.skeletons = [skeleton(*B), skeleton(*A), skeleton(1500, 100, 1660, 600)]
 tick()
 filed = {p.track_id for p in pb.get("c").poses}
 check("the buffer holds the two people's skeletons, by track", filed == {1, 2}, str(filed))
-place({2: B})                                # person 1 left the view
+place({2: B})
 tick(1.0)
 filed = {p.track_id for p in pb.get("c").poses}
 check("someone who left is dropped from it", filed == {2}, str(filed))

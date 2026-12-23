@@ -12,12 +12,11 @@ class Keypoint(BaseModel):
 
 
 class PoseEstimation(BaseModel):
-    """17-keypoint pose for one tracked person."""
     track_id: int | None
     camera_id: str
     frame_id: int
     timestamp: datetime
-    keypoints: list[Keypoint]  # COCO order, length 17
+    keypoints: list[Keypoint]
 
 
 class PoseResult(BaseModel):

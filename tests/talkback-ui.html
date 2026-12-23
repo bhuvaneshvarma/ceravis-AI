@@ -1,18 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Talk-back UI checks</title>
-<!--
-  The listen toggle broke twice, both times in a way no Python test could see:
-  once because a toggle's "off" path was written as a guard clause, and once
-  because the button remembered a state the audio path could contradict. Both
-  are behaviour in a DOM, so they are checked in a DOM.
-
-  Run: open this file in any browser (no server, no runner, no node), or serve
-  the repo and open it. It drives the REAL talk-panel.js against a model of what
-  live-view.js does with a track, and asserts what a carer would see.
-
-  It deliberately does NOT touch a microphone, a camera or a network.
--->
 <style>
   body { font: 14px/1.6 ui-monospace, Menlo, Consolas, monospace; padding: 24px;
          background: #0f1520; color: #dbe4ee; }
@@ -36,8 +24,6 @@
   const results = [];
   const ok = (name, cond) => results.push({ name, cond: !!cond });
 
-  // --- stubs: the page's dependencies, and nothing else --------------------
-  // The browser APIs a talk button uses are replaced BEFORE any tile is built.
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const sockets = [];
   const workletPosts = [];
@@ -55,7 +41,6 @@
                     worklets.push(this); }
     connect(x) { return x; } disconnect() {}
   };
-  /* Each camera's talk socket, played by the test: grant, refuse, drop. */
   window.WebSocket = class {
     constructor(u) { this.url = u; this.readyState = 0; this.sent = []; this.bufferedAmount = 0;
                      sockets.push(this); }
@@ -96,9 +81,6 @@
     return realFetch(u, o);
   };
 
-  /* A faithful model of what live-view.js does: listening is a property of the
-     TRACK plus the element's mute flag, and a reconnect hands over a brand-new
-     track that arrives enabled. */
   function makeStream() {
     let muted = true, want = false, tracks = [{ enabled: false }];
     return {
@@ -111,8 +93,8 @@
       listening() {
         return !muted && tracks.length > 0 && tracks[0].enabled;
       },
-      audioLevel() { return Promise.resolve(0.2); },   // the room, as received
-      reconnect() {                       // a NEW track, which arrives enabled
+      audioLevel() { return Promise.resolve(0.2); },
+      reconnect() {
         tracks = [{ enabled: true }];
         tracks.forEach(t => { t.enabled = want; });
         muted = !want;
@@ -143,8 +125,6 @@
   btn().click();
   ok("an even number leaves it off", !s1.listening());
 
-  // Rebuilding a control over a room that is still audible: the desync that
-  // made the button start a click out of phase with the room.
   btn().click();
   ok("audible before the rebuild", s1.listening());
   cvTalkPanel.remount(tile, { camera_id: "cam_1", camera_name: "LOUNGE" }, s1);
@@ -153,13 +133,11 @@
   btn().click();
   ok("ONE click switches it off after a rebuild", !s1.listening());
 
-  // A reconnect must never overrule the carer's last decision, either way.
   s1.reconnect();
   ok("a reconnect does not un-mute a room switched off", !s1.listening());
   btn().click(); s1.reconnect();
   ok("a reconnect keeps a room switched on", s1.listening());
 
-  // Every room is its own toggle: a carer can hear the whole house at once.
   const tile2 = document.createElement("div");
   document.body.appendChild(tile2);
   const s2 = makeStream();
@@ -179,7 +157,6 @@
   document.body.appendChild(tile2);
   cvTalkPanel.mount(tile2, { camera_id: "cam_2", camera_name: "BEDROOM" }, s2);
 
-  // A room whose sound has not arrived yet (or that has no microphone).
   const deafTile = document.createElement("div");
   document.body.appendChild(deafTile);
   cvTalkPanel.mount(deafTile, { camera_id: "cam_7", camera_name: "GARAGE" },
@@ -194,7 +171,6 @@
   cvTalkPanel.unmount(deafTile);
   deafTile.remove();
 
-  // The talk button shows what the device already KNOWS, before any press.
   function talkFor(cid, name) {
     const t = document.createElement("div");
     document.body.appendChild(t);
@@ -216,7 +192,6 @@
      ready && ready.dataset.talk === "idle" && /Hold to talk/.test(ready.textContent));
   ok("no screen offers a password dialog", typeof cvTalkPanel.commission === "undefined");
 
-  // --- one socket per camera ------------------------------------------------
   function channel(cid) {
     const b = document.createElement("button");
     document.body.appendChild(b);
@@ -273,7 +248,6 @@
   lounge.h.showFloor({ state: "free" });
   ok("when the room is free again, the button says so", lounge.last() === "idle");
 
-  // One microphone per page; each camera its own socket.
   lounge.press(); await sleep(10);
   socketFor("LOUNGE").grant(); await sleep(10);
   ok("a press after a refusal opens a fresh socket", sockets.length === 2 && lounge.last() === "live");
@@ -286,7 +260,6 @@
   ok("and speech now goes to the second camera's socket only",
      living.last() === "live" && lr.audio() === 1 && socketFor("LOUNGE").audio() === toLounge);
 
-  // The connection drops while the carer is still holding the button.
   lr.drop(1006, "");
   ok("a dropped connection mid-sentence says Reconnecting…", living.last() === "reconnecting");
   for (let i = 0; i < 9; i++) frameIn();
@@ -300,7 +273,6 @@
      lr2.audio() === 5 && living.last() === "live");
   living.up(); await sleep(10);
 
-  // The edge ends a turn itself.
   lounge.press(); await sleep(10);
   socketFor("LOUNGE").refuse("taken", "Dr Rao took over LOUNGE.", 4409); await sleep(10);
   ok("a floor taken by a higher priority (future doctor role) says who took it",
@@ -311,7 +283,6 @@
   ok("a refused password asks the page to redraw the tile as a setup button",
      lounge.seen.refused === 1 && /refused the TP-Link/.test(lounge.last()));
 
-  // Let go before the grant arrives.
   porch.press(); await sleep(10);
   porch.up(); await sleep(10);
   const ps = socketFor("PORCH");
@@ -324,7 +295,6 @@
   ok("and the next press simply connects again", socketFor("PORCH") !== ps);
   porch.up(); await sleep(10);
 
-  // FULL DUPLEX: the room stays audible while the carer talks.
   const tileD = document.createElement("div");
   document.body.appendChild(tileD);
   const sD = makeStream();
@@ -347,7 +317,6 @@
   ok("talking ending changes nothing about listening",
      sD.listening() && tileD.querySelector(".listen-btn").dataset.listen === "on");
 
-  // HOLD SPACE TO TALK, into the selected tile.
   let chosen = null;
   cvTalkPanel.holdSpaceToTalk(() => chosen);
   const key = (type, extra = {}, target = document.body) => {
@@ -400,7 +369,7 @@
   ok("Space never 'clicks' a focused Listen button (its default is prevented)",
      onUp.defaultPrevented && sD.listening());
 
-  const hall = document.createElement("div");      // a camera with no talk-back
+  const hall = document.createElement("div");
   document.body.appendChild(hall);
   cvTalkPanel.mount(hall, { camera_id: "cam_4", camera_name: "HALL" }, makeStream());
   chosen = hall;
@@ -409,7 +378,6 @@
      /not ready on this camera/.test(toastText()));
   chosen = null;
 
-  // The inventory tells every screen who is talking.
   studyFloor.state = "speaking"; studyFloor.by = "Nurse Arun"; studyFloor.client_id = "other";
   await cvTalkPanel.refresh();
   ok("the live wall shows who is talking on a tile, from GET /cameras",
@@ -418,7 +386,6 @@
   await cvTalkPanel.refresh();
   ok("and clears it when the room is free", talkD.dataset.talk === "idle");
 
-  // A device that says "do not come back".
   living.press(); await sleep(10);
   socketFor("LIVING_ROOM").refuse("disabled", "Talk-back is switched off on this device.", 4503);
   const count = sockets.length;
@@ -426,7 +393,6 @@
   ok("a device with talk-back switched off is final: said once, not retried",
      living.last() === "error:Talk-back is switched off on this device." && sockets.length === count);
 
-  // --- report -------------------------------------------------------------
   const out = document.getElementById("out");
   out.innerHTML = "";
   results.forEach(r => {

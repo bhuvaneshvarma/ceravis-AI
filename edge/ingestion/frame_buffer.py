@@ -9,22 +9,12 @@ from ingestion.frame_data import FrameData
 
 
 class FrameBuffer:
-    """
-    Thread-safe latest-frame store.
-
-    One slot per camera (drop-oldest semantics for free).
-    Writers: RTSPReader threads.
-    Readers: the AI runners (detection/tracking/pose) + snapshots.
-    No viewer ever reads it — live video comes off MediaMTX over WebRTC.
-    """
-
     __slots__ = ("_lock", "_latest_frames")
 
     def __init__(self) -> None:
         self._lock = RLock()
         self._latest_frames: dict[str, FrameData] = {}
 
-    # ---- write -------------------------------------------------------
     def update(
         self,
         camera_id: str,
@@ -46,7 +36,6 @@ class FrameBuffer:
         with self._lock:
             self._latest_frames[camera_id] = frame_data
 
-    # ---- read --------------------------------------------------------
     def get(self, camera_id: str) -> FrameData | None:
         with self._lock:
             return self._latest_frames.get(camera_id)

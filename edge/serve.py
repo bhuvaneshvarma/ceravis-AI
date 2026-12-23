@@ -1,28 +1,8 @@
-"""
-The CERAVIS web server — ONE process, ONE app, two listeners:
-
-  http://0.0.0.0:8000    this device itself and the remote tunnel (frpc reaches
-                         the app over loopback; the fleet domain's HTTPS ends at
-                         the cloud proxy). A browser on the LAN asking here is
-                         sent to the HTTPS listener (308), so nothing a carer
-                         types on the home network travels unencrypted.
-  https://0.0.0.0:8443   the LAN, encrypted with this device's own certificate
-                         (data/certs — made per device at first boot, the same
-                         one the media server uses). A secure page is also what
-                         lets talk-back use the microphone on the LAN.
-
-Without a certificate — or while the HTTPS listener is not up — the first
-listener serves the LAN itself (never a redirect to nowhere). The app starts once (the HTTPS listener runs
-with lifespan off and opens only after the app is up); the first listener owns
-the signals, so a stop shuts both down in the app's own order.
-
-Run (ceravis.service does):  python -m serve
-"""
 from __future__ import annotations
 
 from common.process_env import cap_math_threads
 
-cap_math_threads()      # before anything imports numpy (common/process_env)
+cap_math_threads()
 
 import asyncio          # noqa: E402
 import contextlib
@@ -43,10 +23,6 @@ _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
 class LanToHttps:
-    """ASGI wrapper for the plain-HTTP listener: a LAN browser is redirected to
-    the same address on HTTPS. Loopback callers (this device, the tunnel) and a
-    request a local proxy forwarded (X-Forwarded-For) are served as they are."""
-
     def __init__(self, app, https_port: int, ready=lambda: True) -> None:
         self.app, self.https_port, self.ready = app, https_port, ready
 
@@ -82,25 +58,18 @@ def _header(scope, name: bytes) -> str | None:
 
 
 class _Second(uvicorn.Server):
-    """The HTTPS listener: the first server owns the signals and the app's
-    startup and shutdown."""
-
     @contextlib.contextmanager
-    def capture_signals(self):            # uvicorn >= 0.29
+    def capture_signals(self):
         yield
 
-    def install_signal_handlers(self) -> None:   # older uvicorn
+    def install_signal_handlers(self) -> None:
         pass
 
 
 def _config(app, **kw) -> uvicorn.Config:
-    # Same as the uvicorn command line had: proxy headers from loopback only,
-    # and a bounded wait on open connections so the ordered shutdown runs (the
-    # unit sets it: UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN).
     if "timeout_graceful_shutdown" in inspect.signature(uvicorn.Config).parameters:
         kw.setdefault("timeout_graceful_shutdown",
                       int(os.environ.get("UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN") or 10))
-    # No `server: uvicorn` label on any answer (api/security_headers).
     kw.setdefault("server_header", False)
     return uvicorn.Config(app, proxy_headers=True, forwarded_allow_ips="127.0.0.1", **kw)
 
@@ -112,15 +81,10 @@ def certificate() -> tuple[Path, Path] | None:
 
 
 def lan_url(host: str) -> str:
-    """The address a browser on the LAN opens for `host` — the one place it is
-    written: HTTPS when this device has its certificate, else plain HTTP."""
     return f"https://{host}:{HTTPS_PORT}" if certificate() else f"http://{host}:{HTTP_PORT}"
 
 
 async def _listen(server: uvicorn.Server) -> None:
-    """The HTTPS listener, never fatal: a port in use or an unreadable
-    certificate stops only it (uvicorn would exit the process) — the LAN is
-    then served on plain HTTP again."""
     try:
         await server.serve()
     except (SystemExit, Exception):
@@ -128,8 +92,6 @@ async def _listen(server: uvicorn.Server) -> None:
 
 
 class WebServer:
-    """The app's two listeners (module docstring)."""
-
     def __init__(self, app, http_port: int = HTTP_PORT, https_port: int = HTTPS_PORT,
                  cert: tuple[Path, Path] | None = None) -> None:
         self.app, self.cert = app, cert or certificate()
@@ -150,7 +112,7 @@ class WebServer:
                            settings.mediamtx_cert_dir)
             await main
             return
-        while not self.http.started and not main.done():     # the app is up first
+        while not self.http.started and not main.done():
             await asyncio.sleep(0.1)
         if not main.done():
             crt, key = self.cert
@@ -167,8 +129,6 @@ class WebServer:
 
 
 def _loop_runner():
-    """uvloop when installed (uvicorn[standard] brings it), as the uvicorn
-    command line used."""
     try:
         import uvloop
         return getattr(uvloop, "run", None) or asyncio.run

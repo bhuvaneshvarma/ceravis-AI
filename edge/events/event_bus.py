@@ -10,14 +10,6 @@ logger = logging.getLogger("events")
 
 
 class EventBus:
-    """
-    Thread-safe in-process event bus.
-
-    Producers (rule_engine) call publish().
-    Consumers (event_writer, alert_manager) register subscribers
-    and pop from their own queues.
-    """
-
     def __init__(self) -> None:
         self._subscribers: list[queue.Queue[Event]] = []
 

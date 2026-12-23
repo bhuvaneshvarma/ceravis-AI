@@ -1,29 +1,4 @@
 #!/usr/bin/env python3
-"""
-Talk-back end to end: a REAL server, a REAL WebSocket client, a fake camera.
-
-Everything between a carer and the camera's talk port runs for real — the
-/{camera_id}/stream route, the floor (talkback.sessions), the camera lines
-(talkback.lines) and the talk log (talkback.audit). Only the camera itself is
-scripted. Two earlier bugs were only visible this way (refusals sent before
-accept() arrived as an anonymous 1006; a carer leaving mid-handshake orphaned a
-room), so this is where the protocol is proven: what a client actually receives,
-message by message.
-
-Checked: a refused connection says why (4503 / 4401 / 4409 / 4500); "open"
-carries the audio contract; speech reaches the camera with live stats; a second
-carer on the same camera is refused and told who, while two cameras talk at
-once; the floor hold then frees the room, and speech on the still-open socket
-takes it back; a camera refusing its password is refused with its reason; a
-carer who drops mid-sentence and reconnects keeps the floor; a camera ending its
-line mid-sentence is re-opened and the speech carries on; GET /cameras shows who
-holds each floor; and GET /log says who spoke, where, and for how long.
-
-Needs the edge's web stack (fastapi, uvicorn, websockets — edge/requirements.txt).
-Where they are missing it says so and skips.
-
-Run:  python tests/test_talkback_ws.py
-"""
 
 from __future__ import annotations
 
@@ -78,7 +53,6 @@ def check(label: str, cond: bool) -> None:
         FAILURES.append(label)
 
 
-# --- isolate every file talk-back touches ----------------------------------- #
 credentials._DATA = guard._DATA = _TMP
 credentials._FILE = _TMP / "talkback.json"
 guard._FILE = _TMP / "talkback_guard.json"
@@ -87,14 +61,9 @@ audit.PATH = _TMP / "talkback_log.jsonl"
 
 EDGE_ID = "E1"
 
-# The REAL edge_id check (api.control_auth) against this device's id — not a
-# stand-in, so what is proven here is what the device does.
 control_auth.effective_edge_id = account_config.effective_edge_id = lambda: EDGE_ID
 
-# Talk-back takes a token, always (owner, 2026-12-07): every carer here sends a
-# real talk token, as the app server makes it (the two-part stream token, sealed
-# with this device's key — a dummy one).
-DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"   # dummy
+DEVICE_KEY = "25797315d0eb01a23b57c60b19f4e2c4def9cf364ee2cf93d1fc6dcfe9784fbb"
 ceravis_api._edge_key_path().parent.mkdir(parents=True, exist_ok=True)
 ceravis_api._edge_key_path().write_text(DEVICE_KEY, encoding="utf-8")
 
@@ -110,13 +79,10 @@ def talk_token(camera=None, act="talk", life=60):
 
 
 def _with_token(path):
-    """A REST path with a talk token for the list, health and log calls."""
     return path + ("&" if "?" in path else "?") + "access_token=" + talk_token(act=["talk", "talk-setup"])
 
 
 def _fleet_prefix_class():
-    """main._FleetEdgePrefix, taken from main.py's own source: importing main
-    would pull the whole AI stack in, and this test must run without it."""
     src = (EDGE / "main.py").read_text(encoding="utf-8")
     node = next(n for n in ast.parse(src).body
                 if isinstance(n, ast.ClassDef) and n.name == "_FleetEdgePrefix")
@@ -125,7 +91,6 @@ def _fleet_prefix_class():
     return scope["_FleetEdgePrefix"]
 
 
-# --- the cameras, and a scripted camera talk port --------------------------- #
 class _Cam:
     def __init__(self, cid, name, host):
         self.camera_id, self.camera_name, self.room_name = cid, name, name
@@ -149,7 +114,7 @@ class _Cams:
         return next((c for c in _Cams.rows if c.camera_name.upper() == key), None)
 
 
-REFUSE = {"BEDROOM"}           # cameras whose talk port refuses the password
+REFUSE = {"BEDROOM"}
 SESSIONS: list = []
 
 
@@ -162,7 +127,6 @@ class FakeCameraLine:
         self._closed = False
 
     async def open(self):
-        # Which camera this is, by its address — exactly how the edge dials it.
         self.camera = next(c.camera_id for c in _Cams.rows if f"//{self.host}:" in c.rtsp_url)
         if self.camera in REFUSE:
             raise TalkbackError("unauthorized", "The camera refused the TP-Link password.")
@@ -201,7 +165,6 @@ settings.talkback_floor_hold_secs = 0.6
 lines, hub = lines_mod.lines, floor_mod.hub
 
 
-# --- a real server ---------------------------------------------------------- #
 @asynccontextmanager
 async def lifespan(app):
     lines.start()
@@ -224,8 +187,6 @@ def _free_port() -> int:
 
 
 PORT = _free_port()
-# Served exactly as on the device: behind the fleet prefix middleware, so both
-# the LAN address (/api/…) and the fleet address (/<edge_id>/api/…) are real.
 threading.Thread(target=lambda: uvicorn.run(_fleet_prefix_class()(app), host="127.0.0.1",
                                             port=PORT, log_level="warning"),
                  daemon=True).start()
@@ -252,7 +213,6 @@ def get(path):
 
 
 def status(path):
-    """HTTP status and JSON body of a GET on the full path (no redirects)."""
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *a, **kw):
             return None
@@ -265,8 +225,6 @@ def status(path):
 
 
 class Talk:
-    """A carer's socket on one camera, and everything it was told."""
-
     def __init__(self, ws):
         self.ws, self.got, self.code = ws, [], None
         self._reader = asyncio.create_task(self._read())
@@ -286,10 +244,10 @@ class Talk:
     async def speak(self, frames=10):
         try:
             for _ in range(frames):
-                await self.ws.send(bytes(160))      # 0x00: speech, not A-law silence
+                await self.ws.send(bytes(160))
                 await asyncio.sleep(0.02)
         except websockets.ConnectionClosed:
-            pass                                    # refused mid-speech: see closed()
+            pass
 
     async def wait(self, pred, timeout=3.0):
         end = time.monotonic() + timeout
@@ -341,7 +299,7 @@ async def main():
     check("a talk token opens ONE talk: the same token again -> refused 'token', closed 4401",
           first and await t.closed() == 4401 and t.got and t.got[0].get("code") == "token")
 
-    end = time.monotonic() + 3                     # the lines open by themselves
+    end = time.monotonic() + 3
     while time.monotonic() < end and lines.readiness("LOUNGE")["line"] != "open":
         await asyncio.sleep(0.05)
     t0 = time.monotonic()
@@ -358,7 +316,7 @@ async def main():
 
     print("\nSpeaking")
     line = next(s for s in SESSIONS if s.camera == "LOUNGE" and s.alive)
-    await priya.speak(60)                          # 1.2 s of speech
+    await priya.speak(60)
     await asyncio.sleep(0.1)
     check("the speech reaches the camera's line", len(line.frames) >= 55)
     check("and the speaker gets live stats",
@@ -395,7 +353,7 @@ async def main():
     check("and speaking into the old socket then is refused with who has it (4409)",
           await priya.closed() == 4409)
     await arun.say(type="release")
-    await asyncio.sleep(0.8)                       # Arun's hold runs out
+    await asyncio.sleep(0.8)
     await arun.speak(3)
     check("speech on an open socket takes a free floor straight back",
           hub.floor("LOUNGE")["by"] == "Nurse Arun" and hub.floor("LOUNGE")["state"] == "speaking")
@@ -414,16 +372,16 @@ async def main():
     priya = await talk()
     await priya.wait(lambda m: m.get("type") == "open")
     await priya.speak(5)
-    await priya.close()                            # the network drops mid-sentence
+    await priya.close()
     await asyncio.sleep(0.1)
     check("a carer who drops mid-sentence keeps the floor for the hold",
           hub.floor("LOUNGE")["state"] == "holding")
-    priya = await talk()                           # same client_id: back
+    priya = await talk()
     check("and, back in time, carries on",
           await priya.wait(lambda m: m.get("type") == "open") is not None)
 
     before = next(s for s in SESSIONS if s.camera == "LOUNGE" and s.alive)
-    lines._lines["LOUNGE"].opened_at -= 60         # open a minute, then the camera ends it
+    lines._lines["LOUNGE"].opened_at -= 60
     before.gone.set()
     end = time.monotonic() + 3
     while time.monotonic() < end and not any(
@@ -521,13 +479,9 @@ async def main():
           and set(granted["access"]["token"]) == {"act", "cam", "sub"})
 
     async def send_for(seconds, every, size=160, camera="PORCH", client="diag"):
-        """A client sending `size`-byte frames every `every` seconds."""
-        await asyncio.sleep(0.8)                   # the previous carer's floor hold
+        await asyncio.sleep(0.8)
         t = await talk(camera=camera, client=client, name="Diag App")
         await t.wait(lambda m: m.get("type") == "open")
-        # Paced on an absolute clock, like a microphone's audio clock: a plain
-        # sleep(every) drifts (on Windows 20 ms sleeps last ~29 ms), which the
-        # edge would rightly report as missing speech.
         start = time.monotonic()
         for i in range(round(seconds / every)):
             await t.ws.send(bytes(size))
@@ -538,7 +492,7 @@ async def main():
         await asyncio.sleep(0.2)
         entry = next(x for x in get(f"/log?edge_id={EDGE_ID}&event=session&limit=5")["entries"]
                      if x["client_id"] == client)
-        entry["_told"] = t.got                     # what the client itself was sent
+        entry["_told"] = t.got
         return entry
 
     good = await send_for(2.6, 0.02, client="d-good")

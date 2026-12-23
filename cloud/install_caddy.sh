@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
-# Install Caddy (the fleet TLS front) on the AWS EC2 box. Run from the cloud/
-# folder:
-#   cd ~/ceravis-cloud && cp Caddyfile.example Caddyfile && nano Caddyfile
-#   bash install_caddy.sh
-# Needs Caddyfile (copied from Caddyfile.example, domain edited) next to this
-# script, and frps already running (install_frps.sh). Caddy reverse-proxies to
-# the frps HTTP vhost on 127.0.0.1:7080.
 set -euo pipefail
 
-CADDY_VERSION="${CADDY_VERSION:-2.8.4}"     # bump if this tag 404s
+CADDY_VERSION="${CADDY_VERSION:-2.8.4}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ ! -f "$HERE/Caddyfile" ]; then
@@ -30,8 +23,6 @@ curl -fL --retry 3 -o "$TMP/caddy.tgz" \
 tar -xzf "$TMP/caddy.tgz" -C "$TMP" caddy
 sudo install -m0755 "$TMP/caddy" /usr/local/bin/caddy
 
-# Dedicated system user + config/state dirs (matches Caddy's packaged layout;
-# certs land under /var/lib/caddy). Ignore "already exists".
 sudo useradd --system --home-dir /var/lib/caddy --create-home caddy 2>/dev/null || true
 sudo mkdir -p /etc/caddy /var/lib/caddy
 sudo cp "$HERE/Caddyfile" /etc/caddy/Caddyfile

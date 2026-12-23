@@ -1,18 +1,3 @@
-"""
-First-run readiness — what the device's very first screen (ui/welcome.html)
-shows when someone opens its address before it has been set up: is every part
-installed and running, how to reach it, and whether it is ready to sign in.
-
-    GET /api/v1/setup/state
-
-Before the first successful sign-in (the device is not yet "commissioned") the
-answer is public and complete, including the camera hotspot's name and password
-when asked from the device's own network (never through the tunnel). Once a
-care account has signed in, the root address goes to the normal pages and this
-answer is reduced to {commissioned: true} for anyone not signed in.
-
-Each check is cheap and best-effort: a dev PC answers too, with what it lacks.
-"""
 from __future__ import annotations
 
 import shutil
@@ -34,16 +19,14 @@ from config.settings import settings
 router = APIRouter(prefix="/api/v1/setup", tags=["setup"])
 
 _MIN_FREE_GB = 10.0
-_internet: tuple[float, bool, float | None] = (0.0, False, None)   # (when, ok, connect ms)
+_internet: tuple[float, bool, float | None] = (0.0, False, None)
 
 
 def commissioned() -> bool:
-    """A care account has signed in on this device at least once."""
     return signed_in()
 
 
 def _reachable() -> bool:
-    """Can the device reach the app server (TCP 443)? Cached for 30 s."""
     global _internet
     if time.monotonic() - _internet[0] < 30:
         return _internet[1]
@@ -61,19 +44,11 @@ def _reachable() -> bool:
 
 
 def internet_latency_ms() -> float | None:
-    """How long the last reachability check took to connect to the app server
-    (DNS lookup + TCP handshake), in milliseconds; None when it failed."""
     _reachable()
     return _internet[2]
 
 
 def internet_problem() -> str | None:
-    """Why the device has no internet — in words for the person at the device —
-    or None. The internet comes by Ethernet cable: the Wi-Fi radio runs the
-    camera hotspot, so the device cannot also join the home Wi-Fi. A cable from
-    any LAN port of the home router is all it takes: the router gives the device
-    its address by itself (DHCP), nothing to configure. The one owner of this
-    verdict: the first-run screen and the status problems both use it."""
     if _reachable():
         return None
     host = urlsplit(settings.ceravis_api_base_url).hostname or "the app server"
@@ -132,7 +107,6 @@ def _checks(request: Request, hs_ssid: str, hs_on: bool) -> list[dict]:
         _check("clock", "Clock synchronised", clock_synchronized(), "recommended"),
         _check("tunnel", "Remote access tunnel installed", helper_installed(),
                "recommended"),
-        # The cameras join the device's own hotspot — without it they have no network.
         _check("hotspot", "Camera hotspot on", hs_on, "required", hs_ssid),
         _check("temperature", "Temperature and power normal", not heat, "recommended",
                "; ".join(heat)),
@@ -146,11 +120,11 @@ def setup_state(request: Request) -> dict:
     if done and not browser_signed_in(request):
         return {"commissioned": True}
     ident = identity()
-    hs_ssid = hotspot.configured_ssid()                  # asked once per answer
+    hs_ssid = hotspot.configured_ssid()
     hs_on = hotspot.is_active() if hs_ssid else False
     checks = _checks(request, hs_ssid, hs_on)
     ready = all(c["ok"] for c in checks if c["level"] == "required")
-    from serve import lan_url as base      # HTTPS when the device has its certificate
+    from serve import lan_url as base
     out = {
         "commissioned": done,
         "ready": ready,
@@ -162,8 +136,6 @@ def setup_state(request: Request) -> dict:
                    "hotspot": base(hotspot.ADDRESS)},
         "hotspot": {"ssid": hs_ssid, "active": hs_on},
     }
-    # The password is for the person standing at the device: shown only before
-    # setup is complete and never through the tunnel.
     if not done and FLEET_EDGE_KEY not in request.scope:
         saved = hotspot.saved_credentials()
         if saved.get("ssid") and saved.get("ssid") == hs_ssid:
