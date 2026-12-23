@@ -1,3 +1,7 @@
+# Every .md document is local, never in git (owner, 2026-12-22): the project
+# reference, the changelog and the logs guide live in the owner's docs folder.
+*.md
+
 # Python
 __pycache__/
 *.pyc
